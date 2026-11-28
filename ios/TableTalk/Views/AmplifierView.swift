@@ -1,0 +1,290 @@
+import SwiftUI
+
+struct AmplifierView: View {
+    @ObservedObject var viewModel: TableTalkViewModel
+
+    private var t: AudioTelemetry { viewModel.telemetry }
+    private var s: DspSettings { viewModel.settings }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                heroControlCard
+                latencyBreakdownCard
+                metersCard
+                controlsCard
+                captureSourceAndModeCard
+            }
+            .padding()
+        }
+    }
+
+    private var heroControlCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t.isRunning ? "Tabletop Amplifier Live" : "Ready to Isolate Table Speech")
+                        .font(.headline)
+                    Text(t.isRunning
+                         ? "\(t.activeOutputRouteLabel) · Mic: \(t.activeInputRouteLabel)"
+                         : "Uses shared zero-lookahead 5-band crowd Wiener & STFT DSP")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    viewModel.triggerChime()
+                } label: {
+                    Label("Chime", systemImage: "bell.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .disabled(!t.isRunning)
+            }
+
+            Button {
+                viewModel.toggleListening()
+            } label: {
+                HStack {
+                    Image(systemName: t.isRunning ? "stop.circle.fill" : "ear.and.waveform")
+                        .font(.title3)
+                    Text(t.isRunning ? "Stop Listening" : "Start Listening")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(t.isRunning ? .red : .teal)
+
+            // Mini 24-bar level visualizer
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(0..<viewModel.spectrumBins.count, id: \.self) { idx in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(t.isClipping ? Color.red : Color.teal.opacity(0.85))
+                        .frame(height: max(4, CGFloat(viewModel.spectrumBins[idx]) * 36))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(height: 38)
+            .animation(.easeOut(duration: 0.08), value: viewModel.spectrumBins)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var latencyBreakdownCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("CoreAudio Latency & Route", systemImage: "bolt.horizontal.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(String(format: "%.1f ms est.", t.totalLatencyMs))
+                    .font(.subheadline.monospacedDigit().weight(.bold))
+                    .foregroundStyle(.teal)
+            }
+
+            HStack(spacing: 8) {
+                statusPill(title: "Sample Rate", value: "\(t.sampleRate / 1000) kHz")
+                statusPill(title: "IO Buffer", value: String(format: "%df (%.1fms)", t.bufferFrames, t.ioBufferMs))
+                statusPill(title: "DSP Delay", value: String(format: "%.1f ms", t.dspLookaheadMs))
+            }
+
+            HStack(spacing: 8) {
+                if t.builtInMicLocked {
+                    badgeTag("Built-In Mic Locked", color: .teal)
+                }
+                if t.isWiredOrUsb {
+                    badgeTag("Wired / USB-C", color: .green)
+                } else if t.isBtSco {
+                    badgeTag("BT SCO Low-Lag", color: .orange)
+                } else if t.isBluetooth {
+                    badgeTag("Bluetooth A2DP/LE", color: .blue)
+                }
+                if t.feedbackGuardClamped {
+                    badgeTag("Howl Notch Active", color: .orange)
+                }
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var metersCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            meterRow(label: "Input Level", db: t.inputDb, accent: .blue)
+            meterRow(label: "Output Level", db: t.outputDb, accent: t.isClipping ? .red : .teal)
+            HStack {
+                Text("Crowd Attenuation")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "-%.1f dB · Floor %.0f dBFS", t.gateAttenuationDb, t.noiseFloorDb))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var controlsCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Voice Boost")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(String(format: "+%.0f dB", s.voiceGainDb))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.teal)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(s.voiceGainDb) },
+                        set: { val in viewModel.updateSettings { $0.voiceGainDb = Float(val) } }
+                    ),
+                    in: 0...36,
+                    step: 1
+                )
+                .tint(.teal)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Background Crowd Cancellation")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(s.noiseReductionPercent)%")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.teal)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(s.noiseReductionPercent) },
+                        set: { val in viewModel.updateSettings { $0.noiseReductionPercent = Int(val) } }
+                    ),
+                    in: 0...100,
+                    step: 5
+                )
+                .tint(.teal)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Left / Right Balance")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(s.stereoBalancePercent == 0 ? "Center" : "\(s.stereoBalancePercent)%")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(s.stereoBalancePercent) },
+                        set: { val in viewModel.updateSettings { $0.stereoBalancePercent = Int(val) } }
+                    ),
+                    in: -100...100,
+                    step: 5
+                )
+                .tint(.teal)
+            }
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var captureSourceAndModeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("DSP Processing & Source")
+                .font(.subheadline.weight(.semibold))
+
+            Picker("Processing Mode", selection: Binding(
+                get: { s.processingMode },
+                set: { mode in viewModel.updateSettings { $0.processingMode = mode } }
+            )) {
+                ForEach(ProcessingMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Text("\(s.processingMode.badge) — \(s.processingMode.detail)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Picker("Fidelity Mode", selection: Binding(
+                get: { s.fidelityMode },
+                set: { mode in viewModel.updateSettings { $0.fidelityMode = mode } }
+            )) {
+                ForEach(AudioFidelityMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Input Source", selection: Binding(
+                get: { s.captureSource },
+                set: { src in viewModel.updateSettings { $0.captureSource = src } }
+            )) {
+                ForEach(CaptureSource.allCases) { src in
+                    Text(src.label).tag(src)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding()
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func statusPill(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption.monospacedDigit().weight(.semibold))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func badgeTag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.16))
+            .foregroundStyle(color)
+            .clipShape(Capsule())
+    }
+
+    private func meterRow(label: String, db: Float, accent: Color) -> some View {
+        let norm = max(0, min(1, (db + 85.0) / 85.0))
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label).font(.caption)
+                Spacer()
+                Text(String(format: "%.0f dBFS", db))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(.tertiarySystemBackground))
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: geo.size.width * CGFloat(norm))
+                }
+            }
+            .frame(height: 8)
+        }
+    }
+}

@@ -1,0 +1,826 @@
+package com.tabletalk.app.audio
+
+import com.tabletalk.app.model.AudioFidelityMode
+import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.EQ_BAND_SPECS
+import com.tabletalk.app.model.FilterType
+import com.tabletalk.app.model.ProcessingMode
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Direct Form II Transposed biquad filter implementing RBJ Audio EQ Cookbook coefficients.
+ */
+class BiquadFilter {
+    private var b0 = 1.0
+    private var b1 = 0.0
+    private var b2 = 0.0
+    private var a1 = 0.0
+    private var a2 = 0.0
+
+    private var z1 = 0.0
+    private var z2 = 0.0
+
+    var enabled: Boolean = true
+
+    fun reset() {
+        z1 = 0.0
+        z2 = 0.0
+    }
+
+    fun configure(
+        type: FilterType,
+        freqHz: Double,
+        sampleRate: Double,
+        q: Double = 0.707,
+        gainDb: Double = 0.0,
+    ) {
+        val safeRate = max(8000.0, sampleRate)
+        val clampedFreq = freqHz.coerceIn(10.0, safeRate * 0.46)
+        val safeQ = max(0.1, q)
+        val omega = 2.0 * PI * clampedFreq / safeRate
+        val sinW = sin(omega)
+        val cosW = cos(omega)
+        val alpha = sinW / (2.0 * safeQ)
+
+        var rawB0 = 1.0
+        var rawB1 = 0.0
+        var rawB2 = 0.0
+        var rawA0 = 1.0
+        var rawA1 = 0.0
+        var rawA2 = 0.0
+
+        when (type) {
+            FilterType.LOWPASS -> {
+                rawB0 = (1.0 - cosW) / 2.0
+                rawB1 = 1.0 - cosW
+                rawB2 = (1.0 - cosW) / 2.0
+                rawA0 = 1.0 + alpha
+                rawA1 = -2.0 * cosW
+                rawA2 = 1.0 - alpha
+            }
+            FilterType.HIGHPASS -> {
+                rawB0 = (1.0 + cosW) / 2.0
+                rawB1 = -(1.0 + cosW)
+                rawB2 = (1.0 + cosW) / 2.0
+                rawA0 = 1.0 + alpha
+                rawA1 = -2.0 * cosW
+                rawA2 = 1.0 - alpha
+            }
+            FilterType.BANDPASS -> {
+                rawB0 = alpha
+                rawB1 = 0.0
+                rawB2 = -alpha
+                rawA0 = 1.0 + alpha
+                rawA1 = -2.0 * cosW
+                rawA2 = 1.0 - alpha
+            }
+            FilterType.PEAKING -> {
+                val amp = 10.0.pow(gainDb / 40.0)
+                rawB0 = 1.0 + alpha * amp
+                rawB1 = -2.0 * cosW
+                rawB2 = 1.0 - alpha * amp
+                rawA0 = 1.0 + alpha / amp
+                rawA1 = -2.0 * cosW
+                rawA2 = 1.0 - alpha / amp
+            }
+            FilterType.LOWSHELF -> {
+                val amp = 10.0.pow(gainDb / 40.0)
+                val shelfAlpha = sinW / 2.0 * sqrt((amp + 1.0 / amp) * (1.0 / safeQ - 1.0) + 2.0)
+                val twoSqrtAAlpha = 2.0 * sqrt(amp) * shelfAlpha
+                rawB0 = amp * ((amp + 1.0) - (amp - 1.0) * cosW + twoSqrtAAlpha)
+                rawB1 = 2.0 * amp * ((amp - 1.0) - (amp + 1.0) * cosW)
+                rawB2 = amp * ((amp + 1.0) - (amp - 1.0) * cosW - twoSqrtAAlpha)
+                rawA0 = (amp + 1.0) + (amp - 1.0) * cosW + twoSqrtAAlpha
+                rawA1 = -2.0 * ((amp - 1.0) + (amp + 1.0) * cosW)
+                rawA2 = (amp + 1.0) + (amp - 1.0) * cosW - twoSqrtAAlpha
+            }
+            FilterType.HIGHSHELF -> {
+                val amp = 10.0.pow(gainDb / 40.0)
+                val shelfAlpha = sinW / 2.0 * sqrt((amp + 1.0 / amp) * (1.0 / safeQ - 1.0) + 2.0)
+                val twoSqrtAAlpha = 2.0 * sqrt(amp) * shelfAlpha
+                rawB0 = amp * ((amp + 1.0) + (amp - 1.0) * cosW + twoSqrtAAlpha)
+                rawB1 = -2.0 * amp * ((amp - 1.0) + (amp + 1.0) * cosW)
+                rawB2 = amp * ((amp + 1.0) + (amp - 1.0) * cosW - twoSqrtAAlpha)
+                rawA0 = (amp + 1.0) - (amp - 1.0) * cosW + twoSqrtAAlpha
+                rawA1 = 2.0 * ((amp - 1.0) - (amp + 1.0) * cosW)
+                rawA2 = (amp + 1.0) - (amp - 1.0) * cosW - twoSqrtAAlpha
+            }
+            FilterType.ALLPASS -> {
+                rawB0 = 1.0 - alpha
+                rawB1 = -2.0 * cosW
+                rawB2 = 1.0 + alpha
+                rawA0 = 1.0 + alpha
+                rawA1 = -2.0 * cosW
+                rawA2 = 1.0 - alpha
+            }
+        }
+
+        b0 = rawB0 / rawA0
+        b1 = rawB1 / rawA0
+        b2 = rawB2 / rawA0
+        a1 = rawA1 / rawA0
+        a2 = rawA2 / rawA0
+    }
+
+    fun process(input: Float): Float {
+        if (!enabled) return input
+        val x = input.toDouble()
+        val y = b0 * x + z1
+        z1 = b1 * x - a1 * y + z2
+        z2 = b2 * x - a2 * y
+        return y.toFloat()
+    }
+
+    /**
+     * Evaluates |H(e^(j*omega))|^2 at normalized angular frequency [omegaRad].
+     */
+    fun magnitudeSquaredAt(omegaRad: Double): Double {
+        if (!enabled) return 1.0
+        val cos1 = cos(omegaRad)
+        val sin1 = sin(omegaRad)
+        val cos2 = cos(2.0 * omegaRad)
+        val sin2 = sin(2.0 * omegaRad)
+
+        val numReal = b0 + b1 * cos1 + b2 * cos2
+        val numImag = -(b1 * sin1 + b2 * sin2)
+        val denReal = 1.0 + a1 * cos1 + a2 * cos2
+        val denImag = -(a1 * sin1 + a2 * sin2)
+
+        val numSq = numReal * numReal + numImag * numImag
+        val denSq = max(1e-18, denReal * denReal + denImag * denImag)
+        return numSq / denSq
+    }
+}
+
+/**
+ * Full TableTone biquad cascade: Primary HPF, Secondary HPF (Deep Noise), Hiss LPF, and 6-band Vocal EQ.
+ */
+class TableToneFilterChain {
+    private val primaryHighpass = BiquadFilter()
+    private val secondaryHighpass = BiquadFilter()
+    private val hissLowpass = BiquadFilter()
+    private val eqFilters = Array(6) { BiquadFilter() }
+
+    private var bypassed = false
+
+    fun reset() {
+        primaryHighpass.reset()
+        secondaryHighpass.reset()
+        hissLowpass.reset()
+        for (filter in eqFilters) filter.reset()
+    }
+
+    fun configure(settings: DspSettings, sampleRate: Int, scoMode: Boolean = false) {
+        val sr = sampleRate.toDouble()
+        bypassed = settings.processingMode == ProcessingMode.UNPROCESSED
+        if (bypassed) {
+            primaryHighpass.enabled = false
+            secondaryHighpass.enabled = false
+            hissLowpass.enabled = false
+            for (filter in eqFilters) filter.enabled = false
+            return
+        }
+
+        val isLowLatency = settings.processingMode == ProcessingMode.LOW_LATENCY
+        val isDeepNoise = settings.processingMode == ProcessingMode.DEEP_DENOISE
+        val isSpeechFast = settings.fidelityMode == AudioFidelityMode.SPEECH_FAST
+        val nr = settings.noiseReductionPercent.toDouble()
+
+        val baseHpf = if (nr == 0.0) {
+            45.0
+        } else {
+            75.0 + (nr / 100.0) * if (isLowLatency) 45.0 else 70.0
+        }
+        val hpfFreq = if (isSpeechFast) max(110.0, baseHpf) else baseHpf
+
+        primaryHighpass.enabled = true
+        primaryHighpass.configure(FilterType.HIGHPASS, hpfFreq, sr, q = 0.707)
+
+        secondaryHighpass.enabled = isDeepNoise && nr > 0.0
+        if (secondaryHighpass.enabled) {
+            secondaryHighpass.configure(FilterType.HIGHPASS, hpfFreq, sr, q = 0.707)
+        }
+
+        val lpfEnabled = nr > 0.0 || isSpeechFast || scoMode
+        hissLowpass.enabled = lpfEnabled
+        if (lpfEnabled) {
+            val baseLpf = when {
+                nr == 0.0 -> if (scoMode) 5500.0 else 14000.0
+                isLowLatency -> 9600.0 - nr * 18.0
+                else -> 8200.0 - nr * 20.0
+            }
+            val speechLpf = if (isSpeechFast) min(7200.0, baseLpf) else baseLpf
+            val lpfFreq = if (scoMode) min(speechLpf, 5500.0) else speechLpf
+            hissLowpass.configure(FilterType.LOWPASS, lpfFreq, sr, q = 0.707)
+        }
+
+        for (i in EQ_BAND_SPECS.indices) {
+            val spec = EQ_BAND_SPECS[i]
+            val rawGainDb = settings.eqGains.getOrElse(i) { 0f }.toDouble()
+            val gainDb = if (scoMode && i == 5 && rawGainDb > 0.0) 0.0 else rawGainDb
+            val filter = eqFilters[i]
+            // Dynamically bypass near-zero bands to save CPU in low-latency processing.
+            if (abs(gainDb) < 0.1) {
+                filter.enabled = false
+            } else {
+                filter.enabled = true
+                filter.configure(
+                    type = spec.filterType,
+                    freqHz = spec.frequencyHz.toDouble(),
+                    sampleRate = sr,
+                    q = spec.q,
+                    gainDb = gainDb,
+                )
+            }
+        }
+    }
+
+    fun processPreFilters(sample: Float): Float {
+        if (bypassed) return sample
+        var y = primaryHighpass.process(sample)
+        y = secondaryHighpass.process(y)
+        return hissLowpass.process(y)
+    }
+
+    fun processEq(sample: Float): Float {
+        if (bypassed) return sample
+        var y = sample
+        for (filter in eqFilters) {
+            y = filter.process(y)
+        }
+        return y
+    }
+
+    fun processSample(sample: Float): Float = processEq(processPreFilters(sample))
+
+    /**
+     * Computes the 64-point log-spaced EQ response curve in dB ([-16, +16] dB) for visualization.
+     */
+    fun computeEqResponseCurveDb(
+        sampleRate: Int,
+        pointCount: Int = 64,
+        minHz: Float = 70f,
+        maxHz: Float = 8500f,
+    ): FloatArray {
+        val out = FloatArray(pointCount)
+        if (bypassed) return out
+        val sr = max(8000.0, sampleRate.toDouble())
+        val ratio = (maxHz / minHz).toDouble()
+        for (i in 0 until pointCount) {
+            val t = i.toDouble() / max(1, pointCount - 1)
+            val freq = minHz * ratio.pow(t)
+            val omega = 2.0 * PI * freq / sr
+            var magSq = 1.0
+            for (filter in eqFilters) {
+                magSq *= filter.magnitudeSquaredAt(omega)
+            }
+            val db = 10.0 * log10(max(1e-12, magSq))
+            out[i] = db.toFloat().coerceIn(-16f, 16f)
+        }
+        return out
+    }
+}
+
+/**
+ * Pure helper for computing the visualizer EQ curve directly from [DspSettings] without audio state.
+ */
+fun computeStaticEqCurveDb(settings: DspSettings, sampleRate: Int = 48000): FloatArray {
+    val chain = TableToneFilterChain()
+    chain.configure(settings, sampleRate)
+    return chain.computeEqResponseCurveDb(sampleRate)
+}
+
+/**
+ * JVM-testable reference implementation of C++ `MultibandNoiseSuppressor` (TableTalkDsp.cpp):
+ * Zero-lookahead 5-band LR4 phase-coherent crossover + IMCRA modulation-gated Wiener suppressor
+ * + parallel transient silverware/clatter guard (TNR).
+ */
+class MultibandNoiseSuppressor {
+
+    companion object {
+        const val NUM_BANDS = 5
+        const val MIN_WINDOWS = 8
+        private const val LR_Q = 0.7071067811865476
+        private val NOISE_CEIL_DB = floatArrayOf(-8f, -10f, -10f, -12f, -10f)
+        private val MIN_GAIN_LOW_DB = floatArrayOf(-24f, -19f, -17f, -16f, -22f)
+        private val MIN_GAIN_DEEP_DB = floatArrayOf(-32f, -26f, -24f, -22f, -30f)
+        private val BASE_BETA = floatArrayOf(2.25f, 1.55f, 1.30f, 1.25f, 1.95f)
+    }
+
+    private val lp1600a = BiquadFilter()
+    private val lp1600b = BiquadFilter()
+    private val hp1600a = BiquadFilter()
+    private val hp1600b = BiquadFilter()
+
+    private val ap3800Low = BiquadFilter()
+    private val ap650High = BiquadFilter()
+    private val ap240High = BiquadFilter()
+    private val ap240Mid = BiquadFilter()
+
+    private val lp650a = BiquadFilter()
+    private val lp650b = BiquadFilter()
+    private val hp650a = BiquadFilter()
+    private val hp650b = BiquadFilter()
+
+    private val lp240a = BiquadFilter()
+    private val lp240b = BiquadFilter()
+    private val hp240a = BiquadFilter()
+    private val hp240b = BiquadFilter()
+
+    private val lp3800a = BiquadFilter()
+    private val lp3800b = BiquadFilter()
+    private val hp3800a = BiquadFilter()
+    private val hp3800b = BiquadFilter()
+
+    private var configuredRate = 0
+
+    private val fastPower = FloatArray(NUM_BANDS) { 1e-8f }
+    private val slowPower = FloatArray(NUM_BANDS) { 1e-8f }
+    private val modPeak = FloatArray(NUM_BANDS) { 1e-4f }
+    private val modValley = FloatArray(NUM_BANDS) { 1e-4f }
+    private val noiseFloorDb = FloatArray(NUM_BANDS) { -62f }
+    private val prevWienerGain = FloatArray(NUM_BANDS) { 1f }
+    private val smoothGain = FloatArray(NUM_BANDS) { 1f }
+
+    private val minWinDb = Array(NUM_BANDS) { FloatArray(MIN_WINDOWS) { -62f } }
+    private val curWinMinDb = FloatArray(NUM_BANDS) { -62f }
+    private var minWinIdx = 0
+    private var minWinSampleCount = 0
+    private var minWinLenSamples = 8640
+    private var warmupSamples = 0
+    private var warmupTargetSamples = 1920
+    private var minInitDone = false
+
+    private val bandsScratch = FloatArray(NUM_BANDS)
+    private val modScratch = FloatArray(NUM_BANDS)
+    private val bandDbScratch = FloatArray(NUM_BANDS)
+    private val slowDbScratch = FloatArray(NUM_BANDS)
+    private val snrPostScratch = FloatArray(NUM_BANDS)
+
+    private val tnrFastEnv = FloatArray(2)
+    private val tnrBaseEnv = FloatArray(2) { 1e-4f }
+    private val tnrGain = FloatArray(2) { 1f }
+
+    var lastSampleAttenLinear: Float = 1f
+        private set
+
+    private var powAtk = 0f
+    private var powRel = 0f
+    private var slowPowCoeff = 0f
+    private var modFastCoeff = 0f
+    private var modSlowCoeff = 0f
+    private var noiseDownCoeff = 0f
+    private var noiseUpStatStepDb = 0f
+    private var noiseUpModStepDb = 0f
+    private var noiseToneStepDb = 0f
+    private var gainAtk = 0f
+    private var gainRelLow = 0f
+    private var gainRelDeep = 0f
+    private var tnrFastAtk = 0f
+    private var tnrFastRel = 0f
+    private var tnrBaseCoeff = 0f
+    private var tnrGainAtk = 0f
+    private var tnrGainRel = 0f
+
+    fun reset() {
+        lp1600a.reset(); lp1600b.reset(); hp1600a.reset(); hp1600b.reset()
+        ap3800Low.reset(); ap650High.reset(); ap240High.reset(); ap240Mid.reset()
+        lp650a.reset(); lp650b.reset(); hp650a.reset(); hp650b.reset()
+        lp240a.reset(); lp240b.reset(); hp240a.reset(); hp240b.reset()
+        lp3800a.reset(); lp3800b.reset(); hp3800a.reset(); hp3800b.reset()
+
+        for (i in 0 until NUM_BANDS) {
+            fastPower[i] = 1e-8f
+            slowPower[i] = 1e-8f
+            modPeak[i] = 1e-4f
+            modValley[i] = 1e-4f
+            noiseFloorDb[i] = -62f
+            prevWienerGain[i] = 1f
+            smoothGain[i] = 1f
+            curWinMinDb[i] = -62f
+            minWinDb[i].fill(-62f)
+        }
+        minWinIdx = 0
+        minWinSampleCount = 0
+        warmupSamples = 0
+        minInitDone = false
+        tnrFastEnv[0] = 0f; tnrFastEnv[1] = 0f
+        tnrBaseEnv[0] = 1e-4f; tnrBaseEnv[1] = 1e-4f
+        tnrGain[0] = 1f; tnrGain[1] = 1f
+        lastSampleAttenLinear = 1f
+    }
+
+    fun configure(sampleRate: Int) {
+        val safeRate = max(8000, sampleRate)
+        if (safeRate == configuredRate) return
+        configuredRate = safeRate
+        reset()
+
+        val sr = safeRate.toDouble()
+        val f0 = min(240.0, sr * 0.10)
+        val f1 = min(650.0, sr * 0.18)
+        val f2 = min(1600.0, sr * 0.28)
+        val f3 = min(3800.0, sr * 0.38)
+
+        lp1600a.configure(FilterType.LOWPASS, f2, sr, LR_Q)
+        lp1600b.configure(FilterType.LOWPASS, f2, sr, LR_Q)
+        hp1600a.configure(FilterType.HIGHPASS, f2, sr, LR_Q)
+        hp1600b.configure(FilterType.HIGHPASS, f2, sr, LR_Q)
+
+        ap3800Low.configure(FilterType.ALLPASS, f3, sr, LR_Q)
+        ap650High.configure(FilterType.ALLPASS, f1, sr, LR_Q)
+        ap240High.configure(FilterType.ALLPASS, f0, sr, LR_Q)
+        ap240Mid.configure(FilterType.ALLPASS, f0, sr, LR_Q)
+
+        lp650a.configure(FilterType.LOWPASS, f1, sr, LR_Q)
+        lp650b.configure(FilterType.LOWPASS, f1, sr, LR_Q)
+        hp650a.configure(FilterType.HIGHPASS, f1, sr, LR_Q)
+        hp650b.configure(FilterType.HIGHPASS, f1, sr, LR_Q)
+
+        lp240a.configure(FilterType.LOWPASS, f0, sr, LR_Q)
+        lp240b.configure(FilterType.LOWPASS, f0, sr, LR_Q)
+        hp240a.configure(FilterType.HIGHPASS, f0, sr, LR_Q)
+        hp240b.configure(FilterType.HIGHPASS, f0, sr, LR_Q)
+
+        lp3800a.configure(FilterType.LOWPASS, f3, sr, LR_Q)
+        lp3800b.configure(FilterType.LOWPASS, f3, sr, LR_Q)
+        hp3800a.configure(FilterType.HIGHPASS, f3, sr, LR_Q)
+        hp3800b.configure(FilterType.HIGHPASS, f3, sr, LR_Q)
+
+        val srf = safeRate.toFloat()
+        minWinLenSamples = max(1, (0.180f * srf).toInt())
+        warmupTargetSamples = max(64, (0.040f * srf).toInt())
+        powAtk = 1f - exp(-1f / max(1f, 0.003f * srf))
+        powRel = 1f - exp(-1f / max(1f, 0.032f * srf))
+        slowPowCoeff = 1f - exp(-1f / max(1f, 0.025f * srf))
+        modFastCoeff = 1f - exp(-1f / max(1f, 0.006f * srf))
+        modSlowCoeff = 1f - exp(-1f / max(1f, 0.130f * srf))
+        noiseDownCoeff = 1f - exp(-1f / max(1f, 0.110f * srf))
+        noiseUpStatStepDb = 14.0f / srf
+        noiseUpModStepDb = 5.0f / srf
+        noiseToneStepDb = 0.15f / srf
+        gainAtk = 1f - exp(-1f / max(1f, 0.0025f * srf))
+        gainRelLow = 1f - exp(-1f / max(1f, 0.055f * srf))
+        gainRelDeep = 1f - exp(-1f / max(1f, 0.055f * srf))
+        tnrFastAtk = 1f - exp(-1f / max(1f, 0.00025f * srf))
+        tnrFastRel = 1f - exp(-1f / max(1f, 0.006f * srf))
+        tnrBaseCoeff = 1f - exp(-1f / max(1f, 0.045f * srf))
+        tnrGainAtk = 1f - exp(-1f / max(1f, 0.0003f * srf))
+        tnrGainRel = 1f - exp(-1f / max(1f, 0.028f * srf))
+    }
+
+    fun splitBands(input: Float, outBands: FloatArray) {
+        val lp2 = lp1600b.process(lp1600a.process(input))
+        val hp2 = hp1600b.process(hp1600a.process(input))
+
+        val lowMid = ap3800Low.process(lp2)
+        val subLow = lp650b.process(lp650a.process(lowMid))
+        val band2Raw = hp650b.process(hp650a.process(lowMid))
+
+        outBands[0] = lp240b.process(lp240a.process(subLow))
+        outBands[1] = hp240b.process(hp240a.process(subLow))
+        outBands[2] = ap240Mid.process(band2Raw)
+
+        val high = ap240High.process(ap650High.process(hp2))
+        outBands[3] = lp3800b.process(lp3800a.process(high))
+        outBands[4] = hp3800b.process(hp3800a.process(high))
+    }
+
+    fun processSample(input: Float, nrFrac: Float, isDeepNoise: Boolean): Float {
+        splitBands(input, bandsScratch)
+
+        var sumBandDb = 0f
+        for (k in 0 until NUM_BANDS) {
+            val b = bandsScratch[k]
+            val pInst = b * b + 1e-12f
+            if (!fastPower[k].isFinite()) fastPower[k] = 1e-8f
+            if (!slowPower[k].isFinite()) slowPower[k] = 1e-8f
+            fastPower[k] += (if (pInst > fastPower[k]) powAtk else powRel) * (pInst - fastPower[k])
+            slowPower[k] += slowPowCoeff * (pInst - slowPower[k])
+
+            val env = sqrt(fastPower[k])
+            if (!modPeak[k].isFinite()) modPeak[k] = 1e-4f
+            if (!modValley[k].isFinite()) modValley[k] = 1e-4f
+            modPeak[k] += (if (env > modPeak[k]) modFastCoeff else modSlowCoeff) * (env - modPeak[k])
+            modValley[k] += (if (env < modValley[k]) modFastCoeff else modSlowCoeff) * (env - modValley[k])
+
+            modScratch[k] = ((modPeak[k] - modValley[k]) / (modPeak[k] + 1e-6f)).coerceIn(0f, 1f)
+
+            bandDbScratch[k] = (10f * log10(max(1e-10f, fastPower[k]))).coerceIn(-88f, 0f)
+            slowDbScratch[k] = (10f * log10(max(1e-10f, slowPower[k]))).coerceIn(-88f, 0f)
+            sumBandDb += bandDbScratch[k]
+        }
+
+        if (!minInitDone) {
+            warmupSamples++
+            if (warmupSamples >= warmupTargetSamples) {
+                minInitDone = true
+                for (k in 0 until NUM_BANDS) {
+                    curWinMinDb[k] = slowDbScratch[k]
+                    minWinDb[k].fill(slowDbScratch[k])
+                }
+            }
+        } else {
+            for (k in 0 until NUM_BANDS) {
+                curWinMinDb[k] = min(curWinMinDb[k], slowDbScratch[k])
+            }
+        }
+
+        minWinSampleCount++
+        if (minWinSampleCount >= minWinLenSamples) {
+            minWinSampleCount = 0
+            if (minInitDone) {
+                minWinIdx = (minWinIdx + 1) % MIN_WINDOWS
+                for (k in 0 until NUM_BANDS) {
+                    minWinDb[k][minWinIdx] = curWinMinDb[k]
+                    curWinMinDb[k] = slowDbScratch[k]
+                }
+            }
+        }
+
+        for (k in 0 until NUM_BANDS) {
+            if (!noiseFloorDb[k].isFinite()) noiseFloorDb[k] = -62f
+
+            var minStatDb = slowDbScratch[k]
+            if (minInitDone) {
+                var m0 = Float.MAX_VALUE
+                var m1 = Float.MAX_VALUE
+                var m2 = Float.MAX_VALUE
+                for (w in 0 until MIN_WINDOWS) {
+                    val v = minWinDb[k][w]
+                    if (v < m0) {
+                        m2 = m1; m1 = m0; m0 = v
+                    } else if (v < m1) {
+                        m2 = m1; m1 = v
+                    } else if (v < m2) {
+                        m2 = v
+                    }
+                }
+                minStatDb = min(m2, max(m0, curWinMinDb[k]))
+            }
+
+            var maxOtherBandDb = -88f
+            for (j in 0 until NUM_BANDS) {
+                if (j != k && bandDbScratch[j] > maxOtherBandDb) {
+                    maxOtherBandDb = bandDbScratch[j]
+                }
+            }
+            val isNarrowbandTone = (bandDbScratch[k] - maxOtherBandDb) > 18.0f
+            val biasDb = 2.4f + 1.8f * (1f - (modScratch[k] / 0.55f).coerceIn(0f, 1f))
+
+            if (bandDbScratch[k] < noiseFloorDb[k]) {
+                noiseFloorDb[k] += noiseDownCoeff * (bandDbScratch[k] - noiseFloorDb[k])
+            } else if (isNarrowbandTone) {
+                val step = if (modScratch[k] < 0.22f) noiseToneStepDb else noiseUpModStepDb * 0.03f
+                noiseFloorDb[k] = min(bandDbScratch[k], noiseFloorDb[k] + step)
+            } else {
+                val targetFloor = min(bandDbScratch[k], minStatDb + biasDb)
+                if (targetFloor > noiseFloorDb[k]) {
+                    val step = if (modScratch[k] < 0.50f) noiseUpStatStepDb else noiseUpModStepDb
+                    noiseFloorDb[k] = min(targetFloor, noiseFloorDb[k] + step)
+                } else if (modScratch[k] < 0.42f) {
+                    noiseFloorDb[k] = min(bandDbScratch[k], noiseFloorDb[k] + noiseUpStatStepDb * 0.35f)
+                }
+            }
+            noiseFloorDb[k] = noiseFloorDb[k].coerceIn(-82f, NOISE_CEIL_DB[k])
+
+            val noiseLin = 10.0.pow(noiseFloorDb[k] * 0.1).toFloat()
+            snrPostScratch[k] = max(0f, fastPower[k] / max(1e-10f, noiseLin))
+        }
+
+        val coreSnrLin = 0.35f * snrPostScratch[1] + 0.40f * snrPostScratch[2] + 0.25f * snrPostScratch[3]
+        val coreSnrDb = 10f * log10(max(1f, coreSnrLin))
+        val coreMod = max(modScratch[1], max(modScratch[2], modScratch[3]))
+        val voicePresence = ((coreSnrDb - 2.6f) / 7.5f * (0.30f + 0.70f * (coreMod / 0.35f).coerceIn(0f, 1f)))
+            .coerceIn(0f, 1f)
+
+        val modeBetaScale = if (isDeepNoise) 1.28f else 1.0f
+        val gainRel = if (isDeepNoise) gainRelDeep else gainRelLow
+
+        for (k in 0 until NUM_BANDS) {
+            val gamma = max(0f, snrPostScratch[k] - 1f)
+            val xi = 0.85f * (prevWienerGain[k] * prevWienerGain[k]) * max(0f, snrPostScratch[k] - 0.5f) +
+                0.15f * gamma
+
+            val bandSnrDb = 10f * log10(max(1f, snrPostScratch[k]))
+            val bandSpp = (((bandSnrDb - 2.4f) / 7.0f).coerceIn(0f, 1f) * 0.60f + 0.40f * voicePresence)
+                .coerceIn(0f, 1f)
+            var modRelief = 1f - 0.48f * modScratch[k]
+            if (k == 1 || k == 4) {
+                modRelief *= (1f - 0.28f * voicePresence)
+            }
+            val babbleBoost = 1f + 0.90f * (1f - bandSpp)
+            val beta = max(0.05f, BASE_BETA[k] * nrFrac * modeBetaScale * modRelief * babbleBoost)
+            val wiener = if (xi > 1e-6f) (xi / (xi + beta)) else 0f
+
+            val maxCutDb = (if (isDeepNoise) MIN_GAIN_DEEP_DB[k] else MIN_GAIN_LOW_DB[k]) * nrFrac
+            val minGainLin = 10.0.pow((maxCutDb / 20f).toDouble()).toFloat()
+            val targetGain = minGainLin + (1f - minGainLin) * wiener
+            prevWienerGain[k] = targetGain.coerceIn(minGainLin, 1f)
+
+            if (!smoothGain[k].isFinite()) smoothGain[k] = 1f
+            val coeff = if (targetGain > smoothGain[k]) gainAtk else gainRel
+            smoothGain[k] += coeff * (targetGain - smoothGain[k])
+        }
+
+        val coreEnv = sqrt(fastPower[2])
+        for (t in 0 until 2) {
+            val bandIdx = t + 3
+            val absB = abs(bandsScratch[bandIdx])
+            if (!tnrFastEnv[t].isFinite()) tnrFastEnv[t] = 0f
+            if (!tnrBaseEnv[t].isFinite()) tnrBaseEnv[t] = 1e-4f
+            tnrFastEnv[t] += (if (absB > tnrFastEnv[t]) tnrFastAtk else tnrFastRel) * (absB - tnrFastEnv[t])
+            tnrBaseEnv[t] += tnrBaseCoeff * (absB - tnrBaseEnv[t])
+
+            val ratio = tnrFastEnv[t] / max(1e-4f, tnrBaseEnv[t])
+            val thresh = if (t == 1) 4.2f else 5.5f
+            var tnrTarget = 1f
+            if (ratio > thresh && tnrFastEnv[t] > 0.025f) {
+                val sharpExcess = ((ratio - thresh) / thresh).coerceIn(0f, 1f)
+                val hfDominance = if (t == 1) {
+                    (tnrFastEnv[1] / (coreEnv * 0.6f + 0.01f)).coerceIn(0.35f, 1f)
+                } else {
+                    0.75f
+                }
+                val maxClatterCutDb = (if (isDeepNoise) -16f else -10f) * nrFrac * sharpExcess * hfDominance
+                tnrTarget = 10.0.pow((maxClatterCutDb / 20f).toDouble()).toFloat()
+            }
+            if (!tnrGain[t].isFinite()) tnrGain[t] = 1f
+            val tnrCoeff = if (tnrTarget < tnrGain[t]) tnrGainAtk else tnrGainRel
+            tnrGain[t] += tnrCoeff * (tnrTarget - tnrGain[t])
+        }
+
+        val g0 = smoothGain[0]
+        val g1 = smoothGain[1]
+        val g2 = smoothGain[2]
+        val g3 = smoothGain[3] * tnrGain[0]
+        val g4 = smoothGain[4] * tnrGain[1]
+
+        val num = fastPower[0].toDouble() * g0 +
+            fastPower[1].toDouble() * g1 +
+            fastPower[2].toDouble() * g2 +
+            fastPower[3].toDouble() * g3 +
+            fastPower[4].toDouble() * g4
+        val den = fastPower[0].toDouble() +
+            fastPower[1].toDouble() +
+            fastPower[2].toDouble() +
+            fastPower[3].toDouble() +
+            fastPower[4].toDouble() + 1e-12
+        lastSampleAttenLinear = (num / den).toFloat().coerceIn(1e-3f, 1f)
+        return bandsScratch[0] * g0 +
+            bandsScratch[1] * g1 +
+            bandsScratch[2] * g2 +
+            bandsScratch[3] * g3 +
+            bandsScratch[4] * g4
+    }
+
+    fun getSpeechNoiseFloorDb(): Float = 0.5f * (noiseFloorDb[2] + noiseFloorDb[3])
+}
+
+/**
+ * JVM-testable reference implementation of C++ `FeedbackHowlGuard`:
+ * zero-lookahead narrowband howl/squeak notch guard for sustained (> 65 ms) tones >= 1.8 kHz.
+ */
+class FeedbackHowlGuard {
+
+    private val hpf1600 = BiquadFilter()
+    private val lpf1200 = BiquadFilter()
+    private val notch = BiquadFilter()
+
+    private var configuredRate = 0
+    private var holdThreshSamples = 3120
+    private var holdSamples = 0
+    private var halfPeriodSamples = 0
+    private var reconfigCooldown = 0
+    private var wasHowlActive = false
+
+    private var prevHf = 0f
+    private var avgHalfPeriod = 12f
+    private var notchFreqHz = 4000.0
+
+    private var hfEnv = 0f
+    private var midEnv = 0f
+    private var hfPeak = 1e-4f
+    private var hfValley = 1e-4f
+    private var notchMix = 0f
+
+    private var envAtk = 0f
+    private var envRel = 0f
+    private var modFast = 0f
+    private var modSlowPeak = 0f
+    private var modSlowValley = 0f
+    private var mixAtk = 0f
+    private var mixRel = 0f
+
+    fun reset() {
+        hpf1600.reset()
+        lpf1200.reset()
+        notch.reset()
+        holdSamples = 0
+        halfPeriodSamples = 0
+        reconfigCooldown = 0
+        wasHowlActive = false
+        prevHf = 0f
+        avgHalfPeriod = 12f
+        notchFreqHz = 4000.0
+        hfEnv = 0f
+        midEnv = 0f
+        hfPeak = 1e-4f
+        hfValley = 1e-4f
+        notchMix = 0f
+    }
+
+    fun configure(sampleRate: Int) {
+        val safeRate = max(8000, sampleRate)
+        if (safeRate == configuredRate) return
+        configuredRate = safeRate
+        reset()
+
+        val sr = safeRate.toDouble()
+        hpf1600.configure(FilterType.HIGHPASS, min(1600.0, sr * 0.30), sr, q = 0.707)
+        lpf1200.configure(FilterType.LOWPASS, min(1200.0, sr * 0.22), sr, q = 0.707)
+        notch.configure(FilterType.PEAKING, min(4000.0, sr * 0.42), sr, q = 3.5, gainDb = -20.0)
+
+        val srf = safeRate.toFloat()
+        holdThreshSamples = max(64, (0.055f * srf).toInt())
+        envAtk = 1f - exp(-1f / max(1f, 0.004f * srf))
+        envRel = 1f - exp(-1f / max(1f, 0.025f * srf))
+        modFast = 1f - exp(-1f / max(1f, 0.006f * srf))
+        modSlowPeak = 1f - exp(-1f / max(1f, 0.090f * srf))
+        modSlowValley = 1f - exp(-1f / max(1f, 0.035f * srf))
+        mixAtk = 1f - exp(-1f / max(1f, 0.015f * srf))
+        mixRel = 1f - exp(-1f / max(1f, 0.500f * srf))
+    }
+
+    fun processSample(input: Float): Float {
+        val safeIn = if (input.isFinite()) input else 0f
+        val hf = hpf1600.process(safeIn)
+        val mid = lpf1200.process(safeIn)
+
+        val absHf = abs(hf)
+        val absMid = abs(mid)
+        if (!hfEnv.isFinite()) hfEnv = 0f
+        if (!midEnv.isFinite()) midEnv = 0f
+        hfEnv += (if (absHf > hfEnv) envAtk else envRel) * (absHf - hfEnv)
+        midEnv += (if (absMid > midEnv) envAtk else envRel) * (absMid - midEnv)
+
+        if (!hfPeak.isFinite()) hfPeak = 1e-4f
+        if (!hfValley.isFinite()) hfValley = 1e-4f
+        hfPeak += (if (hfEnv > hfPeak) modFast else modSlowPeak) * (hfEnv - hfPeak)
+        hfValley += (if (hfEnv < hfValley) modFast else modSlowValley) * (hfEnv - hfValley)
+        val hfMod = ((hfPeak - hfValley) / (hfPeak + 1e-6f)).coerceIn(0f, 1f)
+
+        val maxHalf = max(4, configuredRate / 1800)
+        halfPeriodSamples = min(configuredRate, halfPeriodSamples + 1)
+        if ((prevHf <= 0f && hf > 0f) || (prevHf >= 0f && hf < 0f)) {
+            if (halfPeriodSamples in 2..maxHalf) {
+                avgHalfPeriod += 0.12f * (halfPeriodSamples.toFloat() - avgHalfPeriod)
+            }
+            halfPeriodSamples = 0
+        }
+        prevHf = hf
+
+        val instantTrigger = (hfEnv > 0.10f) && (hfEnv > midEnv * 1.8f) && (hfMod < 0.10f)
+        if (instantTrigger) {
+            holdSamples = min(holdThreshSamples + configuredRate, holdSamples + 1)
+        } else if ((hfEnv < 0.06f) || (hfMod > 0.18f) || (hfEnv < midEnv * 1.25f)) {
+            holdSamples = max(0, holdSamples - 2)
+        }
+
+        val howlActive = holdSamples >= holdThreshSamples
+        if (reconfigCooldown > 0) reconfigCooldown--
+
+        val sr = max(8000, configuredRate).toDouble()
+        val maxNotchHz = min(8000.0, sr * 0.42)
+        val estFreq = (sr / (2.0 * max(2f, avgHalfPeriod))).coerceIn(1800.0, maxNotchHz)
+
+        if (howlActive) {
+            if (!wasHowlActive || (reconfigCooldown <= 0 && abs(estFreq - notchFreqHz) > notchFreqHz * 0.08)) {
+                notchFreqHz = estFreq
+                notch.configure(FilterType.PEAKING, notchFreqHz, sr, q = 3.5, gainDb = -20.0)
+                reconfigCooldown = max(64, (0.025f * configuredRate.toFloat()).toInt())
+            }
+        }
+        wasHowlActive = howlActive
+
+        val mixTarget = if (howlActive) 1f else 0f
+        notchMix = (notchMix + (if (mixTarget > notchMix) mixAtk else mixRel) * (mixTarget - notchMix))
+            .coerceIn(0f, 1f)
+
+        if (notchMix <= 1e-4f) {
+            return safeIn
+        }
+        val notched = notch.process(safeIn)
+        return safeIn + notchMix * (notched * 0.55f - safeIn)
+    }
+}

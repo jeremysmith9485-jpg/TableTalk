@@ -1,0 +1,190 @@
+#import "TableTalkAudioBridge.h"
+#import "CoreAudioEngine.h"
+#import <AVFoundation/AVFoundation.h>
+#include <algorithm>
+#include <memory>
+
+@implementation TableTalkDspParamsObjC
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _captureSource = 0;
+        _processingMode = 1;
+        _fidelityMode = 0;
+        _micCaptureProfile = 0;
+        _voiceGainDb = 10.0f;
+        _noiseReductionPercent = 65;
+        _stereoBalancePercent = 0;
+        _eqGains = @[@(-8.0), @(-2.0), @(-4.0), @(4.0), @(7.0), @(3.0)];
+        _btKeepAwakeCarrier = NO;
+        _zeroBacklogDrain = YES;
+        _feedbackGuardActive = NO;
+        _scoMode = NO;
+    }
+    return self;
+}
+@end
+
+@implementation TableTalkEngineConfigObjC
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _lockBuiltInMic = YES;
+        _initialParams = [[TableTalkDspParamsObjC alloc] init];
+    }
+    return self;
+}
+@end
+
+@implementation TableTalkTelemetryObjC
+@end
+
+static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
+    tabletalk::DspParams cpp{};
+    cpp.captureSource = p.captureSource;
+    cpp.processingMode = p.processingMode;
+    cpp.fidelityMode = p.fidelityMode;
+    cpp.micCaptureProfile = p.micCaptureProfile;
+    cpp.voiceGainDb = p.voiceGainDb;
+    cpp.noiseReductionPercent = p.noiseReductionPercent;
+    cpp.stereoBalancePercent = p.stereoBalancePercent;
+    const NSUInteger count = std::min<NSUInteger>(p.eqGains.count, 6);
+    for (NSUInteger i = 0; i < count; ++i) {
+        cpp.eqGains[i] = p.eqGains[i].floatValue;
+    }
+    cpp.btKeepAwakeCarrier = p.btKeepAwakeCarrier;
+    cpp.zeroBacklogDrain = p.zeroBacklogDrain;
+    cpp.feedbackGuardActive = p.feedbackGuardActive;
+    cpp.scoMode = p.scoMode;
+    return cpp;
+}
+
+@interface TableTalkEngineBridge () {
+    std::unique_ptr<tabletalk::ios::CoreAudioEngine> _engine;
+    id _routeObserver;
+    id _interruptObserver;
+}
+@end
+
+@implementation TableTalkEngineBridge
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _engine = std::make_unique<tabletalk::ios::CoreAudioEngine>();
+        __weak typeof(self) weakSelf = self;
+        NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+
+        _routeObserver = [nc addObserverForName:AVAudioSessionRouteChangeNotification
+                                         object:[AVAudioSession sharedInstance]
+                                          queue:[NSOperationQueue mainQueue]
+                                     usingBlock:^(NSNotification* note) {
+            __strong typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+            if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
+                reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
+                reason == AVAudioSessionRouteChangeReasonCategoryChange) {
+                if (strongSelf.onRouteDidChange) {
+                    strongSelf.onRouteDidChange();
+                }
+            }
+        }];
+
+        _interruptObserver = [nc addObserverForName:AVAudioSessionInterruptionNotification
+                                             object:[AVAudioSession sharedInstance]
+                                              queue:[NSOperationQueue mainQueue]
+                                         usingBlock:^(NSNotification* note) {
+            __strong typeof(self) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+            if (type == AVAudioSessionInterruptionTypeEnded) {
+                NSUInteger opts = [note.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
+                const BOOL shouldResume = (opts & AVAudioSessionInterruptionOptionShouldResume) != 0;
+                if (strongSelf.onInterruptionEnded) {
+                    strongSelf.onInterruptionEnded(shouldResume);
+                }
+            }
+        }];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    if (_routeObserver) [nc removeObserver:_routeObserver];
+    if (_interruptObserver) [nc removeObserver:_interruptObserver];
+    if (_engine) {
+        _engine->stop();
+    }
+}
+
+- (BOOL)startWithConfig:(TableTalkEngineConfigObjC*)config {
+    tabletalk::ios::EngineStartConfig cfg{};
+    cfg.sampleRateOverride = config.sampleRateOverride;
+    cfg.bufferProfile = config.bufferProfile;
+    cfg.manualBufferFrames = config.manualBufferFrames;
+    cfg.btRouteProfile = config.btRouteProfile;
+    cfg.micCaptureProfile = config.micCaptureProfile;
+    cfg.lockBuiltInMic = config.lockBuiltInMic;
+    cfg.initialParams = ToCppParams(config.initialParams);
+    return _engine->start(cfg) ? YES : NO;
+}
+
+- (void)stop {
+    _engine->stop();
+}
+
+- (BOOL)isRunning {
+    return _engine->isRunning() ? YES : NO;
+}
+
+- (void)updateParams:(TableTalkDspParamsObjC*)params {
+    _engine->updateParams(ToCppParams(params));
+}
+
+- (void)triggerChime {
+    _engine->triggerChime();
+}
+
+- (uint32_t)pushRemoteSamples:(const float*)samples count:(uint32_t)count {
+    return _engine->pushRemoteSamples(samples, count);
+}
+
+- (uint32_t)drainOutputMono:(float*)destination maxCount:(uint32_t)maxCount {
+    return _engine->drainOutputMono(destination, maxCount);
+}
+
+- (TableTalkTelemetryObjC*)readTelemetry {
+    const auto t = _engine->readTelemetry();
+    TableTalkTelemetryObjC* obj = [[TableTalkTelemetryObjC alloc] init];
+    obj.isRunning = t.isRunning;
+    obj.inputDb = t.inputDb;
+    obj.outputDb = t.outputDb;
+    obj.gateAttenuationDb = t.gateAttenuationDb;
+    obj.noiseFloorDb = t.noiseFloorDb;
+    obj.isClipping = t.isClipping;
+    obj.feedbackGuardClamped = t.feedbackGuardClamped;
+
+    obj.sampleRate = t.sampleRate;
+    obj.bufferFrames = t.bufferFrames;
+    obj.ioBufferMs = t.ioBufferMs;
+    obj.inputLatencyMs = t.inputLatencyMs;
+    obj.outputLatencyMs = t.outputLatencyMs;
+    obj.xRunCount = t.xRunCount;
+
+    obj.isWiredOrUsb = t.isWiredOrUsb;
+    obj.isBluetooth = t.isBluetooth;
+    obj.isBtSco = t.isBtSco;
+    obj.isSpeaker = t.isSpeaker;
+    obj.builtInMicLocked = t.builtInMicLocked;
+
+    AVAudioSessionRouteDescription* route = [AVAudioSession sharedInstance].currentRoute;
+    AVAudioSessionPortDescription* outPort = route.outputs.firstObject;
+    AVAudioSessionPortDescription* inPort = route.inputs.firstObject;
+    obj.activeOutputRouteLabel = outPort ? outPort.portName : @"Unknown Output";
+    obj.activeInputRouteLabel = inPort ? inPort.portName : @"Built-in Mic";
+    return obj;
+}
+
+@end

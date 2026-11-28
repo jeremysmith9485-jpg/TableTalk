@@ -1,0 +1,317 @@
+package com.tabletalk.app.ui
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.tabletalk.app.data.TableTonePreferences
+import com.tabletalk.app.model.AudioFidelityMode
+import com.tabletalk.app.model.AudioTelemetry
+import com.tabletalk.app.model.BtRouteProfile
+import com.tabletalk.app.model.BufferProfile
+import com.tabletalk.app.model.CaptureSource
+import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.ProcessingMode
+import com.tabletalk.app.model.SharedTableUiState
+import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.service.TableToneAudioService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates TableTalk's persisted DSP preferences, loopback history,
+ * Foreground Service lifecycle, and Shared Table WebSocket state.
+ */
+class TableToneViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = TableTonePreferences(application)
+
+    private val _settings = MutableStateFlow(prefs.loadSettings())
+    val settings: StateFlow<DspSettings> = _settings.asStateFlow()
+
+    private val _loopbackHistory = MutableStateFlow(prefs.loadLoopbackHistory())
+    val loopbackHistory: StateFlow<List<LoopbackResult>> = _loopbackHistory.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(AudioTelemetry())
+    val telemetry: StateFlow<AudioTelemetry> = _telemetry.asStateFlow()
+
+    private val _sharedTable = MutableStateFlow(SharedTableUiState())
+    val sharedTable: StateFlow<SharedTableUiState> = _sharedTable.asStateFlow()
+
+    private var boundService: TableToneAudioService? = null
+    private var isBound = false
+    private var telemetryJob: Job? = null
+    private var sharedTableJob: Job? = null
+    private var pendingStartAfterBind = false
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val localBinder = service as? TableToneAudioService.LocalBinder ?: return
+            val svc = localBinder.service
+            boundService = svc
+            svc.updateSettings(_settings.value)
+
+            telemetryJob?.cancel()
+            telemetryJob = viewModelScope.launch {
+                svc.audioEngine.telemetry.collect { _telemetry.value = it }
+            }
+
+            sharedTableJob?.cancel()
+            sharedTableJob = viewModelScope.launch {
+                svc.sharedTableClient.uiState.collect { tableState ->
+                    _sharedTable.value = tableState
+                    if (tableState.room != null && !tableState.isHost) {
+                        if (_settings.value.captureSource != CaptureSource.REMOTE_TABLE) {
+                            updateSettings(_settings.value.copy(captureSource = CaptureSource.REMOTE_TABLE))
+                        }
+                    } else if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
+                        updateSettings(_settings.value.copy(captureSource = CaptureSource.PHONE_MIC))
+                    }
+                }
+            }
+
+            if (pendingStartAfterBind) {
+                pendingStartAfterBind = false
+                svc.startAmplifier(_settings.value)
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            boundService = null
+        }
+    }
+
+    init {
+        bindAudioService()
+    }
+
+    private fun bindAudioService() {
+        val ctx = getApplication<Application>()
+        val intent = Intent(ctx, TableToneAudioService::class.java)
+        isBound = ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onCleared() {
+        telemetryJob?.cancel()
+        sharedTableJob?.cancel()
+        if (isBound) {
+            runCatching { getApplication<Application>().unbindService(connection) }
+            isBound = false
+        }
+        super.onCleared()
+    }
+
+    fun updateSettings(updated: DspSettings) {
+        _settings.value = updated
+        prefs.saveSettings(updated)
+        boundService?.updateSettings(updated)
+    }
+
+    fun startAmplifier() {
+        val ctx = getApplication<Application>()
+        val intent = Intent(ctx, TableToneAudioService::class.java)
+        ContextCompat.startForegroundService(ctx, intent)
+        val svc = boundService
+        if (svc != null) {
+            svc.startAmplifier(_settings.value)
+        } else {
+            pendingStartAfterBind = true
+            bindAudioService()
+        }
+    }
+
+    fun stopAmplifier() {
+        pendingStartAfterBind = false
+        boundService?.stopAmplifier()
+    }
+
+    fun toggleAmplifier() {
+        if (_telemetry.value.isRunning) stopAmplifier() else startAmplifier()
+    }
+
+    fun selectVocalProfile(profile: VocalProfile) {
+        updateSettings(
+            _settings.value.copy(
+                vocalProfile = profile,
+                eqGains = profile.gainsDb,
+            ),
+        )
+    }
+
+    fun changeEqBandGain(bandIndex: Int, gainDb: Float) {
+        val current = _settings.value.eqGains.toMutableList()
+        if (bandIndex in current.indices) {
+            current[bandIndex] = gainDb.coerceIn(-12f, 12f)
+            updateSettings(
+                _settings.value.copy(
+                    vocalProfile = VocalProfile.CUSTOM,
+                    eqGains = current,
+                ),
+            )
+        }
+    }
+
+    fun applyPixel8aUltraLowPreset() {
+        updateSettings(
+            _settings.value.copy(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.SPEECH_FAST,
+                bufferProfile = BufferProfile.ULTRA_1X,
+                sampleRateOverride = 0,
+                manualBufferFrames = 0,
+                btRouteProfile = BtRouteProfile.AUTO,
+                zeroBacklogDrain = true,
+                bypassSpatializer = true,
+                lockMinimumBuffer = false,
+            ),
+        )
+    }
+
+    fun applyFireHd8Preset() {
+        updateSettings(
+            _settings.value.copy(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.SPEECH_FAST,
+                bufferProfile = BufferProfile.ULTRA_1X,
+                sampleRateOverride = 0,
+                manualBufferFrames = 0,
+                btRouteProfile = BtRouteProfile.AUTO,
+                zeroBacklogDrain = true,
+                bypassSpatializer = true,
+                lockMinimumBuffer = false,
+            ),
+        )
+    }
+
+    fun switchToBtScoLowLag() {
+        updateSettings(
+            _settings.value.copy(
+                btRouteProfile = BtRouteProfile.SCO_VOICE,
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.SPEECH_FAST,
+                bufferProfile = BufferProfile.ULTRA_1X,
+                sampleRateOverride = 0,
+                manualBufferFrames = 0,
+                zeroBacklogDrain = true,
+            ),
+        )
+    }
+
+    fun applyMinLagPreset() {
+        updateSettings(
+            _settings.value.copy(
+                processingMode = ProcessingMode.UNPROCESSED,
+                fidelityMode = AudioFidelityMode.SPEECH_FAST,
+                streamCodec = StreamCodec.AUTO_OPTIMAL,
+                bufferProfile = BufferProfile.ULTRA_1X,
+                manualBufferFrames = 0,
+                sampleRateOverride = 0,
+                lockMinimumBuffer = true,
+                btKeepAwakeCarrier = true,
+                zeroBacklogDrain = true,
+                bypassSpatializer = true,
+            ),
+        )
+    }
+
+    fun applyBalancedPreset() {
+        updateSettings(
+            _settings.value.copy(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.SPEECH_FAST,
+                streamCodec = StreamCodec.AUTO_OPTIMAL,
+                bufferProfile = BufferProfile.ULTRA_1X,
+                manualBufferFrames = 0,
+                sampleRateOverride = 0,
+                lockMinimumBuffer = false,
+                zeroBacklogDrain = true,
+                bypassSpatializer = true,
+            ),
+        )
+    }
+
+    fun playTestChime() {
+        boundService?.audioEngine?.playTestChime()
+    }
+
+    fun measureLoopback() {
+        boundService?.audioEngine?.startLoopbackMeasurement { result ->
+            result.onSuccess { measured ->
+                val updated = (listOf(measured) + _loopbackHistory.value).take(5)
+                _loopbackHistory.value = updated
+                prefs.saveLoopbackHistory(updated)
+            }
+        }
+    }
+
+    fun applyLoopbackRun(run: LoopbackResult) {
+        updateSettings(
+            _settings.value.copy(
+                bufferProfile = run.bufferProfile,
+                sampleRateOverride = run.sampleRate,
+                manualBufferFrames = 0,
+            ),
+        )
+    }
+
+    fun clearLoopbackHistory() {
+        _loopbackHistory.value = emptyList()
+        prefs.saveLoopbackHistory(emptyList())
+    }
+
+    fun raiseMediaVolumeTo65() {
+        boundService?.audioEngine?.raiseMediaVolumeTo65()
+    }
+
+    fun setMediaVolumePercent(percent: Int) {
+        boundService?.audioEngine?.setMediaVolumePercent(percent)
+    }
+
+    fun hostSharedTable() {
+        val current = _settings.value
+        val activeCapture = if (current.captureSource == CaptureSource.REMOTE_TABLE) {
+            current.copy(captureSource = CaptureSource.PHONE_MIC)
+        } else {
+            current
+        }
+        updateSettings(activeCapture)
+        boundService?.sharedTableClient?.hostTable(
+            serverOrigin = activeCapture.serverOrigin,
+            hostName = activeCapture.userName,
+            headphoneLabel = _telemetry.value.activeOutputLabel,
+            settings = activeCapture,
+        )
+    }
+
+    fun joinSharedTable(roomCode: String) {
+        val current = _settings.value
+        boundService?.sharedTableClient?.joinTable(
+            serverOrigin = current.serverOrigin,
+            roomCode = roomCode,
+            guestName = current.userName,
+            headphoneLabel = _telemetry.value.activeOutputLabel,
+        )
+    }
+
+    fun leaveSharedTable() {
+        boundService?.sharedTableClient?.leaveRoom()
+        if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
+            updateSettings(_settings.value.copy(captureSource = CaptureSource.PHONE_MIC))
+        }
+    }
+
+    fun toggleListenerMute() {
+        val muted = _sharedTable.value.isListenerMuted
+        boundService?.sharedTableClient?.setListenerMuted(!muted)
+    }
+}

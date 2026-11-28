@@ -1,0 +1,318 @@
+import AVFoundation
+import Combine
+import Foundation
+import UIKit
+
+@MainActor
+final class TableTalkViewModel: ObservableObject {
+    @Published var settings: DspSettings
+    @Published var telemetry = AudioTelemetry()
+    @Published var spectrumBins: [Float] = [Float](repeating: 0, count: 24)
+    @Published var joinRoomCode: String = ""
+    @Published var errorBanner: String? = nil
+
+    let bridge = TableTalkEngineBridge()
+    let jitterBuffer = RemoteJitterBuffer()
+    let sharedTableClient: SharedTableClient
+
+    private let settingsKey = "tabletalk_ios_dsp_settings_v1"
+    private var telemetryTimer: Timer?
+    private var meterScratch = [Float](repeating: 0, count: 4096)
+    private var jitterScratch = [Float](repeating: 0, count: 4096)
+    private var cancellables = Set<AnyCancellable>()
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: settingsKey),
+           let decoded = try? JSONDecoder().decode(DspSettings.self, from: data) {
+            self.settings = decoded
+        } else {
+            self.settings = DspSettings()
+        }
+
+        weak var weakBridge = bridge
+        self.sharedTableClient = SharedTableClient(
+            jitterBuffer: jitterBuffer,
+            localSampleRateProvider: {
+                let sr = Int(weakBridge?.readTelemetry().sampleRate ?? 48000)
+                return sr > 0 ? sr : 48000
+            }
+        )
+
+        self.sharedTableClient.$uiState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        bridge.onRouteDidChange = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.telemetry.isRunning else { return }
+                self.restartEngineIfRunning()
+            }
+        }
+
+        bridge.onInterruptionEnded = { [weak self] shouldResume in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if shouldResume && !self.telemetry.isRunning {
+                    self.startListening()
+                }
+            }
+        }
+
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
+        startTelemetryTimer()
+    }
+
+    deinit {
+        telemetryTimer?.invalidate()
+        bridge.stop()
+    }
+
+    func toggleListening() {
+        if telemetry.isRunning {
+            stopListening()
+        } else {
+            startListening()
+        }
+    }
+
+    func startListening() {
+        errorBanner = nil
+        if settings.captureSource == .phoneMic {
+            let status = AVAudioSession.sharedInstance().recordPermission
+            if status == .undetermined {
+                AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if granted {
+                            self.launchCoreAudio()
+                        } else {
+                            self.errorBanner = "Microphone permission is required for tabletop listening."
+                        }
+                    }
+                }
+                return
+            } else if status == .denied {
+                errorBanner = "Microphone access denied. Enable TableTalk Microphone access in iOS Settings."
+                return
+            }
+        }
+        launchCoreAudio()
+    }
+
+    func stopListening() {
+        bridge.stop()
+        telemetry.isRunning = false
+        sharedTableClient.updateHostSettings(settings, streamingActive: false)
+    }
+
+    func triggerChime() {
+        bridge.triggerChime()
+    }
+
+    func updateSettings(_ mutate: (inout DspSettings) -> Void, requiresRestart: Bool = false) {
+        let oldSource = settings.captureSource
+        mutate(&settings)
+        persistSettings()
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
+
+        if telemetry.isRunning {
+            if requiresRestart || (oldSource != settings.captureSource && settings.captureSource == .phoneMic && AVAudioSession.sharedInstance().recordPermission != .granted) {
+                if oldSource != settings.captureSource && settings.captureSource == .phoneMic {
+                    startListening()
+                } else {
+                    launchCoreAudio()
+                }
+            } else {
+                bridge.updateParams(makeParamsObjC())
+            }
+            sharedTableClient.updateHostSettings(settings, streamingActive: true)
+        }
+    }
+
+    func selectVocalProfile(_ profile: VocalProfile) {
+        updateSettings { s in
+            s.vocalProfile = profile
+            if profile != .custom {
+                s.eqGains = profile.gainsDb
+            }
+        }
+    }
+
+    func setEqBand(index: Int, gainDb: Float) {
+        guard index >= 0 && index < 6 else { return }
+        updateSettings { s in
+            var copy = s.eqGains
+            if copy.count != 6 { copy = VocalProfile.conference.gainsDb }
+            copy[index] = gainDb
+            s.eqGains = copy
+            s.vocalProfile = .custom
+        }
+    }
+
+    func hostSharedTable() {
+        sharedTableClient.hostTable(
+            serverOrigin: settings.serverOrigin,
+            hostName: settings.userName,
+            headphoneLabel: telemetry.activeOutputRouteLabel,
+            settings: settings
+        )
+    }
+
+    func joinSharedTable() {
+        sharedTableClient.joinTable(
+            serverOrigin: settings.serverOrigin,
+            roomCode: joinRoomCode,
+            guestName: settings.userName,
+            headphoneLabel: telemetry.activeOutputRouteLabel
+        )
+    }
+
+    private func launchCoreAudio() {
+        let cfg = TableTalkEngineConfigObjC()
+        cfg.sampleRateOverride = Int32(settings.sampleRateOverride)
+        cfg.bufferProfile = Int32(settings.bufferProfile.rawValue)
+        cfg.manualBufferFrames = 0
+        cfg.btRouteProfile = Int32(settings.btRouteProfile.rawValue)
+        cfg.micCaptureProfile = Int32(settings.micCaptureProfile.rawValue)
+        cfg.lockBuiltInMic = settings.lockBuiltInMic
+        cfg.initialParams = makeParamsObjC()
+
+        let ok = bridge.start(with: cfg)
+        if !ok {
+            errorBanner = "CoreAudio RemoteIO failed to start on the current audio route."
+        } else {
+            errorBanner = nil
+            sharedTableClient.updateHostSettings(settings, streamingActive: true)
+        }
+    }
+
+    private func restartEngineIfRunning() {
+        guard bridge.isRunning() else { return }
+        launchCoreAudio()
+    }
+
+    private func makeParamsObjC() -> TableTalkDspParamsObjC {
+        let p = TableTalkDspParamsObjC()
+        p.captureSource = Int32(settings.captureSource.rawValue)
+        p.processingMode = Int32(settings.processingMode.rawValue)
+        p.fidelityMode = Int32(settings.fidelityMode.rawValue)
+        p.micCaptureProfile = Int32(settings.micCaptureProfile.rawValue)
+        p.voiceGainDb = settings.voiceGainDb
+        p.noiseReductionPercent = Int32(settings.noiseReductionPercent)
+        p.stereoBalancePercent = Int32(settings.stereoBalancePercent)
+        let gains = settings.eqGains.count == 6 ? settings.eqGains : VocalProfile.conference.gainsDb
+        p.eqGains = gains.map { NSNumber(value: $0) }
+        p.btKeepAwakeCarrier = settings.btKeepAwakeCarrier
+        p.zeroBacklogDrain = settings.zeroBacklogDrain
+        p.feedbackGuardActive = settings.feedbackGuardOverride || telemetry.isSpeaker
+        p.scoMode = (settings.btRouteProfile == .scoVoice) || telemetry.isBtSco
+        return p
+    }
+
+    private func startTelemetryTimer() {
+        telemetryTimer?.invalidate()
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pollAudioLoop()
+            }
+        }
+    }
+
+    private func pollAudioLoop() {
+        let raw = bridge.readTelemetry()
+        let lookaheadMs: Float = (settings.processingMode == .deepDenoise)
+            ? (64.0 / Float(max(8000, Int(raw.sampleRate)))) * 1000.0
+            : 0.0
+        let airMs: Float = raw.isBluetooth
+            ? (raw.isBtSco ? 32.0 : settings.btRouteProfile.estimatedAirMs)
+            : 0.0
+        let totalMs = raw.inputLatencyMs + raw.outputLatencyMs + raw.ioBufferMs + lookaheadMs + airMs
+
+        telemetry = AudioTelemetry(
+            isRunning: raw.isRunning,
+            inputDb: raw.inputDb,
+            outputDb: raw.outputDb,
+            gateAttenuationDb: raw.gateAttenuationDb,
+            noiseFloorDb: raw.noiseFloorDb,
+            totalLatencyMs: totalMs,
+            ioBufferMs: raw.ioBufferMs,
+            inputLatencyMs: raw.inputLatencyMs,
+            outputLatencyMs: raw.outputLatencyMs,
+            dspLookaheadMs: lookaheadMs,
+            airLatencyMs: airMs,
+            sampleRate: Int(raw.sampleRate),
+            bufferFrames: Int(raw.bufferFrames),
+            xRunCount: Int(raw.xRunCount),
+            isWiredOrUsb: raw.isWiredOrUsb,
+            isBluetooth: raw.isBluetooth,
+            isBtSco: raw.isBtSco,
+            isSpeaker: raw.isSpeaker,
+            builtInMicLocked: raw.builtInMicLocked,
+            feedbackGuardClamped: raw.feedbackGuardClamped,
+            isClipping: raw.isClipping,
+            activeOutputRouteLabel: raw.activeOutputRouteLabel,
+            activeInputRouteLabel: raw.activeInputRouteLabel
+        )
+
+        if raw.isRunning {
+            let drained = Int(meterScratch.withUnsafeMutableBufferPointer { buf -> UInt32 in
+                guard let base = buf.baseAddress else { return 0 }
+                return bridge.drainOutputMono(base, maxCount: 4096)
+            })
+            if drained > 0 {
+                updateSpectrum(samples: meterScratch, count: drained)
+                if sharedTableClient.uiState.isHost {
+                    sharedTableClient.broadcastMonoSamples(
+                        meterScratch,
+                        frameCount: drained,
+                        sampleRate: Int(raw.sampleRate),
+                        codec: settings.streamCodec,
+                        lowLatencyFlag: settings.processingMode != .deepDenoise
+                    )
+                }
+            }
+
+            if settings.captureSource == .remoteTable {
+                let remoteCount = jitterBuffer.drain(into: &jitterScratch, maxFrames: 4096)
+                if remoteCount > 0 {
+                    jitterScratch.withUnsafeBufferPointer { buf in
+                        if let base = buf.baseAddress {
+                            _ = bridge.pushRemoteSamples(base, count: UInt32(remoteCount))
+                        }
+                    }
+                }
+            }
+        } else if spectrumBins.contains(where: { $0 > 0.01 }) {
+            spectrumBins = [Float](repeating: 0, count: 24)
+        }
+    }
+
+    private func updateSpectrum(samples: [Float], count: Int) {
+        let binCount = spectrumBins.count
+        let stride = max(1, count / binCount)
+        var next = [Float](repeating: 0, count: binCount)
+        for b in 0..<binCount {
+            let start = b * stride
+            let end = min(count, start + stride)
+            var peak: Float = 0
+            if start < end {
+                for i in start..<end {
+                    let v = abs(samples[i])
+                    if v > peak { peak = v }
+                }
+            }
+            let level = min(1.0, max(0.0, peak * 3.2))
+            next[b] = spectrumBins[b] * 0.55 + level * 0.45
+        }
+        spectrumBins = next
+    }
+
+    private func persistSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: settingsKey)
+        }
+    }
+}

@@ -1,0 +1,345 @@
+import Foundation
+
+enum CaptureSource: Int, CaseIterable, Codable, Identifiable {
+    case phoneMic = 0
+    case testRoomSim = 1
+    case remoteTable = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .phoneMic: return "iPhone Mic"
+        case .testRoomSim: return "Test Room Audio"
+        case .remoteTable: return "Shared Table"
+        }
+    }
+}
+
+enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
+    case unprocessed = 0
+    case lowLatency = 1
+    case deepDenoise = 2
+
+    var id: Int { rawValue }
+
+    var wireValue: String {
+        switch self {
+        case .unprocessed: return "unprocessed"
+        case .lowLatency: return "low_latency"
+        case .deepDenoise: return "deep_denoise"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .unprocessed: return "Unprocessed"
+        case .lowLatency: return "Ultra-Low Lag"
+        case .deepDenoise: return "Deep Noise"
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .unprocessed: return "Raw wire · ±0.98 clip"
+        case .lowLatency: return "0 ms · 5-Band Crowd Wiener"
+        case .deepDenoise: return "1.3 ms · Spectral Crowd OM-LSA"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .unprocessed:
+            return "Raw CoreAudio .measurement passthrough; bypasses EQ, room filters, noise suppression, and compressor."
+        case .lowLatency:
+            return "Zero-lookahead 5-band minimum-statistics crowd Wiener suppressor, TNR clatter guard, and soft-clipper."
+        case .deepDenoise:
+            return "Dual-stage HPF, 1.3-ms 257-bin STFT spectral crowd OM-LSA suppressor (-26 dB), TNR clatter guard, and limiter."
+        }
+    }
+
+    static func fromWire(_ value: String?) -> ProcessingMode {
+        allCases.first { $0.wireValue == value } ?? .lowLatency
+    }
+}
+
+enum AudioFidelityMode: Int, CaseIterable, Codable, Identifiable {
+    case speechFast = 0
+    case hifiStereo = 1
+
+    var id: Int { rawValue }
+
+    var wireValue: String {
+        switch self {
+        case .speechFast: return "speech_fast"
+        case .hifiStereo: return "hifi_stereo"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .speechFast: return "Speech-Fast"
+        case .hifiStereo: return "Hi-Fi Stereo"
+        }
+    }
+
+    var badge: String {
+        switch self {
+        case .speechFast: return "Vocal Band · 110 Hz–7.2 kHz"
+        case .hifiStereo: return "Full Range · 45 Hz–14 kHz"
+        }
+    }
+
+    static func fromWire(_ value: String?) -> AudioFidelityMode {
+        allCases.first { $0.wireValue == value } ?? .speechFast
+    }
+}
+
+enum MicCaptureProfile: Int, CaseIterable, Codable, Identifiable {
+    case tabletopPure = 0
+    case voiceCallAec = 1
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .tabletopPure: return "Tabletop Mic (Pure)"
+        case .voiceCallAec: return "Voice Call AEC"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .tabletopPure: return "iOS .measurement mode: raw hardware capture without OS AGC pumping"
+        case .voiceCallAec: return "iOS .voiceChat mode: Apple echo cancellation & AGC"
+        }
+    }
+}
+
+enum BtRouteProfile: Int, CaseIterable, Codable, Identifiable {
+    case auto = 0
+    case leAudioLc3 = 1
+    case scoVoice = 2
+    case a2dpClassic = 3
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "Auto Best"
+        case .leAudioLc3: return "LE Audio"
+        case .scoVoice: return "BT SCO Low-Lag"
+        case .a2dpClassic: return "A2DP Classic"
+        }
+    }
+
+    var estimatedAirMs: Float {
+        switch self {
+        case .auto: return 22.0
+        case .leAudioLc3: return 21.5
+        case .scoVoice: return 32.0
+        case .a2dpClassic: return 130.0
+        }
+    }
+}
+
+enum StreamCodec: String, CaseIterable, Codable, Identifiable {
+    case autoOptimal = "auto_optimal"
+    case directPcm = "direct_pcm"
+    case adpcm4Bit = "adpcm_4bit"
+    case pcm16Bit = "ws_pcm_16bit"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .autoOptimal: return "Auto Optimal"
+        case .directPcm: return "Direct PCM"
+        case .adpcm4Bit: return "ADPCM 4:1"
+        case .pcm16Bit: return "16-bit PCM"
+        }
+    }
+
+    static func fromWire(_ value: String?) -> StreamCodec {
+        allCases.first { $0.rawValue == value } ?? .autoOptimal
+    }
+}
+
+enum BufferProfile: Int, CaseIterable, Codable, Identifiable {
+    case ultra1x = 0
+    case fast2x = 1
+    case stable4x = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .ultra1x: return "Ultra (128f · 2.7 ms)"
+        case .fast2x: return "Fast (256f · 5.3 ms)"
+        case .stable4x: return "Stable (512f · 10.7 ms)"
+        }
+    }
+
+    var defaultFrames: Int {
+        switch self {
+        case .ultra1x: return 128
+        case .fast2x: return 256
+        case .stable4x: return 512
+        }
+    }
+}
+
+enum VocalProfile: String, CaseIterable, Codable, Identifiable {
+    case conference
+    case deepVoices
+    case softVoices
+    case maxClarity
+    case flat
+    case custom
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .conference: return "Conference Table"
+        case .deepVoices: return "Deep Voices"
+        case .softVoices: return "Soft & High Voices"
+        case .maxClarity: return "Maximum Clarity"
+        case .flat: return "Natural Flat"
+        case .custom: return "Custom Curve"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .conference:
+            return "Suppresses room HVAC rumble and crowd mud while lifting 1–3 kHz speech clarity."
+        case .deepVoices:
+            return "Reinforces 250 Hz vocal warmth alongside crisp consonant definition."
+        case .softVoices:
+            return "Elevates quiet upper-mid vocal projection while taming harsh room hiss."
+        case .maxClarity:
+            return "Steep low-frequency cut and strong consonant boost for very noisy halls."
+        case .flat:
+            return "Uncolored flat response with zero equalizer boost or cut."
+        case .custom:
+            return "Custom 6-band vocal contour tuned manually."
+        }
+    }
+
+    var gainsDb: [Float] {
+        switch self {
+        case .conference: return [-8, -2, -4, 4, 7, 3]
+        case .deepVoices: return [-5, 4, 0, 3, 5, 2]
+        case .softVoices: return [-6, 1, 2, 6, 7, -1]
+        case .maxClarity: return [-11, -4, -5, 5, 9, 5]
+        case .flat: return [0, 0, 0, 0, 0, 0]
+        case .custom: return [-8, -2, -4, 4, 7, 3]
+        }
+    }
+}
+
+struct EqBandSpec: Identifiable {
+    let index: Int
+    let frequencyHz: Float
+    let shortFreq: String
+    let roleLabel: String
+    var id: Int { index }
+
+    static let all: [EqBandSpec] = [
+        EqBandSpec(index: 0, frequencyHz: 125, shortFreq: "125 Hz", roleLabel: "Rumble Cut"),
+        EqBandSpec(index: 1, frequencyHz: 250, shortFreq: "250 Hz", roleLabel: "Voice Body"),
+        EqBandSpec(index: 2, frequencyHz: 500, shortFreq: "500 Hz", roleLabel: "Crowd Mud"),
+        EqBandSpec(index: 3, frequencyHz: 1000, shortFreq: "1 kHz", roleLabel: "Vocal Core"),
+        EqBandSpec(index: 4, frequencyHz: 2500, shortFreq: "2.5 kHz", roleLabel: "Clarity"),
+        EqBandSpec(index: 5, frequencyHz: 5000, shortFreq: "5 kHz", roleLabel: "Articulation"),
+    ]
+}
+
+struct DspSettings: Codable, Equatable {
+    var captureSource: CaptureSource = .phoneMic
+    var voiceGainDb: Float = 10.0
+    var noiseReductionPercent: Int = 65
+    var stereoBalancePercent: Int = 0
+    var processingMode: ProcessingMode = .lowLatency
+    var fidelityMode: AudioFidelityMode = .speechFast
+    var vocalProfile: VocalProfile = .conference
+    var eqGains: [Float] = VocalProfile.conference.gainsDb
+    var btRouteProfile: BtRouteProfile = .auto
+    var streamCodec: StreamCodec = .autoOptimal
+    var bufferProfile: BufferProfile = .ultra1x
+    var sampleRateOverride: Int = 0
+    var micCaptureProfile: MicCaptureProfile = .tabletopPure
+    var lockBuiltInMic: Bool = true
+    var feedbackGuardOverride: Bool = false
+    var zeroBacklogDrain: Bool = true
+    var btKeepAwakeCarrier: Bool = false
+    var darkThemeMode: Bool = false
+    var keepScreenOn: Bool = true
+    var serverOrigin: String = "https://tabletone.ai.studio"
+    var userName: String = "iPhone Guest"
+}
+
+struct AudioTelemetry {
+    var isRunning: Bool = false
+    var inputDb: Float = -85
+    var outputDb: Float = -85
+    var gateAttenuationDb: Float = 0
+    var noiseFloorDb: Float = -62
+    var totalLatencyMs: Float = 0
+    var ioBufferMs: Float = 2.7
+    var inputLatencyMs: Float = 0
+    var outputLatencyMs: Float = 0
+    var dspLookaheadMs: Float = 0
+    var airLatencyMs: Float = 0
+    var sampleRate: Int = 48000
+    var bufferFrames: Int = 128
+    var xRunCount: Int = 0
+    var isWiredOrUsb: Bool = false
+    var isBluetooth: Bool = false
+    var isBtSco: Bool = false
+    var isSpeaker: Bool = false
+    var builtInMicLocked: Bool = false
+    var feedbackGuardClamped: Bool = false
+    var isClipping: Bool = false
+    var activeOutputRouteLabel: String = "Speaker / Headphones"
+    var activeInputRouteLabel: String = "iPhone Mic"
+}
+
+enum RelayConnectionStatus: String {
+    case ready = "Ready"
+    case connecting = "Connecting"
+    case connected = "Connected"
+    case disconnected = "Reconnecting"
+    case error = "Error"
+}
+
+struct SharedTableParticipant: Identifiable {
+    let id: String
+    let name: String
+    let role: String
+    let headphoneLabel: String
+    let isMuted: Bool
+    let rttMs: Int?
+}
+
+struct SharedTableRoomState {
+    let roomCode: String
+    let hostId: String
+    let hostName: String
+    let streamCodec: StreamCodec
+    let processingMode: ProcessingMode
+    let fidelityMode: AudioFidelityMode
+    let streamingActive: Bool
+    let participants: [SharedTableParticipant]
+}
+
+struct SharedTableUiState {
+    var connectionStatus: RelayConnectionStatus = .ready
+    var myClientId: String? = nil
+    var room: SharedTableRoomState? = nil
+    var isHost: Bool = false
+    var isListenerMuted: Bool = false
+    var rttMs: Int? = nil
+    var statusError: String? = nil
+}

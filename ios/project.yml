@@ -1,0 +1,48 @@
+name: TableTalk
+options:
+  bundleIdPrefix: com.tabletalk
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.0.8"
+    CURRENT_PROJECT_VERSION: "8"
+    CLANG_CXX_LANGUAGE_STANDARD: c++17
+    CLANG_CXX_LIBRARY: libc++
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  TableTalk:
+    type: application
+    platform: iOS
+    sources:
+      - path: TableTalk
+      - path: ../app/src/main/cpp/TableTalkDsp.cpp
+      - path: ../app/src/main/cpp/TableTalkDsp.h
+        buildPhase: none
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tabletalk.app
+        INFOPLIST_FILE: TableTalk/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: TableTalk/TableTalk-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/../app/src/main/cpp"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
+      - sdk: Accelerate.framework
+      - sdk: CoreImage.framework
+schemes:
+  TableTalk:
+    build:
+      targets:
+        TableTalk: all
+    run:
+      config: Debug
+    archive:
+      config: Release

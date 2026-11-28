@@ -1,0 +1,391 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AD0000000000000000000001 /* TableTalkDsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000001 /* TableTalkDsp.cpp */; };
+		AD0000000000000000000003 /* CoreAudioEngine.mm in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000003 /* CoreAudioEngine.mm */; };
+		AD0000000000000000000005 /* TableTalkAudioBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000005 /* TableTalkAudioBridge.mm */; };
+		AD0000000000000000000009 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000009 /* Assets.xcassets */; };
+		AD0000000000000000000010 /* TableTalkApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000010 /* TableTalkApp.swift */; };
+		AD0000000000000000000011 /* TableTalkModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000011 /* TableTalkModels.swift */; };
+		AD0000000000000000000012 /* SharedTableCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000012 /* SharedTableCodec.swift */; };
+		AD0000000000000000000013 /* SharedTableClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000013 /* SharedTableClient.swift */; };
+		AD0000000000000000000014 /* TableTalkViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000014 /* TableTalkViewModel.swift */; };
+		AD0000000000000000000015 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000015 /* ContentView.swift */; };
+		AD0000000000000000000016 /* AmplifierView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000016 /* AmplifierView.swift */; };
+		AD0000000000000000000017 /* EqualizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000017 /* EqualizerView.swift */; };
+		AD0000000000000000000018 /* SharedTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000018 /* SharedTableView.swift */; };
+		AD0000000000000000000019 /* TabletopGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000019 /* TabletopGuideView.swift */; };
+		AD0000000000000000000020 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000020 /* AVFoundation.framework */; };
+		AD0000000000000000000021 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000021 /* AudioToolbox.framework */; };
+		AD0000000000000000000022 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000022 /* CoreAudio.framework */; };
+		AD0000000000000000000023 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000023 /* Accelerate.framework */; };
+		AD0000000000000000000024 /* CoreImage.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000024 /* CoreImage.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AA0000000000000000000005 /* TableTalk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TableTalk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0000000000000000000001 /* TableTalkDsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = TableTalkDsp.cpp; path = ../app/src/main/cpp/TableTalkDsp.cpp; sourceTree = SOURCE_ROOT; };
+		AC0000000000000000000002 /* TableTalkDsp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = TableTalkDsp.h; path = ../app/src/main/cpp/TableTalkDsp.h; sourceTree = SOURCE_ROOT; };
+		AC0000000000000000000003 /* CoreAudioEngine.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = CoreAudioEngine.mm; sourceTree = "<group>"; };
+		AC0000000000000000000004 /* CoreAudioEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CoreAudioEngine.h; sourceTree = "<group>"; };
+		AC0000000000000000000005 /* TableTalkAudioBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = TableTalkAudioBridge.mm; sourceTree = "<group>"; };
+		AC0000000000000000000006 /* TableTalkAudioBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TableTalkAudioBridge.h; sourceTree = "<group>"; };
+		AC0000000000000000000007 /* TableTalk-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "TableTalk-Bridging-Header.h"; sourceTree = "<group>"; };
+		AC0000000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AC0000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AC0000000000000000000010 /* TableTalkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTalkApp.swift; sourceTree = "<group>"; };
+		AC0000000000000000000011 /* TableTalkModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTalkModels.swift; sourceTree = "<group>"; };
+		AC0000000000000000000012 /* SharedTableCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTableCodec.swift; sourceTree = "<group>"; };
+		AC0000000000000000000013 /* SharedTableClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTableClient.swift; sourceTree = "<group>"; };
+		AC0000000000000000000014 /* TableTalkViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTalkViewModel.swift; sourceTree = "<group>"; };
+		AC0000000000000000000015 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		AC0000000000000000000016 /* AmplifierView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmplifierView.swift; sourceTree = "<group>"; };
+		AC0000000000000000000017 /* EqualizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerView.swift; sourceTree = "<group>"; };
+		AC0000000000000000000018 /* SharedTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTableView.swift; sourceTree = "<group>"; };
+		AC0000000000000000000019 /* TabletopGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletopGuideView.swift; sourceTree = "<group>"; };
+		AC0000000000000000000020 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		AC0000000000000000000021 /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
+		AC0000000000000000000022 /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
+		AC0000000000000000000023 /* Accelerate.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Accelerate.framework; path = System/Library/Frameworks/Accelerate.framework; sourceTree = SDKROOT; };
+		AC0000000000000000000024 /* CoreImage.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreImage.framework; path = System/Library/Frameworks/CoreImage.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AA000000000000000000000D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD0000000000000000000020 /* AVFoundation.framework in Frameworks */,
+				AD0000000000000000000021 /* AudioToolbox.framework in Frameworks */,
+				AD0000000000000000000022 /* CoreAudio.framework in Frameworks */,
+				AD0000000000000000000023 /* Accelerate.framework in Frameworks */,
+				AD0000000000000000000024 /* CoreImage.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AA0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				AB0000000000000000000001 /* TableTalk */,
+				AB0000000000000000000002 /* SharedDSP */,
+				AB0000000000000000000003 /* Frameworks */,
+				AA0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AA0000000000000000000005 /* TableTalk.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000001 /* TableTalk */ = {
+			isa = PBXGroup;
+			children = (
+				AB0000000000000000000004 /* Audio */,
+				AB0000000000000000000005 /* Models */,
+				AB0000000000000000000006 /* Network */,
+				AB0000000000000000000007 /* ViewModels */,
+				AB0000000000000000000008 /* Views */,
+				AC0000000000000000000010 /* TableTalkApp.swift */,
+				AC0000000000000000000007 /* TableTalk-Bridging-Header.h */,
+				AC0000000000000000000008 /* Info.plist */,
+				AC0000000000000000000009 /* Assets.xcassets */,
+			);
+			path = TableTalk;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000002 /* SharedDSP */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000001 /* TableTalkDsp.cpp */,
+				AC0000000000000000000002 /* TableTalkDsp.h */,
+			);
+			name = SharedDSP;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000003 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000020 /* AVFoundation.framework */,
+				AC0000000000000000000021 /* AudioToolbox.framework */,
+				AC0000000000000000000022 /* CoreAudio.framework */,
+				AC0000000000000000000023 /* Accelerate.framework */,
+				AC0000000000000000000024 /* CoreImage.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000004 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000004 /* CoreAudioEngine.h */,
+				AC0000000000000000000003 /* CoreAudioEngine.mm */,
+				AC0000000000000000000006 /* TableTalkAudioBridge.h */,
+				AC0000000000000000000005 /* TableTalkAudioBridge.mm */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000005 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000011 /* TableTalkModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000006 /* Network */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000012 /* SharedTableCodec.swift */,
+				AC0000000000000000000013 /* SharedTableClient.swift */,
+			);
+			path = Network;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000007 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000014 /* TableTalkViewModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000008 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000015 /* ContentView.swift */,
+				AC0000000000000000000016 /* AmplifierView.swift */,
+				AC0000000000000000000017 /* EqualizerView.swift */,
+				AC0000000000000000000018 /* SharedTableView.swift */,
+				AC0000000000000000000019 /* TabletopGuideView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AA0000000000000000000004 /* TableTalk */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000009 /* Build configuration list for PBXNativeTarget "TableTalk" */;
+			buildPhases = (
+				AA000000000000000000000C /* Sources */,
+				AA000000000000000000000D /* Frameworks */,
+				AA000000000000000000000E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TableTalk;
+			productName = TableTalk;
+			productReference = AA0000000000000000000005 /* TableTalk.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AA0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					AA0000000000000000000004 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = AA0000000000000000000006 /* Build configuration list for PBXProject "TableTalk" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = AA0000000000000000000002;
+			productRefGroup = AA0000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AA0000000000000000000004 /* TableTalk */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AA000000000000000000000E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD0000000000000000000009 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AA000000000000000000000C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AD0000000000000000000001 /* TableTalkDsp.cpp in Sources */,
+				AD0000000000000000000003 /* CoreAudioEngine.mm in Sources */,
+				AD0000000000000000000005 /* TableTalkAudioBridge.mm in Sources */,
+				AD0000000000000000000010 /* TableTalkApp.swift in Sources */,
+				AD0000000000000000000011 /* TableTalkModels.swift in Sources */,
+				AD0000000000000000000012 /* SharedTableCodec.swift in Sources */,
+				AD0000000000000000000013 /* SharedTableClient.swift in Sources */,
+				AD0000000000000000000014 /* TableTalkViewModel.swift in Sources */,
+				AD0000000000000000000015 /* ContentView.swift in Sources */,
+				AD0000000000000000000016 /* AmplifierView.swift in Sources */,
+				AD0000000000000000000017 /* EqualizerView.swift in Sources */,
+				AD0000000000000000000018 /* SharedTableView.swift in Sources */,
+				AD0000000000000000000019 /* TabletopGuideView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AA0000000000000000000007 /* Debug */ = {
+			isa = PBXBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 8;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.0.8;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000008 /* Release */ = {
+			isa = PBXBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 8;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MARKETING_VERSION = 0.0.8;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AA000000000000000000000A /* Debug */ = {
+			isa = PBXBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../app/src/main/cpp",
+				);
+				INFOPLIST_FILE = TableTalk/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.0.8;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tabletalk.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "TableTalk/TableTalk-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AA000000000000000000000B /* Release */ = {
+			isa = PBXBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 8;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/../app/src/main/cpp",
+				);
+				INFOPLIST_FILE = TableTalk/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.0.8;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tabletalk.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "TableTalk/TableTalk-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AA0000000000000000000006 /* Build configuration list for PBXProject "TableTalk" */ = {
+			isa = PBXConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000007 /* Debug */,
+				AA0000000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000009 /* Build configuration list for PBXNativeTarget "TableTalk" */ = {
+			isa = PBXConfigurationList;
+			buildConfigurations = (
+				AA000000000000000000000A /* Debug */,
+				AA000000000000000000000B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AA0000000000000000000001 /* Project object */;
+}

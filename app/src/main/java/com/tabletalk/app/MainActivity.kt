@@ -1,0 +1,146 @@
+package com.tabletalk.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.tabletalk.app.model.CaptureSource
+import com.tabletalk.app.ui.TableToneApp
+import com.tabletalk.app.ui.TableToneViewModel
+import com.tabletalk.app.ui.theme.TableTalkTheme
+
+/**
+ * Main native Activity for TableTalk (ultra-low-latency tabletop voice isolation & amplification).
+ */
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val vm: TableToneViewModel = viewModel()
+            val settings by vm.settings.collectAsState()
+            val telemetry by vm.telemetry.collectAsState()
+            val sharedTable by vm.sharedTable.collectAsState()
+            val loopbackHistory by vm.loopbackHistory.collectAsState()
+
+            var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+            val permissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions(),
+            ) { grants ->
+                val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                val action = pendingAction
+                pendingAction = null
+                if (action != null && (micGranted || settings.captureSource != CaptureSource.PHONE_MIC)) {
+                    action()
+                }
+            }
+
+            fun runWithPermissions(needsMic: Boolean, action: () -> Unit) {
+                val needed = buildList {
+                    if (needsMic &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.RECORD_AUDIO)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                if (needed.isEmpty()) {
+                    action()
+                } else {
+                    pendingAction = action
+                    permissionLauncher.launch(needed.toTypedArray())
+                }
+            }
+
+            LaunchedEffect(settings.keepScreenOn, telemetry.isRunning) {
+                if (settings.keepScreenOn && telemetry.isRunning) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            TableTalkTheme(darkTheme = settings.darkThemeMode) {
+                TableToneApp(
+                    settings = settings,
+                    telemetry = telemetry,
+                    sharedTable = sharedTable,
+                    loopbackHistory = loopbackHistory,
+                    onToggleEngine = {
+                        if (telemetry.isRunning) {
+                            vm.stopAmplifier()
+                        } else {
+                            val needsMic = settings.captureSource == CaptureSource.PHONE_MIC
+                            runWithPermissions(needsMic = needsMic) { vm.startAmplifier() }
+                        }
+                    },
+                    onUpdateSettings = { updated ->
+                        val switchingToMic = updated.captureSource == CaptureSource.PHONE_MIC &&
+                            settings.captureSource != CaptureSource.PHONE_MIC
+                        if (switchingToMic) {
+                            runWithPermissions(needsMic = true) { vm.updateSettings(updated) }
+                        } else {
+                            vm.updateSettings(updated)
+                        }
+                    },
+                    onSelectVocalProfile = vm::selectVocalProfile,
+                    onChangeBandGain = vm::changeEqBandGain,
+                    onPlayTestChime = vm::playTestChime,
+                    onMeasureLoopback = {
+                        runWithPermissions(needsMic = true) { vm.measureLoopback() }
+                    },
+                    onApplyPixel8aPreset = vm::applyPixel8aUltraLowPreset,
+                    onApplyFireHd8Preset = vm::applyFireHd8Preset,
+                    onSwitchToBtScoLowLag = vm::switchToBtScoLowLag,
+                    onApplyMinLagPreset = vm::applyMinLagPreset,
+                    onApplyBalancedPreset = vm::applyBalancedPreset,
+                    onApplyLoopbackRun = vm::applyLoopbackRun,
+                    onClearLoopbackHistory = vm::clearLoopbackHistory,
+                    onSetMediaVolumePercent = vm::setMediaVolumePercent,
+                    onRaiseMediaVolumeTo65 = vm::raiseMediaVolumeTo65,
+                    onHostTable = {
+                        runWithPermissions(needsMic = true) { vm.hostSharedTable() }
+                    },
+                    onJoinTable = vm::joinSharedTable,
+                    onLeaveTable = vm::leaveSharedTable,
+                    onToggleListenerMute = vm::toggleListenerMute,
+                )
+            }
+        }
+    }
+}

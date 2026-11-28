@@ -1,0 +1,67 @@
+name: Build TableTalk (Android & iOS)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: Android APK & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Run Unit Tests & Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TableTalk-Android-APK
+          path: app/build/outputs/apk/debug/TableTalk-*-debug.apk
+
+  ios:
+    name: iOS Unsigned IPA (Sideloadable)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build iOS App Bundle (Release, Unsigned)
+        run: |
+          xcodebuild \
+            -project ios/TableTalk.xcodeproj \
+            -scheme TableTalk \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Unsigned .ipa
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/Build/Products/Release-iphoneos/TableTalk.app build/ipa/Payload/
+          cd build/ipa
+          zip -r ../TableTalk-v0.0.8-ios-unsigned.ipa Payload
+
+      - name: Upload Unsigned iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: TableTalk-iOS-Unsigned-IPA
+          path: build/TableTalk-v0.0.8-ios-unsigned.ipa
