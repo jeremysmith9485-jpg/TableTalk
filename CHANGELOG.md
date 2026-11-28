@@ -2,6 +2,10 @@
 
 Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`) and `ios/TableTalk.xcodeproj` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
 
+## v0.0.10 (Build 10)
+- **Separate Input Gain (Mic Preamp) & Voice Boost Controls** across Android & iOS:
+  - **Independent Front-End Headroom (`micGainDb`: `-12` to `+18 dB`, `0.5 dB` step, `0 dB` quick reset)** ([TableTalkDsp.cpp](app/src/main/cpp/TableTalkDsp.cpp), [DspProcessor.kt](app/src/main/java/com/tabletalk/app/audio/DspProcessor.kt), [AmplifierSection.kt](app/src/main/java/com/tabletalk/app/ui/screens/AmplifierSection.kt), [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift)): Separates pre-DSP microphone preamp gain from post-DSP Voice Boost (`0` to `+24 dB`) with smooth `12 ms` gain ramping so loud tabletop voices can be padded before hitting the limiter while clean denoised voice can be boosted independently.
+
 ## v0.0.9 (Build 9)
 - **Amazon Alexa Tablet 8 Hardware & Layout Optimization** (replaces legacy Kindle Fire HD 8 targeting):
   - **Device Detection & Telemetry** ([OboeBackendFormatter.kt](app/src/main/java/com/tabletalk/app/audio/OboeBackendFormatter.kt), [NativeAudioEngine.kt](app/src/main/java/com/tabletalk/app/audio/NativeAudioEngine.kt)): Identifies Alexa Tablet 8 (`ATROWI`, `ATROUWI`, codename `roselite`, MediaTek Kompanio 540 `MT8189`, Android 16) separately from legacy `KF*` Fire tablets.

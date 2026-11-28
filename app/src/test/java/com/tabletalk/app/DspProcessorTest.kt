@@ -576,6 +576,7 @@ class DspProcessorTest {
             vocalProfile = VocalProfile.FLAT,
             eqGains = VocalProfile.FLAT.gainsDb,
             noiseReductionPercent = 100,
+            micGainDb = 0f,
             voiceGainDb = 0f,
             feedbackGuardOverride = true,
         )
@@ -655,6 +656,7 @@ class DspProcessorTest {
             vocalProfile = VocalProfile.FLAT,
             eqGains = VocalProfile.FLAT.gainsDb,
             noiseReductionPercent = 80,
+            micGainDb = 0f,
             voiceGainDb = 0f,
             feedbackGuardOverride = true,
         )
@@ -676,5 +678,134 @@ class DspProcessorTest {
         }
         val lossDb = 10.0 * kotlin.math.log10(inSq / kotlin.math.max(1e-12, outSq))
         assertTrue("Expected sustained high singing note untouched in Karaoke mode, got loss=$lossDb dB", abs(lossDb) < 1.0)
+    }
+
+    @Test
+    fun separateInputGainAndVoiceBoost_controlsHeadroomIndependentlyFromOutputBoost() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+        val input = FloatArray(block) { i ->
+            (0.04 * sin(2.0 * PI * 1000.0 * i / sr.toDouble())).toFloat()
+        }
+
+        // 1) Changing micGainDb (+12 -> 0 -> -6 dB) scales inputDb proportionally while voiceGainDb stays 0 dB
+        val p12 = DspProcessor(maxBlockFrames = block)
+        val m12 = p12.processBlock(
+            inputMono = input,
+            frameCount = block,
+            outputStereoInterleaved = outStereo,
+            settings = DspSettings(
+                processingMode = ProcessingMode.UNPROCESSED,
+                micGainDb = 12f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            ),
+            captureSource = CaptureSource.PHONE_MIC,
+            headphonesConnected = true,
+            sampleRate = sr,
+        )
+        val p0 = DspProcessor(maxBlockFrames = block)
+        val m0 = p0.processBlock(
+            inputMono = input,
+            frameCount = block,
+            outputStereoInterleaved = outStereo,
+            settings = DspSettings(
+                processingMode = ProcessingMode.UNPROCESSED,
+                micGainDb = 0f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            ),
+            captureSource = CaptureSource.PHONE_MIC,
+            headphonesConnected = true,
+            sampleRate = sr,
+        )
+        val pMinus6 = DspProcessor(maxBlockFrames = block)
+        val mMinus6 = pMinus6.processBlock(
+            inputMono = input,
+            frameCount = block,
+            outputStereoInterleaved = outStereo,
+            settings = DspSettings(
+                processingMode = ProcessingMode.UNPROCESSED,
+                micGainDb = -6f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            ),
+            captureSource = CaptureSource.PHONE_MIC,
+            headphonesConnected = true,
+            sampleRate = sr,
+        )
+        assertEquals(12.0f, m12.inputDb - m0.inputDb, 0.3f)
+        assertEquals(6.0f, m0.inputDb - mMinus6.inputDb, 0.3f)
+
+        // 2) Raising voiceGainDb (0 -> +12 dB) with fixed micGainDb=0f boosts settled outputDb without moving inputDb
+        val pBoost0 = DspProcessor(maxBlockFrames = block)
+        val pBoost12 = DspProcessor(maxBlockFrames = block)
+        var outBoost0Db = 0f
+        var outBoost12Db = 0f
+        var inBoost0Db = 0f
+        var inBoost12Db = 0f
+        val sBoost0 = DspSettings(
+            processingMode = ProcessingMode.UNPROCESSED,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            feedbackGuardOverride = true,
+        )
+        val sBoost12 = sBoost0.copy(voiceGainDb = 12f)
+        repeat(25) {
+            val a = pBoost0.processBlock(input, block, outStereo, sBoost0, CaptureSource.PHONE_MIC, true, sr)
+            val b = pBoost12.processBlock(input, block, outStereo, sBoost12, CaptureSource.PHONE_MIC, true, sr)
+            inBoost0Db = a.inputDb
+            inBoost12Db = b.inputDb
+            outBoost0Db = a.outputDb
+            outBoost12Db = b.outputDb
+        }
+        assertEquals(inBoost0Db, inBoost12Db, 0.05f)
+        assertEquals(12.0f, outBoost12Db - outBoost0Db, 0.5f)
+
+        // 3) Padding hot 0.8f signal with micGainDb=-6f keeps output unclipped in LOW_LATENCY
+        val hotInput = FloatArray(block) { i ->
+            (0.8f * sin(2.0 * PI * 1000.0 * i / sr.toDouble())).toFloat()
+        }
+        val pHot = DspProcessor(maxBlockFrames = block)
+        val hotMetrics = pHot.processBlock(
+            inputMono = hotInput,
+            frameCount = block,
+            outputStereoInterleaved = outStereo,
+            settings = DspSettings(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                vocalProfile = VocalProfile.FLAT,
+                eqGains = VocalProfile.FLAT.gainsDb,
+                noiseReductionPercent = 0,
+                micGainDb = -6f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            ),
+            captureSource = CaptureSource.PHONE_MIC,
+            headphonesConnected = true,
+            sampleRate = sr,
+        )
+        assertFalse("Expected padded hot signal not to clip", hotMetrics.isClipping)
+        for (i in 0 until block) {
+            assertTrue("Expected peak < 0.50, got ${pHot.processedMono[i]}", abs(pHot.processedMono[i]) < 0.50f)
+        }
+
+        // 4) Speaker Feedback Guard clamps excessive micGainDb even when voiceGainDb=0f
+        val pGuard = DspProcessor(maxBlockFrames = block)
+        val guardMetrics = pGuard.processBlock(
+            inputMono = input,
+            frameCount = block,
+            outputStereoInterleaved = outStereo,
+            settings = DspSettings(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                micGainDb = 18f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = false,
+            ),
+            captureSource = CaptureSource.PHONE_MIC,
+            headphonesConnected = false,
+            sampleRate = sr,
+        )
+        assertTrue(guardMetrics.feedbackGuardClamped)
     }
 }

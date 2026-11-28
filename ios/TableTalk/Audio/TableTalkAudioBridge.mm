@@ -12,6 +12,7 @@
         _processingMode = 1;
         _fidelityMode = 0;
         _micCaptureProfile = 0;
+        _micGainDb = 12.0f;
         _voiceGainDb = 10.0f;
         _noiseReductionPercent = 65;
         _stereoBalancePercent = 0;
@@ -45,6 +46,7 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     cpp.processingMode = p.processingMode;
     cpp.fidelityMode = p.fidelityMode;
     cpp.micCaptureProfile = p.micCaptureProfile;
+    cpp.micGainDb = p.micGainDb;
     cpp.voiceGainDb = p.voiceGainDb;
     cpp.noiseReductionPercent = p.noiseReductionPercent;
     cpp.stereoBalancePercent = p.stereoBalancePercent;

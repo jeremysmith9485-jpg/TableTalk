@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) int32_t processingMode;
 @property (nonatomic, assign) int32_t fidelityMode;
 @property (nonatomic, assign) int32_t micCaptureProfile;
+@property (nonatomic, assign) float micGainDb;
 @property (nonatomic, assign) float voiceGainDb;
 @property (nonatomic, assign) int32_t noiseReductionPercent;
 @property (nonatomic, assign) int32_t stereoBalancePercent;

@@ -156,10 +156,40 @@ struct AmplifierView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Voice Boost")
+                    Text("Input Gain (Mic Preamp)")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Text(String(format: "+%.0f dB", s.voiceGainDb))
+                    if s.micGainDb != 0 {
+                        Button("0 dB") {
+                            viewModel.updateSettings { $0.micGainDb = 0 }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
+                    }
+                    Text(String(format: "%@%.1f dB", s.micGainDb > 0 ? "+" : "", s.micGainDb))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.teal)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(s.micGainDb) },
+                        set: { val in viewModel.updateSettings { $0.micGainDb = Float(val) } }
+                    ),
+                    in: -12...18,
+                    step: 0.5
+                )
+                .tint(.teal)
+                Text("Pre-DSP mic trim · keep Input Level below -6 dB for cleanest quality")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(s.processingMode == .karaoke ? "Vocal Monitor Boost" : "Voice Boost")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(String(format: "+%.1f dB", s.voiceGainDb))
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.teal)
                 }
@@ -168,10 +198,13 @@ struct AmplifierView: View {
                         get: { Double(s.voiceGainDb) },
                         set: { val in viewModel.updateSettings { $0.voiceGainDb = Float(val) } }
                     ),
-                    in: 0...36,
-                    step: 1
+                    in: 0...24,
+                    step: 0.5
                 )
                 .tint(.teal)
+                Text("Post-DSP output lift · amplifies denoised voice independently")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             let nrEnabled = (s.processingMode != .unprocessed && s.processingMode != .karaoke)

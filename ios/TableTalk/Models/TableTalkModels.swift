@@ -264,6 +264,7 @@ struct EqBandSpec: Identifiable {
 
 struct DspSettings: Codable, Equatable {
     var captureSource: CaptureSource = .phoneMic
+    var micGainDb: Float = 12.0
     var voiceGainDb: Float = 10.0
     var noiseReductionPercent: Int = 65
     var stereoBalancePercent: Int = 0
@@ -284,6 +285,35 @@ struct DspSettings: Codable, Equatable {
     var keepScreenOn: Bool = true
     var serverOrigin: String = "https://tabletone.ai.studio"
     var userName: String = "iPhone Guest"
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = DspSettings()
+        captureSource = try c.decodeIfPresent(CaptureSource.self, forKey: .captureSource) ?? d.captureSource
+        micGainDb = try c.decodeIfPresent(Float.self, forKey: .micGainDb) ?? d.micGainDb
+        voiceGainDb = try c.decodeIfPresent(Float.self, forKey: .voiceGainDb) ?? d.voiceGainDb
+        noiseReductionPercent = try c.decodeIfPresent(Int.self, forKey: .noiseReductionPercent) ?? d.noiseReductionPercent
+        stereoBalancePercent = try c.decodeIfPresent(Int.self, forKey: .stereoBalancePercent) ?? d.stereoBalancePercent
+        processingMode = try c.decodeIfPresent(ProcessingMode.self, forKey: .processingMode) ?? d.processingMode
+        fidelityMode = try c.decodeIfPresent(AudioFidelityMode.self, forKey: .fidelityMode) ?? d.fidelityMode
+        vocalProfile = try c.decodeIfPresent(VocalProfile.self, forKey: .vocalProfile) ?? d.vocalProfile
+        eqGains = try c.decodeIfPresent([Float].self, forKey: .eqGains) ?? d.eqGains
+        btRouteProfile = try c.decodeIfPresent(BtRouteProfile.self, forKey: .btRouteProfile) ?? d.btRouteProfile
+        streamCodec = try c.decodeIfPresent(StreamCodec.self, forKey: .streamCodec) ?? d.streamCodec
+        bufferProfile = try c.decodeIfPresent(BufferProfile.self, forKey: .bufferProfile) ?? d.bufferProfile
+        sampleRateOverride = try c.decodeIfPresent(Int.self, forKey: .sampleRateOverride) ?? d.sampleRateOverride
+        micCaptureProfile = try c.decodeIfPresent(MicCaptureProfile.self, forKey: .micCaptureProfile) ?? d.micCaptureProfile
+        lockBuiltInMic = try c.decodeIfPresent(Bool.self, forKey: .lockBuiltInMic) ?? d.lockBuiltInMic
+        feedbackGuardOverride = try c.decodeIfPresent(Bool.self, forKey: .feedbackGuardOverride) ?? d.feedbackGuardOverride
+        zeroBacklogDrain = try c.decodeIfPresent(Bool.self, forKey: .zeroBacklogDrain) ?? d.zeroBacklogDrain
+        btKeepAwakeCarrier = try c.decodeIfPresent(Bool.self, forKey: .btKeepAwakeCarrier) ?? d.btKeepAwakeCarrier
+        darkThemeMode = try c.decodeIfPresent(Bool.self, forKey: .darkThemeMode) ?? d.darkThemeMode
+        keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? d.keepScreenOn
+        serverOrigin = try c.decodeIfPresent(String.self, forKey: .serverOrigin) ?? d.serverOrigin
+        userName = try c.decodeIfPresent(String.self, forKey: .userName) ?? d.userName
+    }
 }
 
 struct AudioTelemetry {

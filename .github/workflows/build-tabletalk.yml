@@ -59,10 +59,10 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R build/ios/Build/Products/Release-iphoneos/TableTalk.app build/ipa/Payload/
           cd build/ipa
-          zip -r ../TableTalk-v0.0.9-ios-unsigned.ipa Payload
+          zip -r ../TableTalk-v0.0.10-ios-unsigned.ipa Payload
 
       - name: Upload Unsigned iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-iOS-Unsigned-IPA
-          path: build/TableTalk-v0.0.9-ios-unsigned.ipa
+          path: build/TableTalk-v0.0.10-ios-unsigned.ipa

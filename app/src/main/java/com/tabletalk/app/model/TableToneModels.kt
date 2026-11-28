@@ -210,6 +210,7 @@ val EQ_BAND_SPECS = listOf(
  */
 data class DspSettings(
     val captureSource: CaptureSource = CaptureSource.PHONE_MIC,
+    val micGainDb: Float = 12.0f,
     val voiceGainDb: Float = 10.0f,
     val noiseReductionPercent: Int = 65,
     val stereoBalancePercent: Int = 0,

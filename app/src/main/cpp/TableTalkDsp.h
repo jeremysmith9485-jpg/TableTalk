@@ -21,6 +21,7 @@ struct DspParams {
     int32_t processingMode = 1;      // 0=UNPROCESSED, 1=LOW_LATENCY, 2=DEEP_DENOISE, 3=KARAOKE
     int32_t fidelityMode = 0;        // 0=SPEECH_FAST, 1=HIFI_STEREO
     int32_t micCaptureProfile = 0;   // 0=TABLETOP_PURE, 1=VOICE_CALL_AEC
+    float micGainDb = 12.0f;
     float voiceGainDb = 10.0f;
     int32_t noiseReductionPercent = 65;
     int32_t stereoBalancePercent = 0;
@@ -431,6 +432,8 @@ private:
     TableTalkFilterChain mFilters;
     MultibandNoiseSuppressor mSuppressor;
     FeedbackHowlGuard mHowlGuard;
+    float mCurInputGain = 1.0f;
+    bool mInputGainInitialized = false;
     float mCurOutGain = 1.0f;
     float mCompEnv = 0.0f;
     float mLimEnv = 0.0f;

@@ -793,6 +793,8 @@ void TableTalkDsp::reset() {
     mFilters.reset();
     mSuppressor.reset();
     mHowlGuard.reset();
+    mCurInputGain = 1.0f;
+    mInputGainInitialized = false;
     mCurOutGain = 1.0f;
     mCompEnv = 0.0f;
     mLimEnv = 0.0f;
@@ -844,15 +846,19 @@ void TableTalkDsp::processBlock(
     const bool isUnprocessed = (params.processingMode == 0);
     const bool isDeepNoise = (params.processingMode == 2);
     const bool isKaraoke = (params.processingMode == 3);
-    const float preamp = isKaraoke
-        ? 1.0f // 0 dB close-mic headroom for singing
-        : ((params.captureSource == 0 && params.micCaptureProfile == 0)
-            ? 3.9810718f  // +12 dB pure tabletop mic
-            : 1.2589254f); // +2 dB AEC / simulated / remote
+
+    const float rawMicDb = clampf(params.micGainDb, -12.0f, 18.0f);
+    const bool directMicScale = isKaraoke || (params.captureSource == 0 && params.micCaptureProfile == 0);
+    const float baseMicDb = directMicScale ? rawMicDb : clampf(rawMicDb - 10.0f, -12.0f, 18.0f);
+    const bool micGuardClamped = params.feedbackGuardActive && (baseMicDb > 12.0f);
+    const bool voiceGuardClamped = params.feedbackGuardActive && (params.voiceGainDb > 6.0f);
+    const bool guardClamped = micGuardClamped || voiceGuardClamped;
+    const float effectiveMicGainDb = micGuardClamped ? 12.0f : baseMicDb;
+    const float targetInputGain = std::pow(10.0f, effectiveMicGainDb / 20.0f);
 
     double inSumSq = 0.0;
     for (int32_t i = 0; i < frameCount; ++i) {
-        const float s = (std::isfinite(inputMono[i]) ? inputMono[i] : 0.0f) * preamp;
+        const float s = (std::isfinite(inputMono[i]) ? inputMono[i] : 0.0f) * targetInputGain;
         inSumSq += static_cast<double>(s) * static_cast<double>(s);
     }
     const float inRms = static_cast<float>(std::sqrt(inSumSq / std::max(1, frameCount)));
@@ -861,8 +867,7 @@ void TableTalkDsp::processBlock(
     const float nrFrac = clampf(static_cast<float>(params.noiseReductionPercent) / 100.0f, 0.0f, 1.0f);
     const bool runSuppressor = (!isUnprocessed && !isKaraoke && params.noiseReductionPercent > 0);
 
-    const bool guardClamped = params.feedbackGuardActive && (params.voiceGainDb > 6.0f);
-    const float effectiveGainDb = guardClamped ? 6.0f : clampf(params.voiceGainDb, 0.0f, 24.0f);
+    const float effectiveGainDb = voiceGuardClamped ? 6.0f : clampf(params.voiceGainDb, 0.0f, 24.0f);
     const float targetOutGain = std::pow(10.0f, effectiveGainDb / 20.0f);
 
     const float srFloat = static_cast<float>(safeRate);
@@ -882,6 +887,10 @@ void TableTalkDsp::processBlock(
     const float leftGain = (bal > 0.0f) ? (1.0f - bal) : 1.0f;
     const float rightGain = (bal < 0.0f) ? (1.0f + bal) : 1.0f;
 
+    if (!mInputGainInitialized || !std::isfinite(mCurInputGain)) {
+        mCurInputGain = targetInputGain;
+        mInputGainInitialized = true;
+    }
     if (!std::isfinite(mCurOutGain)) mCurOutGain = 1.0f;
     if (!std::isfinite(mCompEnv)) mCompEnv = 0.0f;
     if (!std::isfinite(mLimEnv)) mLimEnv = 0.0f;
@@ -892,7 +901,8 @@ void TableTalkDsp::processBlock(
 
     for (int32_t i = 0; i < frameCount; ++i) {
         const float rawSample = std::isfinite(inputMono[i]) ? inputMono[i] : 0.0f;
-        const float preamped = rawSample * preamp;
+        mCurInputGain += outGainCoeff * (targetInputGain - mCurInputGain);
+        const float preamped = rawSample * mCurInputGain;
         const float preFiltered = mFilters.processPreFilters(preamped);
 
         float sampleAtten = 1.0f;

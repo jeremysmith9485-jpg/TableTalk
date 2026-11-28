@@ -187,7 +187,8 @@ class TableToneAudioService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val subtitle = "${settings.processingMode.label} · ${settings.captureSource.label} · +${"%.1f".format(settings.voiceGainDb)} dB"
+        val inSign = if (settings.micGainDb > 0f) "+" else ""
+        val subtitle = "${settings.processingMode.label} · In $inSign${"%.1f".format(settings.micGainDb)} dB · Boost +${"%.1f".format(settings.voiceGainDb)} dB"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)

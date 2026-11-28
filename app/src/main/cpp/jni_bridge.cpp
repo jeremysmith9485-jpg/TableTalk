@@ -18,6 +18,7 @@ tabletalk::DspParams buildParams(
     jint processingMode,
     jint fidelityMode,
     jint micCaptureProfile,
+    jfloat micGainDb,
     jfloat voiceGainDb,
     jint noiseReductionPercent,
     jint stereoBalancePercent,
@@ -32,6 +33,7 @@ tabletalk::DspParams buildParams(
     p.processingMode = processingMode;
     p.fidelityMode = fidelityMode;
     p.micCaptureProfile = micCaptureProfile;
+    p.micGainDb = micGainDb;
     p.voiceGainDb = voiceGainDb;
     p.noiseReductionPercent = noiseReductionPercent;
     p.stereoBalancePercent = stereoBalancePercent;
@@ -74,6 +76,7 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
     jint processingMode,
     jint fidelityMode,
     jint micCaptureProfile,
+    jfloat micGainDb,
     jfloat voiceGainDb,
     jint noiseReductionPercent,
     jint stereoBalancePercent,
@@ -89,6 +92,7 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
         processingMode,
         fidelityMode,
         micCaptureProfile,
+        micGainDb,
         voiceGainDb,
         noiseReductionPercent,
         stereoBalancePercent,
@@ -130,6 +134,7 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
     jint processingMode,
     jint fidelityMode,
     jint micCaptureProfile,
+    jfloat micGainDb,
     jfloat voiceGainDb,
     jint noiseReductionPercent,
     jint stereoBalancePercent,
@@ -146,6 +151,7 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
         processingMode,
         fidelityMode,
         micCaptureProfile,
+        micGainDb,
         voiceGainDb,
         noiseReductionPercent,
         stereoBalancePercent,

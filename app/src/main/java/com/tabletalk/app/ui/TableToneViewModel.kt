@@ -254,6 +254,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     fidelityMode = prev?.fidelityMode ?: AudioFidelityMode.SPEECH_FAST,
                     vocalProfile = prev?.vocalProfile ?: VocalProfile.CONFERENCE,
                     eqGains = prev?.eqGains ?: VocalProfile.CONFERENCE.gainsDb,
+                    micGainDb = prev?.micGainDb ?: 12.0f,
                     voiceGainDb = prev?.voiceGainDb ?: 10.0f,
                 ),
             )
@@ -270,6 +271,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     fidelityMode = AudioFidelityMode.HIFI_STEREO,
                     vocalProfile = VocalProfile.FLAT,
                     eqGains = VocalProfile.FLAT.gainsDb,
+                    micGainDb = 0.0f,
                     voiceGainDb = 4.0f,
                     bufferProfile = BufferProfile.ULTRA_1X,
                 ),

@@ -37,6 +37,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
     private val howlGuard = FeedbackHowlGuard()
     val processedMono = FloatArray(maxBlockFrames)
 
+    private var curInputGain = 1.0f
+    private var inputGainInitialized = false
     private var curOutGain = 1.0f
 
     private var compEnv = 0.0f
@@ -52,6 +54,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         filterChain.reset()
         suppressor.reset()
         howlGuard.reset()
+        curInputGain = 1.0f
+        inputGainInitialized = false
         curOutGain = 1.0f
         compEnv = 0.0f
         limEnv = 0.0f
@@ -104,17 +108,23 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         val isDeepNoise = settings.processingMode == ProcessingMode.DEEP_DENOISE
         val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
 
-        val preampLinear = when {
-            isKaraoke -> 1.0f // 0 dB close-mic headroom for singing
-            captureSource == CaptureSource.PHONE_MIC &&
-                settings.micCaptureProfile.name == "TABLETOP_PURE" -> 3.9810718f
-            else -> 1.2589254f
-        }
+        val rawMicDb = settings.micGainDb.coerceIn(-12f, 18f)
+        val directMicScale = isKaraoke ||
+            (captureSource == CaptureSource.PHONE_MIC && settings.micCaptureProfile.name == "TABLETOP_PURE")
+        val baseMicDb = if (directMicScale) rawMicDb else (rawMicDb - 10f).coerceIn(-12f, 18f)
+        val guardActive = captureSource == CaptureSource.PHONE_MIC &&
+            !headphonesConnected &&
+            !settings.feedbackGuardOverride
+        val micGuardClamped = guardActive && (baseMicDb > 12f)
+        val voiceGuardClamped = guardActive && (settings.voiceGainDb > 6.0f)
+        val feedbackGuardClamped = micGuardClamped || voiceGuardClamped
+        val effectiveMicGainDb = if (micGuardClamped) 12f else baseMicDb
+        val targetInputGain = 10.0.pow(effectiveMicGainDb / 20.0).toFloat()
 
         var inSumSq = 0.0
         for (i in 0 until count) {
             val raw = if (inputMono[i].isFinite()) inputMono[i] else 0f
-            val s = raw * preampLinear
+            val s = raw * targetInputGain
             inSumSq += (s * s).toDouble()
         }
         val inRms = sqrt(inSumSq / max(1, count)).toFloat()
@@ -123,11 +133,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         val nrFraction = (settings.noiseReductionPercent / 100f).coerceIn(0f, 1f)
         val runSuppressor = !isUnprocessed && !isKaraoke && settings.noiseReductionPercent > 0
 
-        val feedbackGuardClamped = captureSource == CaptureSource.PHONE_MIC &&
-            !headphonesConnected &&
-            !settings.feedbackGuardOverride &&
-            settings.voiceGainDb > 6.0f
-        val effectiveGainDb = if (feedbackGuardClamped) 6.0f else settings.voiceGainDb.coerceIn(0f, 24f)
+        val effectiveGainDb = if (voiceGuardClamped) 6.0f else settings.voiceGainDb.coerceIn(0f, 24f)
         val targetOutGain = 10.0.pow(effectiveGainDb / 20.0).toFloat()
 
         val srFloat = safeRate.toFloat()
@@ -147,6 +153,10 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         val leftGain = if (bal > 0f) 1f - bal else 1f
         val rightGain = if (bal < 0f) 1f + bal else 1f
 
+        if (!inputGainInitialized || !curInputGain.isFinite()) {
+            curInputGain = targetInputGain
+            inputGainInitialized = true
+        }
         if (!curOutGain.isFinite()) curOutGain = 1f
         if (!compEnv.isFinite()) compEnv = 0f
         if (!limEnv.isFinite()) limEnv = 0f
@@ -157,7 +167,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
 
         for (i in 0 until count) {
             val safeRaw = if (inputMono[i].isFinite()) inputMono[i] else 0f
-            val preamped = safeRaw * preampLinear
+            curInputGain += outGainCoeff * (targetInputGain - curInputGain)
+            val preamped = safeRaw * curInputGain
             val preFiltered = filterChain.processPreFilters(preamped).let { if (it.isFinite()) it else 0f }
 
             val denoised = if (runSuppressor) {

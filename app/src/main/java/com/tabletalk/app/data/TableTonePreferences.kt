@@ -35,6 +35,7 @@ class TableTonePreferences(context: Context) {
             }
             DspSettings(
                 captureSource = parseEnum(json.optString("captureSource"), CaptureSource.PHONE_MIC),
+                micGainDb = json.optDouble("micGainDb", 12.0).toFloat().coerceIn(-12f, 18f),
                 voiceGainDb = json.optDouble("voiceGainDb", 10.0).toFloat().coerceIn(0f, 24f),
                 noiseReductionPercent = json.optInt("noiseReductionPercent", 65).coerceIn(0, 100),
                 stereoBalancePercent = json.optInt("stereoBalancePercent", 0).coerceIn(-100, 100),
@@ -71,6 +72,7 @@ class TableTonePreferences(context: Context) {
         }
         val json = JSONObject().apply {
             put("captureSource", settings.captureSource.name)
+            put("micGainDb", settings.micGainDb.toDouble())
             put("voiceGainDb", settings.voiceGainDb.toDouble())
             put("noiseReductionPercent", settings.noiseReductionPercent)
             put("stereoBalancePercent", settings.stereoBalancePercent)

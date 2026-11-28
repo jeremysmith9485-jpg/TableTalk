@@ -405,7 +405,13 @@ fun AmplifierSection(
                         ProcessingMode.KARAOKE -> "Karaoke"
                     }
                 },
-                onSelect = { onUpdateSettings(settings.copy(processingMode = it)) },
+                onSelect = {
+                    if (it == ProcessingMode.KARAOKE && settings.processingMode != ProcessingMode.KARAOKE) {
+                        onToggleKaraokeMode()
+                    } else {
+                        onUpdateSettings(settings.copy(processingMode = it))
+                    }
+                },
             )
             Text(
                 text = settings.processingMode.description,
@@ -449,14 +455,53 @@ fun AmplifierSection(
 
         HorizontalDivider(color = palette.cardBorder)
 
-        // Voice Amplification (+0 to +24 dB, step 0.5)
+        // Input Gain / Mic Preamp (-12 to +18 dB, step 0.5)
+        val effectiveMicGain = if (telemetry.feedbackGuardClamped && settings.micGainDb > 12f) {
+            12f
+        } else {
+            settings.micGainDb
+        }
+        val micSign = if (effectiveMicGain > 0f) "+" else ""
+        AcousticSliderRow(
+            title = "Input Gain (Mic Preamp)",
+            subtitle = "Pre-DSP mic trim · lower for cleanest quality, keep Input below -6 dB",
+            readout = "$micSign${"%.1f".format(effectiveMicGain)} dB",
+            value = settings.micGainDb,
+            valueRange = -12f..18f,
+            onValueChange = { raw ->
+                val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(-12f, 18f)
+                onUpdateSettings(settings.copy(micGainDb = snapped))
+            },
+            leftCaption = "-12 dB (Pad)",
+            midCaption = "0 dB (Unity / Clean)",
+            rightCaption = "+18 dB (High)",
+            readoutColor = if (telemetry.feedbackGuardClamped && settings.micGainDb > 12f) {
+                palette.amberText
+            } else {
+                palette.accentBlue
+            },
+            trailingAction = if (settings.micGainDb != 0f) {
+                {
+                    TextButton(
+                        onClick = { onUpdateSettings(settings.copy(micGainDb = 0f)) },
+                    ) {
+                        Text("0 dB", fontSize = 11.sp)
+                    }
+                }
+            } else {
+                null
+            },
+        )
+
+        // Voice Boost (+0 to +24 dB, step 0.5)
         val effectiveGain = if (telemetry.feedbackGuardClamped) {
             settings.voiceGainDb.coerceAtMost(6f)
         } else {
             settings.voiceGainDb
         }
         AcousticSliderRow(
-            title = if (isKaraoke) "Vocal Monitor Gain" else "Voice Amplification",
+            title = if (isKaraoke) "Vocal Monitor Boost" else "Voice Boost",
+            subtitle = "Post-DSP output lift · amplifies denoised voice separately from mic gain",
             readout = "+${"%.1f".format(effectiveGain)} dB",
             value = settings.voiceGainDb,
             valueRange = 0f..24f,
@@ -464,10 +509,14 @@ fun AmplifierSection(
                 val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(0f, 24f)
                 onUpdateSettings(settings.copy(voiceGainDb = snapped))
             },
-            leftCaption = "0 dB (Unity)",
+            leftCaption = "0 dB (Flat)",
             midCaption = if (isKaraoke) "+6 dB (Practice)" else "+12 dB (Table Boost)",
             rightCaption = "+24 dB (Max)",
-            readoutColor = if (telemetry.feedbackGuardClamped) palette.amberText else palette.accentBlue,
+            readoutColor = if (telemetry.feedbackGuardClamped && settings.voiceGainDb > 6f) {
+                palette.amberText
+            } else {
+                palette.accentBlue
+            },
         )
 
         // Background Noise Reduction (0 to 100%, step 5%)

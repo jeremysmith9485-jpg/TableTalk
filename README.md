@@ -1,6 +1,6 @@
 # TableTalk (Native Android & iOS)
 
-**Current Version:** `0.0.9` (`versionCode = 9` / `CURRENT_PROJECT_VERSION = 9` — see [CHANGELOG.md](CHANGELOG.md), [app/build.gradle.kts](app/build.gradle.kts), and [ios/project.yml](ios/project.yml))
+**Current Version:** `0.0.10` (`versionCode = 10` / `CURRENT_PROJECT_VERSION = 10` — see [CHANGELOG.md](CHANGELOG.md), [app/build.gradle.kts](app/build.gradle.kts), and [ios/project.yml](ios/project.yml))
 
 100% native tabletop voice isolation, amplification, and Shared Table audio app (`com.tabletalk.app`) for **Android** (Kotlin + Jetpack Compose + C++17 Oboe, tuned for **Amazon Alexa Tablet 8** — Android 16 / MediaTek Kompanio 540 / 8.7" `1340×800` / USB-C & BT 5.3 LE Audio — and **Google Pixel 8a**) and **iPhone / iOS 16+** (SwiftUI + CoreAudio `AURemoteIO` + shared C++17 DSP).
 
@@ -13,7 +13,7 @@
 ## Android: Build, Test & Install (PowerShell)
 ```powershell
 .\gradlew.bat testDebugUnitTest assembleDebug
-adb install -r app\build\outputs\apk\debug\TableTalk-v0.0.9-debug.apk
+adb install -r app\build\outputs\apk\debug\TableTalk-v0.0.10-debug.apk
 adb shell am start -n com.tabletalk.app/.MainActivity
 ```
 
@@ -24,5 +24,5 @@ Compiling and signing iOS `.ipa` binaries requires macOS + Xcode:
    - Select the **TableTalk** target -> **Signing & Capabilities** -> pick your Apple ID / Personal Team (or paid Developer Team) and change Bundle Identifier if needed.
    - Plug in your iPhone via USB-C/Lightning and press **Run** (`Cmd+R`).
 2. **Option 2 — Automated GitHub Actions Cloud Build (from Windows, no Mac required)**:
-   - Push this repository to GitHub; [.github/workflows/build-tabletalk.yml](.github/workflows/build-tabletalk.yml) automatically builds both `TableTalk-v0.0.9-debug.apk` (on `ubuntu-latest`) and `TableTalk-v0.0.9-ios-unsigned.ipa` (on `macos-15`).
-   - Download `TableTalk-v0.0.9-ios-unsigned.ipa` from the workflow artifacts and sideload onto your iPhone using **AltStore**, **SideStore**, or **Sideloadly**.
+   - Push this repository to GitHub; [.github/workflows/build-tabletalk.yml](.github/workflows/build-tabletalk.yml) automatically builds both `TableTalk-v0.0.10-debug.apk` (on `ubuntu-latest`) and `TableTalk-v0.0.10-ios-unsigned.ipa` (on `macos-15`).
+   - Download `TableTalk-v0.0.10-ios-unsigned.ipa` from the workflow artifacts and sideload onto your iPhone using **AltStore**, **SideStore**, or **Sideloadly**.

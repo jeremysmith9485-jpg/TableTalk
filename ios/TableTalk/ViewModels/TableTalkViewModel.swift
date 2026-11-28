@@ -144,6 +144,7 @@ final class TableTalkViewModel: ObservableObject {
                 s.fidelityMode = prev?.fidelityMode ?? .speechFast
                 s.vocalProfile = prev?.vocalProfile ?? .conference
                 s.eqGains = prev?.eqGains ?? VocalProfile.conference.gainsDb
+                s.micGainDb = prev?.micGainDb ?? 12.0
                 s.voiceGainDb = prev?.voiceGainDb ?? 10.0
             }
         } else {
@@ -156,6 +157,7 @@ final class TableTalkViewModel: ObservableObject {
                 s.fidelityMode = .hifiStereo
                 s.vocalProfile = .flat
                 s.eqGains = VocalProfile.flat.gainsDb
+                s.micGainDb = 0.0
                 s.voiceGainDb = 4.0
                 s.bufferProfile = .ultra1x
             }
@@ -230,6 +232,7 @@ final class TableTalkViewModel: ObservableObject {
         p.processingMode = Int32(settings.processingMode.rawValue)
         p.fidelityMode = Int32(settings.fidelityMode.rawValue)
         p.micCaptureProfile = Int32(settings.micCaptureProfile.rawValue)
+        p.micGainDb = settings.micGainDb
         p.voiceGainDb = settings.voiceGainDb
         p.noiseReductionPercent = Int32(settings.noiseReductionPercent)
         p.stereoBalancePercent = Int32(settings.stereoBalancePercent)
