@@ -21,6 +21,13 @@
         _zeroBacklogDrain = YES;
         _feedbackGuardActive = NO;
         _scoMode = NO;
+        _ancEnabled = NO;
+        _ancMode = 0;
+        _ancStrengthPercent = 60;
+        _ancDelayMs = 8.0f;
+        _ancPhaseDeg = 0.0f;
+        _ancCutoffHz = 260.0f;
+        _ancMuteVoice = NO;
     }
     return self;
 }
@@ -58,6 +65,13 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     cpp.zeroBacklogDrain = p.zeroBacklogDrain;
     cpp.feedbackGuardActive = p.feedbackGuardActive;
     cpp.scoMode = p.scoMode;
+    cpp.ancEnabled = p.ancEnabled;
+    cpp.ancMode = p.ancMode;
+    cpp.ancStrengthPercent = p.ancStrengthPercent;
+    cpp.ancDelayMs = p.ancDelayMs;
+    cpp.ancPhaseDeg = p.ancPhaseDeg;
+    cpp.ancCutoffHz = p.ancCutoffHz;
+    cpp.ancMuteVoice = p.ancMuteVoice;
     return cpp;
 }
 
@@ -165,6 +179,7 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     obj.outputDb = t.outputDb;
     obj.gateAttenuationDb = t.gateAttenuationDb;
     obj.noiseFloorDb = t.noiseFloorDb;
+    obj.ancLockDb = t.ancLockDb;
     obj.isClipping = t.isClipping;
     obj.feedbackGuardClamped = t.feedbackGuardClamped;
 

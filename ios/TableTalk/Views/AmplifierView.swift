@@ -248,6 +248,136 @@ struct AmplifierView: View {
                 )
                 .tint(.teal)
             }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { s.ancEnabled },
+                    set: { enabled in viewModel.updateSettings { $0.ancEnabled = enabled } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Headphone Active Noise Cancellation")
+                            .font(.subheadline.weight(.semibold))
+                        Text(s.ancEnabled
+                             ? String(format: "Active · Hum Lock +%.1f dB", t.ancLockDb)
+                             : "Tunable phase-inverted anti-noise for non-ANC headphones")
+                            .font(.caption2)
+                            .foregroundStyle(s.ancEnabled ? .teal : .secondary)
+                    }
+                }
+                .tint(.teal)
+
+                if s.ancEnabled {
+                    Picker("ANC Mode", selection: Binding(
+                        get: { s.ancMode },
+                        set: { mode in viewModel.updateSettings { $0.ancMode = mode } }
+                    )) {
+                        ForEach(AncMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text(s.ancMode.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    Toggle("Pure Quiet (Mute Voice Monitor)", isOn: Binding(
+                        get: { s.ancMuteVoice },
+                        set: { muted in viewModel.updateSettings { $0.ancMuteVoice = muted } }
+                    ))
+                    .font(.caption.weight(.medium))
+                    .tint(.teal)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Anti-Noise Strength")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text("\(s.ancStrengthPercent)%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.teal)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(s.ancStrengthPercent) },
+                                set: { val in viewModel.updateSettings { $0.ancStrengthPercent = Int(val) } }
+                            ),
+                            in: 0...100,
+                            step: 5
+                        )
+                        .tint(.teal)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Latency Match")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text(String(format: "%.1f ms", s.ancDelayMs))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.teal)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(s.ancDelayMs) },
+                                set: { val in viewModel.updateSettings { $0.ancDelayMs = Float(val) } }
+                            ),
+                            in: 0...25,
+                            step: 0.5
+                        )
+                        .tint(.teal)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Phase Trim")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            if s.ancPhaseDeg != 0 {
+                                Button("0°") {
+                                    viewModel.updateSettings { $0.ancPhaseDeg = 0 }
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .buttonStyle(.borderless)
+                            }
+                            Text(String(format: "%@%.0f°", s.ancPhaseDeg > 0 ? "+" : "", s.ancPhaseDeg))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.teal)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(s.ancPhaseDeg) },
+                                set: { val in viewModel.updateSettings { $0.ancPhaseDeg = Float(val) } }
+                            ),
+                            in: -180...180,
+                            step: 5
+                        )
+                        .tint(.teal)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("ANC Cutoff")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text("\(Int(s.ancCutoffHz)) Hz")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.teal)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(s.ancCutoffHz) },
+                                set: { val in viewModel.updateSettings { $0.ancCutoffHz = Float(val) } }
+                            ),
+                            in: 80...600,
+                            step: 20
+                        )
+                        .tint(.teal)
+                    }
+                }
+            }
         }
         .padding()
         .background(Color(.secondarySystemBackground))

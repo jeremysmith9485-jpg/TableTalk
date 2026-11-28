@@ -23,6 +23,7 @@ struct EngineTelemetry {
     float outputDb = -85.0f;
     float gateAttenuationDb = 0.0f;
     float noiseFloorDb = -62.0f;
+    float ancLockDb = 0.0f;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
 
@@ -124,6 +125,7 @@ private:
     std::atomic<float> mOutputDb{-85.0f};
     std::atomic<float> mGateAttenDb{0.0f};
     std::atomic<float> mNoiseFloorDb{-62.0f};
+    std::atomic<float> mAncLockDb{0.0f};
     std::atomic<bool> mIsClipping{false};
     std::atomic<bool> mFeedbackGuardClamped{false};
     std::atomic<int32_t> mXRunCount{0};

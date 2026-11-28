@@ -79,6 +79,7 @@ EngineTelemetry CoreAudioEngine::readTelemetry() const {
     t.outputDb = mOutputDb.load(std::memory_order_relaxed);
     t.gateAttenuationDb = mGateAttenDb.load(std::memory_order_relaxed);
     t.noiseFloorDb = mNoiseFloorDb.load(std::memory_order_relaxed);
+    t.ancLockDb = mAncLockDb.load(std::memory_order_relaxed);
     t.isClipping = mIsClipping.load(std::memory_order_relaxed);
     t.feedbackGuardClamped = mFeedbackGuardClamped.load(std::memory_order_relaxed);
 
@@ -482,6 +483,7 @@ OSStatus CoreAudioEngine::handleRender(
     mOutputDb.store(metrics.outputDb, std::memory_order_relaxed);
     mGateAttenDb.store(metrics.gateAttenuationDb, std::memory_order_relaxed);
     mNoiseFloorDb.store(metrics.noiseFloorDb, std::memory_order_relaxed);
+    mAncLockDb.store(metrics.ancLockDb, std::memory_order_relaxed);
     mIsClipping.store(metrics.isClipping, std::memory_order_relaxed);
     mFeedbackGuardClamped.store(metrics.feedbackGuardClamped, std::memory_order_relaxed);
 

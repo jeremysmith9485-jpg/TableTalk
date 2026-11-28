@@ -16,6 +16,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL zeroBacklogDrain;
 @property (nonatomic, assign) BOOL feedbackGuardActive;
 @property (nonatomic, assign) BOOL scoMode;
+@property (nonatomic, assign) BOOL ancEnabled;
+@property (nonatomic, assign) int32_t ancMode;
+@property (nonatomic, assign) int32_t ancStrengthPercent;
+@property (nonatomic, assign) float ancDelayMs;
+@property (nonatomic, assign) float ancPhaseDeg;
+@property (nonatomic, assign) float ancCutoffHz;
+@property (nonatomic, assign) BOOL ancMuteVoice;
 @end
 
 @interface TableTalkEngineConfigObjC : NSObject
@@ -34,6 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) float outputDb;
 @property (nonatomic, assign) float gateAttenuationDb;
 @property (nonatomic, assign) float noiseFloorDb;
+@property (nonatomic, assign) float ancLockDb;
 @property (nonatomic, assign) BOOL isClipping;
 @property (nonatomic, assign) BOOL feedbackGuardClamped;
 

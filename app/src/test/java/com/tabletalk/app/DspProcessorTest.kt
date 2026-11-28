@@ -1,6 +1,7 @@
 package com.tabletalk.app
 
 import com.tabletalk.app.audio.DspProcessor
+import com.tabletalk.app.model.AncMode
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
@@ -807,5 +808,254 @@ class DspProcessorTest {
             sampleRate = sr,
         )
         assertTrue(guardMetrics.feedbackGuardClamped)
+    }
+
+    @Test
+    fun ancPredictiveMode_cancelsMultiHarmonicCabinDroneAcross8msHeadphoneLatency() {
+        val sr = 48000
+        val block = 128
+        val delaySamples = 384 // 8.0 ms headphone round-trip delay
+        val totalBlocks = 300 // 0.8 s convergence
+        val outStereo = FloatArray(block * 2)
+        val proc = DspProcessor(maxBlockFrames = block)
+
+        fun droneWave(sampleIndex: Int): Double {
+            val t = sampleIndex / sr.toDouble()
+            return 0.14 * sin(2.0 * PI * 60.0 * t) +
+                0.09 * sin(2.0 * PI * 120.0 * t + 0.4) +
+                0.06 * sin(2.0 * PI * 180.0 * t + 1.1)
+        }
+
+        val settings = DspSettings(
+            processingMode = ProcessingMode.LOW_LATENCY,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            ancEnabled = true,
+            ancMode = AncMode.PREDICTIVE,
+            ancStrengthPercent = 50,
+            ancDelayMs = 8.0f,
+            ancPhaseDeg = 0f,
+            ancCutoffHz = 360f,
+            ancMuteVoice = true,
+            feedbackGuardOverride = true,
+        )
+
+        var leakedSq = 0.0
+        var residualSq = 0.0
+        var lastAncLock = 0f
+
+        for (b in 0 until totalBlocks) {
+            val micIn = FloatArray(block) { i -> droneWave(b * block + i - delaySamples).toFloat() }
+            val metrics = proc.processBlock(
+                inputMono = micIn,
+                frameCount = block,
+                outputStereoInterleaved = outStereo,
+                settings = settings,
+                captureSource = CaptureSource.PHONE_MIC,
+                headphonesConnected = true,
+                sampleRate = sr,
+            )
+            lastAncLock = metrics.ancLockDb
+
+            if (b >= totalBlocks - 60) {
+                for (i in 0 until block) {
+                    val leakedAtEar = droneWave(b * block + i)
+                    val combined = leakedAtEar + proc.processedMono[i].toDouble()
+                    leakedSq += leakedAtEar * leakedAtEar
+                    residualSq += combined * combined
+                }
+            }
+        }
+
+        val cancellationDb = 10.0 * kotlin.math.log10(leakedSq / kotlin.math.max(1e-12, residualSq))
+        assertTrue(
+            "Expected >= 12.0 dB predictive ANC cancellation across 8 ms latency, got $cancellationDb dB",
+            cancellationDb >= 12.0,
+        )
+        assertTrue(
+            "Expected NLMS hum lock >= 10 dB, got $lastAncLock dB",
+            lastAncLock >= 10.0f,
+        )
+    }
+
+    @Test
+    fun ancDirectModeAndPhaseTrim_cancelsBroadbandLowRumbleAndRotatesQuadraturePhase() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+
+        // 1) Direct 0-ms broadband inversion cancels sub-80 Hz rumble
+        val procDirect = DspProcessor(maxBlockFrames = block)
+        val directSettings = DspSettings(
+            processingMode = ProcessingMode.LOW_LATENCY,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            ancEnabled = true,
+            ancMode = AncMode.DIRECT,
+            ancStrengthPercent = 50,
+            ancDelayMs = 0f,
+            ancPhaseDeg = 0f,
+            ancCutoffHz = 200f,
+            ancMuteVoice = true,
+            feedbackGuardOverride = true,
+        )
+        var rumbleSq = 0.0
+        var residualSq = 0.0
+        for (b in 0 until 80) {
+            val input = FloatArray(block) { i ->
+                val t = (b * block + i) / sr.toDouble()
+                (0.12 * sin(2.0 * PI * 45.0 * t) +
+                    0.09 * sin(2.0 * PI * 62.0 * t + 0.5) +
+                    0.07 * sin(2.0 * PI * 75.0 * t + 1.3)).toFloat()
+            }
+            procDirect.processBlock(input, block, outStereo, directSettings, CaptureSource.PHONE_MIC, true, sr)
+            if (b >= 60) {
+                for (i in 0 until block) {
+                    val x = input[i].toDouble()
+                    val combined = x + procDirect.processedMono[i].toDouble()
+                    rumbleSq += x * x
+                    residualSq += combined * combined
+                }
+            }
+        }
+        val directCutDb = 10.0 * kotlin.math.log10(rumbleSq / kotlin.math.max(1e-12, residualSq))
+        assertTrue(
+            "Expected >= 10.0 dB Direct ANC low-rumble cancellation, got $directCutDb dB",
+            directCutDb >= 10.0,
+        )
+
+        // 2) Quadrature Phase Trim: +90° orthogonal & +180° polarity inverted at fc ~ 120 Hz
+        fun runToneWithPhase(phaseDeg: Float): FloatArray {
+            val p = DspProcessor(maxBlockFrames = block)
+            val s = directSettings.copy(ancCutoffHz = 260f, ancPhaseDeg = phaseDeg)
+            val tail = FloatArray(block * 10)
+            for (b in 0 until 60) {
+                val tone = FloatArray(block) { i ->
+                    val t = (b * block + i) / sr.toDouble()
+                    (0.15 * sin(2.0 * PI * 120.0 * t)).toFloat()
+                }
+                p.processBlock(tone, block, outStereo, s, CaptureSource.PHONE_MIC, true, sr)
+                if (b >= 50) {
+                    System.arraycopy(p.processedMono, 0, tail, (b - 50) * block, block)
+                }
+            }
+            return tail
+        }
+
+        val y0 = runToneWithPhase(0f)
+        val y90 = runToneWithPhase(90f)
+        val y180 = runToneWithPhase(180f)
+
+        var p0 = 0.0; var p90 = 0.0; var p180 = 0.0
+        var dot090 = 0.0; var dot0180 = 0.0
+        for (i in y0.indices) {
+            p0 += y0[i] * y0[i]
+            p90 += y90[i] * y90[i]
+            p180 += y180[i] * y180[i]
+            dot090 += y0[i] * y90[i]
+            dot0180 += y0[i] * y180[i]
+        }
+        val corr090 = dot090 / kotlin.math.sqrt(kotlin.math.max(1e-12, p0 * p90))
+        val corr0180 = dot0180 / kotlin.math.sqrt(kotlin.math.max(1e-12, p0 * p180))
+        val rmsDiff090Db = kotlin.math.abs(10.0 * kotlin.math.log10(p90 / kotlin.math.max(1e-12, p0)))
+
+        assertTrue("Expected |corr(0°, 90°)| < 0.15, got $corr090", abs(corr090) < 0.15)
+        assertTrue("Expected unity amplitude across quadrature trim, diff=$rmsDiff090Db dB", rmsDiff090Db < 0.5)
+        assertTrue("Expected corr(0°, 180°) < -0.95, got $corr0180", corr0180 < -0.95)
+    }
+
+    @Test
+    fun ancHybridWithVoice_preservesSpeechWhileCancellingHumAndRespectsSpeakerGuard() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+
+        val procAncOn = DspProcessor(maxBlockFrames = block)
+        val procAncOff = DspProcessor(maxBlockFrames = block)
+
+        val baseSettings = DspSettings(
+            processingMode = ProcessingMode.LOW_LATENCY,
+            fidelityMode = AudioFidelityMode.SPEECH_FAST,
+            vocalProfile = VocalProfile.CONFERENCE,
+            eqGains = VocalProfile.CONFERENCE.gainsDb,
+            noiseReductionPercent = 65,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            ancEnabled = true,
+            ancMode = AncMode.HYBRID,
+            ancStrengthPercent = 50,
+            ancDelayMs = 0f,
+            ancCutoffHz = 260f,
+            ancMuteVoice = false,
+            feedbackGuardOverride = true,
+        )
+        val offSettings = baseSettings.copy(ancEnabled = false)
+
+        var humInSq = 0.0
+        var cH = 0.0
+        var sH = 0.0
+        var speechOffSq = 0.0
+        var speechOnSq = 0.0
+        var measureSamples = 0
+
+        // Blocks 150..199 = 50 * 128 = 6400 samples = 8 exact 60 Hz cycles at 48 kHz
+        for (b in 0 until 200) {
+            val hum = DoubleArray(block)
+            val mix = FloatArray(block) { i ->
+                val t = (b * block + i) / sr.toDouble()
+                val mod = 0.5 + 0.5 * sin(2.0 * PI * 4.0 * t)
+                val h = 0.12 * sin(2.0 * PI * 60.0 * t)
+                val sp = 0.08 * mod * sin(2.0 * PI * 1200.0 * t)
+                hum[i] = h
+                (h + sp).toFloat()
+            }
+            procAncOn.processBlock(mix, block, outStereo, baseSettings, CaptureSource.PHONE_MIC, true, sr)
+            procAncOff.processBlock(mix, block, outStereo, offSettings, CaptureSource.PHONE_MIC, true, sr)
+
+            if (b >= 150) {
+                var cSoff = 0.0; var sSoff = 0.0
+                var cSon = 0.0; var sSon = 0.0
+                for (i in 0 until block) {
+                    val t = (b * block + i) / sr.toDouble()
+                    val combinedHum = hum[i] + procAncOn.processedMono[i].toDouble()
+                    val cosH = kotlin.math.cos(2.0 * PI * 60.0 * t)
+                    val sinH = sin(2.0 * PI * 60.0 * t)
+                    humInSq += hum[i] * hum[i]
+                    cH += combinedHum * cosH; sH += combinedHum * sinH
+                    measureSamples++
+
+                    val cosS = kotlin.math.cos(2.0 * PI * 1200.0 * t)
+                    val sinS = sin(2.0 * PI * 1200.0 * t)
+                    val yOff = procAncOff.processedMono[i].toDouble()
+                    val yOn = procAncOn.processedMono[i].toDouble()
+                    cSoff += yOff * cosS; sSoff += yOff * sinS
+                    cSon += yOn * cosS; sSon += yOn * sinS
+                }
+                speechOffSq += cSoff * cSoff + sSoff * sSoff
+                speechOnSq += cSon * cSon + sSon * sSon
+            }
+        }
+
+        val humResidualSq = (2.0 / measureSamples) * (cH * cH + sH * sH)
+        val humCutDb = 10.0 * kotlin.math.log10(humInSq / kotlin.math.max(1e-12, humResidualSq))
+        val speechDiffDb = abs(10.0 * kotlin.math.log10(speechOnSq / kotlin.math.max(1e-12, speechOffSq)))
+        assertTrue("Expected >= 10 dB 60 Hz hum cancellation in Hybrid ANC, got $humCutDb dB", humCutDb >= 10.0)
+        assertTrue("Expected 1.2 kHz speech untouched (< 2 dB diff), got $speechDiffDb dB", speechDiffDb < 2.0)
+
+        // Speaker safety guard must mute ANC
+        val pSpeaker = DspProcessor(maxBlockFrames = block)
+        val spkMetrics = pSpeaker.processBlock(
+            inputMono = FloatArray(block) { i -> (0.12 * sin(2.0 * PI * 60.0 * i / sr.toDouble())).toFloat() },
+            frameCount = block,
+            outputStereoInterleaved = outStereo,
+            settings = baseSettings.copy(ancMuteVoice = true, feedbackGuardOverride = false),
+            captureSource = CaptureSource.PHONE_MIC,
+            headphonesConnected = false,
+            sampleRate = sr,
+        )
+        assertEquals(0f, spkMetrics.ancLockDb, 1e-4f)
+        for (i in 0 until block) {
+            assertEquals("Expected ANC muted on phone/tablet speaker", 0f, pSpeaker.processedMono[i], 1e-5f)
+        }
     }
 }

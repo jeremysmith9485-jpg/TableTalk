@@ -242,6 +242,13 @@ final class TableTalkViewModel: ObservableObject {
         p.zeroBacklogDrain = settings.zeroBacklogDrain
         p.feedbackGuardActive = settings.feedbackGuardOverride || telemetry.isSpeaker
         p.scoMode = (settings.btRouteProfile == .scoVoice) || telemetry.isBtSco
+        p.ancEnabled = settings.ancEnabled
+        p.ancMode = Int32(settings.ancMode.rawValue)
+        p.ancStrengthPercent = Int32(settings.ancStrengthPercent)
+        p.ancDelayMs = settings.ancDelayMs
+        p.ancPhaseDeg = settings.ancPhaseDeg
+        p.ancCutoffHz = settings.ancCutoffHz
+        p.ancMuteVoice = settings.ancMuteVoice
         return p
     }
 
@@ -268,6 +275,7 @@ final class TableTalkViewModel: ObservableObject {
             outputDb: raw.outputDb,
             gateAttenuationDb: raw.gateAttenuationDb,
             noiseFloorDb: raw.noiseFloorDb,
+            ancLockDb: raw.ancLockDb,
             totalLatencyMs: totalMs,
             ioBufferMs: raw.ioBufferMs,
             inputLatencyMs: raw.inputLatencyMs,

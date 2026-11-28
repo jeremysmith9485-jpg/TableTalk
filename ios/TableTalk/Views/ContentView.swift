@@ -4,7 +4,7 @@ struct ContentView: View {
     @ObservedObject var viewModel: TableTalkViewModel
 
     private var versionLabel: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.10"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.1"
         return "v\(ver)"
     }
 

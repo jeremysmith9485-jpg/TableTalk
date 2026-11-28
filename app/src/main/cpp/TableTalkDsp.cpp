@@ -789,10 +789,190 @@ float FeedbackHowlGuard::processSample(float input) {
     return safeIn + mNotchMix * (notched * 0.55f - safeIn);
 }
 
+void AdaptiveAncCanceller::reset() {
+    mBandLpf.reset();
+    mDecimCount = 0;
+    mDecimAccum = 0.0f;
+    mDcPrevX = 0.0;
+    mDcPrevY = 0.0;
+    mApPrevX = 0.0;
+    mApPrevY = 0.0;
+    mReconState = 0.0f;
+    mSubBassState = 0.0f;
+    mCurGain = 0.0f;
+    mGainInitialized = false;
+    mPrevPredSub = 0.0f;
+    mCurrPredSub = 0.0f;
+    mRefPow = 1e-6f;
+    mSmoothInPow = 1e-8f;
+    mSmoothErrPow = 1e-8f;
+    mLockGainDb = 0.0f;
+    mHistWrite = 0;
+    std::memset(mHist, 0, sizeof(mHist));
+    std::memset(mWeights, 0, sizeof(mWeights));
+    mDirectWrite = 0;
+    std::memset(mDirectDelay, 0, sizeof(mDirectDelay));
+}
+
+void AdaptiveAncCanceller::configure(int32_t sampleRate, float cutoffHz) {
+    const int32_t safeRate = std::max(8000, sampleRate);
+    const float clampedCutoff = clampf(cutoffHz, 80.0f, 600.0f);
+    const double sr = static_cast<double>(safeRate);
+    const float srf = static_cast<float>(safeRate);
+
+    if (safeRate != mConfiguredRate) {
+        reset();
+        mConfiguredRate = safeRate;
+        mDecimFactor = std::max(1, (safeRate + 1500) / 3000);
+        mDcR = std::exp(-2.0 * kPi * 5.0 / sr);
+        mReconAlpha = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * 900.0f / srf);
+        mSubBassAlpha = 1.0f - std::exp(-2.0f * static_cast<float>(kPi) * 110.0f / srf);
+        mGainSmoothCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.012f * srf));
+        mConfiguredCutoff = -1.0f;
+    }
+
+    if (std::abs(clampedCutoff - mConfiguredCutoff) > 0.5f) {
+        mConfiguredCutoff = clampedCutoff;
+        mBandLpf.configure(FilterType::LOWPASS, static_cast<double>(clampedCutoff), sr, 0.70710678);
+        const double fc = std::sqrt(55.0 * static_cast<double>(clampedCutoff));
+        const double t = std::tan(kPi * std::min(fc, sr * 0.40) / sr);
+        mAllpassC = (t - 1.0) / (t + 1.0);
+        const float tauLpf = 1.41421356f / (2.0f * static_cast<float>(kPi) * clampedCutoff);
+        const float tauRecon = (1.5f * static_cast<float>(mDecimFactor - 1)) / srf +
+            (1.0f / (2.0f * static_cast<float>(kPi) * 900.0f));
+        mPipelineLagSec = tauLpf + tauRecon;
+    }
+}
+
+float AdaptiveAncCanceller::processSample(
+    float input,
+    bool enabled,
+    int32_t mode,
+    float targetGain,
+    float delayMs,
+    float cosPhi,
+    float sinPhi
+) {
+    if (!enabled && mCurGain < 1e-5f) {
+        mGainInitialized = false;
+        mLockGainDb = 0.0f;
+        return 0.0f;
+    }
+
+    if (!mGainInitialized || !std::isfinite(mCurGain)) {
+        mCurGain = targetGain;
+        mGainInitialized = true;
+    }
+
+    const double x = std::isfinite(input) ? static_cast<double>(input) : 0.0;
+    double dc = x - mDcPrevX + mDcR * mDcPrevY;
+    if (!std::isfinite(dc)) dc = 0.0;
+    mDcPrevX = x;
+    mDcPrevY = dc;
+
+    const float bandLimited = mBandLpf.process(static_cast<float>(dc));
+
+    mDecimAccum += bandLimited;
+    ++mDecimCount;
+    if (mDecimCount >= mDecimFactor) {
+        const float subSample = mDecimAccum / static_cast<float>(mDecimFactor);
+        mDecimAccum = 0.0f;
+        mDecimCount = 0;
+
+        constexpr int kHistMask = kHistSize - 1;
+        mHist[mHistWrite & kHistMask] = subSample;
+
+        const float subRate = static_cast<float>(mConfiguredRate) / static_cast<float>(mDecimFactor);
+        const float totalLeadSec = clampf(delayMs, 0.0f, 25.0f) * 0.001f + mPipelineLagSec;
+        const float lagSub = clampf(totalLeadSec * subRate, 1.0f, 120.0f);
+        const int32_t dInt = static_cast<int32_t>(lagSub);
+        const float frac = lagSub - static_cast<float>(dInt);
+
+        float u[kTapCount]{};
+        float predNow = 0.0f;
+        float norm = 1e-5f;
+        for (int k = 0; k < kTapCount; ++k) {
+            const int32_t baseIdx = mHistWrite - dInt - k;
+            const float uk = (1.0f - frac) * mHist[baseIdx & kHistMask] +
+                frac * mHist[(baseIdx - 1) & kHistMask];
+            u[k] = uk;
+            predNow += mWeights[k] * uk;
+            norm += uk * uk;
+        }
+
+        const float err = subSample - predNow;
+        const float pSub = subSample * subSample;
+        mRefPow += 0.02f * (pSub - mRefPow);
+
+        if (pSub <= 8.0f * mRefPow + 1e-4f) {
+            const float mu = 0.12f / norm;
+            for (int k = 0; k < kTapCount; ++k) {
+                mWeights[k] = clampf(mWeights[k] * 0.99985f + mu * err * u[k], -2.0f, 2.0f);
+            }
+        }
+
+        float predFuture = 0.0f;
+        for (int k = 0; k < kTapCount; ++k) {
+            predFuture += mWeights[k] * mHist[(mHistWrite - k) & kHistMask];
+        }
+        predFuture = clampf(predFuture, -1.5f, 1.5f);
+
+        mSmoothInPow += 0.05f * (pSub - mSmoothInPow);
+        mSmoothErrPow += 0.05f * ((err * err) - mSmoothErrPow);
+        mLockGainDb = (mSmoothInPow > 1e-7f)
+            ? clampf(10.0f * std::log10(std::max(1e-9f, mSmoothInPow) / std::max(1e-9f, mSmoothErrPow)), 0.0f, 26.0f)
+            : 0.0f;
+
+        mPrevPredSub = mCurrPredSub;
+        mCurrPredSub = predFuture;
+        ++mHistWrite;
+    }
+
+    const float interpFrac = static_cast<float>(mDecimCount + 1) / static_cast<float>(mDecimFactor);
+    const float interpSample = mPrevPredSub + interpFrac * (mCurrPredSub - mPrevPredSub);
+    mReconState += mReconAlpha * (interpSample - mReconState);
+    if (!std::isfinite(mReconState)) mReconState = 0.0f;
+
+    constexpr int kDelayMask = kDirectDelaySize - 1;
+    mDirectDelay[mDirectWrite & kDelayMask] = bandLimited;
+    const float delaySamples = clampf(delayMs, 0.0f, 25.0f) * 0.001f * static_cast<float>(mConfiguredRate);
+    const int32_t d0 = static_cast<int32_t>(delaySamples);
+    const float dFrac = delaySamples - static_cast<float>(d0);
+    const float directWave = mDirectDelay[(mDirectWrite - d0) & kDelayMask] * (1.0f - dFrac) +
+        mDirectDelay[(mDirectWrite - d0 - 1) & kDelayMask] * dFrac;
+    ++mDirectWrite;
+
+    mSubBassState += mSubBassAlpha * (bandLimited - mSubBassState);
+    if (!std::isfinite(mSubBassState)) mSubBassState = 0.0f;
+
+    const float targetWave = (mode == 1)
+        ? directWave
+        : ((mode == 2) ? (0.72f * mReconState + 0.28f * mSubBassState) : mReconState);
+
+    const double tw = static_cast<double>(targetWave);
+    double q = mAllpassC * tw + mApPrevX - mAllpassC * mApPrevY;
+    if (!std::isfinite(q)) q = 0.0;
+    if (std::abs(q) < 1e-20) q = 0.0;
+    mApPrevX = tw;
+    mApPrevY = q;
+
+    const float phaseAligned = targetWave * cosPhi + static_cast<float>(q) * sinPhi;
+
+    mCurGain += mGainSmoothCoeff * (targetGain - mCurGain);
+    float anti = -phaseAligned * mCurGain;
+    const float absA = std::abs(anti);
+    if (absA > 0.45f) {
+        const float sgn = (anti >= 0.0f) ? 1.0f : -1.0f;
+        anti = sgn * (0.45f + 0.20f * std::tanh((absA - 0.45f) / 0.20f));
+    }
+    return std::isfinite(anti) ? anti : 0.0f;
+}
+
 void TableTalkDsp::reset() {
     mFilters.reset();
     mSuppressor.reset();
     mHowlGuard.reset();
+    mAnc.reset();
     mCurInputGain = 1.0f;
     mInputGainInitialized = false;
     mCurOutGain = 1.0f;
@@ -843,6 +1023,8 @@ void TableTalkDsp::processBlock(
         std::memcpy(mLastEq, params.eqGains, sizeof(mLastEq));
     }
 
+    mAnc.configure(safeRate, params.ancCutoffHz);
+
     const bool isUnprocessed = (params.processingMode == 0);
     const bool isDeepNoise = (params.processingMode == 2);
     const bool isKaraoke = (params.processingMode == 3);
@@ -887,6 +1069,18 @@ void TableTalkDsp::processBlock(
     const float leftGain = (bal > 0.0f) ? (1.0f - bal) : 1.0f;
     const float rightGain = (bal < 0.0f) ? (1.0f + bal) : 1.0f;
 
+    const int32_t ancPct = std::max(0, std::min(100, params.ancStrengthPercent));
+    const float rawAncGain = (ancPct <= 0)
+        ? 0.0f
+        : ((ancPct <= 50)
+            ? (static_cast<float>(ancPct) / 50.0f)
+            : (1.0f + 2.0f * (static_cast<float>(ancPct - 50) / 50.0f)));
+    const bool ancActive = params.ancEnabled && !params.feedbackGuardActive && (ancPct > 0);
+    const float targetAncGain = ancActive ? rawAncGain : 0.0f;
+    const float ancPhiRad = clampf(params.ancPhaseDeg, -180.0f, 180.0f) * static_cast<float>(kPi / 180.0);
+    const float ancCosPhi = std::cos(ancPhiRad);
+    const float ancSinPhi = std::sin(ancPhiRad);
+
     if (!mInputGainInitialized || !std::isfinite(mCurInputGain)) {
         mCurInputGain = targetInputGain;
         mInputGainInitialized = true;
@@ -903,6 +1097,15 @@ void TableTalkDsp::processBlock(
         const float rawSample = std::isfinite(inputMono[i]) ? inputMono[i] : 0.0f;
         mCurInputGain += outGainCoeff * (targetInputGain - mCurInputGain);
         const float preamped = rawSample * mCurInputGain;
+        const float antiNoise = mAnc.processSample(
+            preamped,
+            ancActive,
+            params.ancMode,
+            targetAncGain,
+            params.ancDelayMs,
+            ancCosPhi,
+            ancSinPhi
+        );
         const float preFiltered = mFilters.processPreFilters(preamped);
 
         float sampleAtten = 1.0f;
@@ -971,6 +1174,11 @@ void TableTalkDsp::processBlock(
             if (mPilotPhase >= 2.0 * kPi) mPilotPhase -= 2.0 * kPi;
         }
 
+        if (params.ancEnabled && params.ancMuteVoice) {
+            y = 0.0f;
+        }
+        y = clampf(y + antiNoise, -peakCeil, peakCeil);
+
         if (!std::isfinite(y)) y = 0.0f;
 
         outputMonoOut[i] = y;
@@ -994,6 +1202,7 @@ void TableTalkDsp::processBlock(
     outMetrics.outputDb = clampf(20.0f * std::log10(std::max(1e-5f, outRms)), -85.0f, 0.0f);
     outMetrics.gateAttenuationDb = std::max(0.0f, -20.0f * std::log10(std::max(1e-3f, avgAttenLin)));
     outMetrics.noiseFloorDb = mSuppressor.getSpeechNoiseFloorDb();
+    outMetrics.ancLockDb = ancActive ? mAnc.getLockGainDb() : 0.0f;
     outMetrics.isClipping = (mClipHoldSamples > 0);
     outMetrics.feedbackGuardClamped = guardClamped;
 }

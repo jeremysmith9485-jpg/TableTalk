@@ -2,6 +2,7 @@ package com.tabletalk.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.tabletalk.app.model.AncMode
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.BtRouteProfile
 import com.tabletalk.app.model.BufferProfile
@@ -57,6 +58,13 @@ class TableTonePreferences(context: Context) {
                     MicCaptureProfile.TABLETOP_PURE,
                 ),
                 feedbackGuardOverride = json.optBoolean("feedbackGuardOverride", false),
+                ancEnabled = json.optBoolean("ancEnabled", false),
+                ancMode = AncMode.fromWire(json.optString("ancMode")),
+                ancStrengthPercent = json.optInt("ancStrengthPercent", 60).coerceIn(0, 100),
+                ancDelayMs = json.optDouble("ancDelayMs", 8.0).toFloat().coerceIn(0f, 25f),
+                ancPhaseDeg = json.optDouble("ancPhaseDeg", 0.0).toFloat().coerceIn(-180f, 180f),
+                ancCutoffHz = json.optDouble("ancCutoffHz", 260.0).toFloat().coerceIn(80f, 600f),
+                ancMuteVoice = json.optBoolean("ancMuteVoice", false),
                 darkThemeMode = json.optBoolean("darkThemeMode", false),
                 keepScreenOn = json.optBoolean("keepScreenOn", true),
                 serverOrigin = json.optString("serverOrigin", "https://tabletone.ai.studio")
@@ -91,6 +99,13 @@ class TableTonePreferences(context: Context) {
             put("bypassSpatializer", settings.bypassSpatializer)
             put("micCaptureProfile", settings.micCaptureProfile.name)
             put("feedbackGuardOverride", settings.feedbackGuardOverride)
+            put("ancEnabled", settings.ancEnabled)
+            put("ancMode", settings.ancMode.wireValue)
+            put("ancStrengthPercent", settings.ancStrengthPercent)
+            put("ancDelayMs", settings.ancDelayMs.toDouble())
+            put("ancPhaseDeg", settings.ancPhaseDeg.toDouble())
+            put("ancCutoffHz", settings.ancCutoffHz.toDouble())
+            put("ancMuteVoice", settings.ancMuteVoice)
             put("darkThemeMode", settings.darkThemeMode)
             put("keepScreenOn", settings.keepScreenOn)
             put("serverOrigin", settings.serverOrigin)

@@ -26,7 +26,14 @@ tabletalk::DspParams buildParams(
     jboolean btKeepAwakeCarrier,
     jboolean zeroBacklogDrain,
     jboolean feedbackGuardActive,
-    jboolean scoMode
+    jboolean scoMode,
+    jboolean ancEnabled,
+    jint ancMode,
+    jint ancStrengthPercent,
+    jfloat ancDelayMs,
+    jfloat ancPhaseDeg,
+    jfloat ancCutoffHz,
+    jboolean ancMuteVoice
 ) {
     tabletalk::DspParams p{};
     p.captureSource = captureSource;
@@ -41,6 +48,13 @@ tabletalk::DspParams buildParams(
     p.zeroBacklogDrain = (zeroBacklogDrain == JNI_TRUE);
     p.feedbackGuardActive = (feedbackGuardActive == JNI_TRUE);
     p.scoMode = (scoMode == JNI_TRUE);
+    p.ancEnabled = (ancEnabled == JNI_TRUE);
+    p.ancMode = ancMode;
+    p.ancStrengthPercent = ancStrengthPercent;
+    p.ancDelayMs = ancDelayMs;
+    p.ancPhaseDeg = ancPhaseDeg;
+    p.ancCutoffHz = ancCutoffHz;
+    p.ancMuteVoice = (ancMuteVoice == JNI_TRUE);
 
     if (eqGainsArr != nullptr && env->GetArrayLength(eqGainsArr) >= 6) {
         jfloat* elems = env->GetFloatArrayElements(eqGainsArr, nullptr);
@@ -84,7 +98,14 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
     jboolean btKeepAwakeCarrier,
     jboolean zeroBacklogDrain,
     jboolean feedbackGuardActive,
-    jboolean scoMode
+    jboolean scoMode,
+    jboolean ancEnabled,
+    jint ancMode,
+    jint ancStrengthPercent,
+    jfloat ancDelayMs,
+    jfloat ancPhaseDeg,
+    jfloat ancCutoffHz,
+    jboolean ancMuteVoice
 ) {
     const auto params = buildParams(
         env,
@@ -100,7 +121,14 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
         btKeepAwakeCarrier,
         zeroBacklogDrain,
         feedbackGuardActive,
-        scoMode
+        scoMode,
+        ancEnabled,
+        ancMode,
+        ancStrengthPercent,
+        ancDelayMs,
+        ancPhaseDeg,
+        ancCutoffHz,
+        ancMuteVoice
     );
     const bool ok = getEngine()->start(
         sampleRateOverride,
@@ -142,7 +170,14 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
     jboolean btKeepAwakeCarrier,
     jboolean zeroBacklogDrain,
     jboolean feedbackGuardActive,
-    jboolean scoMode
+    jboolean scoMode,
+    jboolean ancEnabled,
+    jint ancMode,
+    jint ancStrengthPercent,
+    jfloat ancDelayMs,
+    jfloat ancPhaseDeg,
+    jfloat ancCutoffHz,
+    jboolean ancMuteVoice
 ) {
     if (!gEngine) return;
     const auto params = buildParams(
@@ -159,7 +194,14 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
         btKeepAwakeCarrier,
         zeroBacklogDrain,
         feedbackGuardActive,
-        scoMode
+        scoMode,
+        ancEnabled,
+        ancMode,
+        ancStrengthPercent,
+        ancDelayMs,
+        ancPhaseDeg,
+        ancCutoffHz,
+        ancMuteVoice
     );
     gEngine->updateParams(params);
 }
@@ -223,12 +265,13 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
     if (!gEngine || outFloats == nullptr || outInts == nullptr) return;
     const auto t = gEngine->readTelemetry();
 
-    jfloat floats[5] = {
+    jfloat floats[6] = {
         t.inputDb,
         t.outputDb,
         t.gateAttenuationDb,
         t.noiseFloorDb,
         t.measuredHwLatencyMs,
+        t.ancLockDb,
     };
     jint ints[15] = {
         t.isRunning ? 1 : 0,
@@ -248,7 +291,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
         (t.adpfRequested ? 1 : 0) | (t.unprocessedMicUsed ? 2 : 0),
     };
 
-    env->SetFloatArrayRegion(outFloats, 0, 5, floats);
+    const jsize floatLen = env->GetArrayLength(outFloats);
+    const jsize copyFloats = (floatLen < 6) ? floatLen : 6;
+    if (copyFloats > 0) {
+        env->SetFloatArrayRegion(outFloats, 0, copyFloats, floats);
+    }
     env->SetIntArrayRegion(outInts, 0, 15, ints);
 }
 

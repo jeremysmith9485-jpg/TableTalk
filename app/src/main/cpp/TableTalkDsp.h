@@ -30,6 +30,13 @@ struct DspParams {
     bool zeroBacklogDrain = true;
     bool feedbackGuardActive = false;
     bool scoMode = false;
+    bool ancEnabled = false;
+    int32_t ancMode = 0;             // 0=PREDICTIVE, 1=DIRECT, 2=HYBRID
+    int32_t ancStrengthPercent = 60; // 0..100 (50 = 1.0x unity match)
+    float ancDelayMs = 8.0f;         // 0.0..25.0 ms lookahead (PREDICTIVE/HYBRID) or delay (DIRECT)
+    float ancPhaseDeg = 0.0f;        // -180..+180 deg quadrature phase trim
+    float ancCutoffHz = 260.0f;      // 80..600 Hz low-pass ceiling
+    bool ancMuteVoice = false;       // Pure ANC Quiet Mode (mutes forward voice monitor)
 };
 
 struct DspTelemetrySnapshot {
@@ -37,6 +44,7 @@ struct DspTelemetrySnapshot {
     float outputDb = -85.0f;
     float gateAttenuationDb = 0.0f;
     float noiseFloorDb = -62.0f;
+    float ancLockDb = 0.0f;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
 };
@@ -415,6 +423,72 @@ private:
     std::atomic<int32_t> mCursor{-1};
 };
 
+/**
+ * Tunable headphone active noise canceller (ANC) for standard non-ANC headphones:
+ * - Pre-HPF low-frequency reference tap (5 Hz DC blocker + tunable 80–600 Hz Butterworth LPF).
+ * - Sub-rate ~3 kHz 40-tap Leaky NLMS forward predictor (compensates real headphone latency on periodic hum),
+ *   direct zero-lag broadband feedforward delay line, or hybrid blend.
+ * - First-order bilinear all-pass quadrature phase rotator (-180..+180 deg) and independent soft-limited anti-noise sum.
+ */
+class AdaptiveAncCanceller {
+public:
+    static constexpr int kTapCount = 40;
+    static constexpr int kHistSize = 256;
+    static constexpr int kDirectDelaySize = 2048;
+
+    void reset();
+    void configure(int32_t sampleRate, float cutoffHz);
+    float processSample(
+        float input,
+        bool enabled,
+        int32_t mode,
+        float targetGain,
+        float delayMs,
+        float cosPhi,
+        float sinPhi
+    );
+    float getLockGainDb() const { return mLockGainDb; }
+
+private:
+    Biquad mBandLpf;
+    int32_t mConfiguredRate = 0;
+    float mConfiguredCutoff = 0.0f;
+    int32_t mDecimFactor = 16;
+    int32_t mDecimCount = 0;
+    float mDecimAccum = 0.0f;
+
+    double mDcR = 0.999;
+    double mDcPrevX = 0.0;
+    double mDcPrevY = 0.0;
+
+    double mAllpassC = 0.0;
+    double mApPrevX = 0.0;
+    double mApPrevY = 0.0;
+
+    float mReconAlpha = 0.1f;
+    float mReconState = 0.0f;
+    float mSubBassAlpha = 0.01f;
+    float mSubBassState = 0.0f;
+    float mGainSmoothCoeff = 0.002f;
+    float mCurGain = 0.0f;
+    bool mGainInitialized = false;
+    float mPipelineLagSec = 0.001f;
+
+    float mPrevPredSub = 0.0f;
+    float mCurrPredSub = 0.0f;
+    float mRefPow = 1e-6f;
+    float mSmoothInPow = 1e-8f;
+    float mSmoothErrPow = 1e-8f;
+    float mLockGainDb = 0.0f;
+
+    int32_t mHistWrite = 0;
+    float mHist[kHistSize]{};
+    float mWeights[kTapCount]{};
+
+    int32_t mDirectWrite = 0;
+    float mDirectDelay[kDirectDelaySize]{};
+};
+
 class TableTalkDsp {
 public:
     void reset();
@@ -432,6 +506,7 @@ private:
     TableTalkFilterChain mFilters;
     MultibandNoiseSuppressor mSuppressor;
     FeedbackHowlGuard mHowlGuard;
+    AdaptiveAncCanceller mAnc;
     float mCurInputGain = 1.0f;
     bool mInputGainInitialized = false;
     float mCurOutGain = 1.0f;

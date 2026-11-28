@@ -178,6 +178,7 @@ class NativeAudioEngine(private val context: Context) {
                     inputDb = -85f,
                     outputDb = -85f,
                     gateAttenuationDb = 0f,
+                    ancLockDb = 0f,
                     isClipping = false,
                     spectrumBars = List(44) { 0f },
                 )
@@ -245,6 +246,13 @@ class NativeAudioEngine(private val context: Context) {
             zeroBacklogDrain = settings.zeroBacklogDrain,
             feedbackGuardActive = feedbackGuardActive,
             scoMode = scoActive,
+            ancEnabled = settings.ancEnabled,
+            ancMode = settings.ancMode.ordinal,
+            ancStrengthPercent = settings.ancStrengthPercent,
+            ancDelayMs = settings.ancDelayMs,
+            ancPhaseDeg = settings.ancPhaseDeg,
+            ancCutoffHz = settings.ancCutoffHz,
+            ancMuteVoice = settings.ancMuteVoice,
         )
 
         if (!started) {
@@ -294,6 +302,13 @@ class NativeAudioEngine(private val context: Context) {
             zeroBacklogDrain = settings.zeroBacklogDrain,
             feedbackGuardActive = feedbackGuardActive,
             scoMode = scoConnected.get(),
+            ancEnabled = settings.ancEnabled,
+            ancMode = settings.ancMode.ordinal,
+            ancStrengthPercent = settings.ancStrengthPercent,
+            ancDelayMs = settings.ancDelayMs,
+            ancPhaseDeg = settings.ancPhaseDeg,
+            ancCutoffHz = settings.ancCutoffHz,
+            ancMuteVoice = settings.ancMuteVoice,
         )
     }
 
@@ -387,6 +402,7 @@ class NativeAudioEngine(private val context: Context) {
                 outputDb = nativeTel.outputDb,
                 gateAttenuationDb = nativeTel.gateAttenuationDb,
                 noiseFloorDb = nativeTel.noiseFloorDb,
+                ancLockDb = nativeTel.ancLockDb,
                 totalLatencyMs = est.totalMs,
                 dspQuantumMs = est.dspQuantumMs,
                 outputBufferMs = est.outputBufferMs,

@@ -390,6 +390,9 @@ bool OboeAudioEngine::start(
     mUsbMode.store(isUsbOutput, std::memory_order_relaxed);
     mSyncFullDuplex.store(false, std::memory_order_relaxed);
     mUnprocessedMicUsed.store(false, std::memory_order_relaxed);
+    mTelemetryInputDb.store(-85.0f, std::memory_order_relaxed);
+    mTelemetryOutputDb.store(-85.0f, std::memory_order_relaxed);
+    mTelemetryAncLockDb.store(0.0f, std::memory_order_relaxed);
     mNeedsRestart.store(false, std::memory_order_relaxed);
     mLastXRunCount.store(0, std::memory_order_relaxed);
     mQuantumCounter.store(0, std::memory_order_relaxed);
@@ -698,6 +701,7 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(
         mTelemetryOutputDb.store(lastMetrics.outputDb, std::memory_order_relaxed);
         mTelemetryGateAttenDb.store(lastMetrics.gateAttenuationDb, std::memory_order_relaxed);
         mTelemetryNoiseFloorDb.store(lastMetrics.noiseFloorDb, std::memory_order_relaxed);
+        mTelemetryAncLockDb.store(lastMetrics.ancLockDb, std::memory_order_relaxed);
         mTelemetryClipping.store(lastMetrics.isClipping, std::memory_order_relaxed);
         mTelemetryFeedbackClamped.store(lastMetrics.feedbackGuardClamped, std::memory_order_relaxed);
     }
@@ -721,6 +725,7 @@ EngineTelemetry OboeAudioEngine::readTelemetry() {
     t.outputDb = mTelemetryOutputDb.load(std::memory_order_relaxed);
     t.gateAttenuationDb = mTelemetryGateAttenDb.load(std::memory_order_relaxed);
     t.noiseFloorDb = mTelemetryNoiseFloorDb.load(std::memory_order_relaxed);
+    t.ancLockDb = mTelemetryAncLockDb.load(std::memory_order_relaxed);
     t.isClipping = mTelemetryClipping.load(std::memory_order_relaxed);
     t.feedbackGuardClamped = mTelemetryFeedbackClamped.load(std::memory_order_relaxed);
     t.inputBurstFrames = mInputBurstFrames.load(std::memory_order_relaxed);

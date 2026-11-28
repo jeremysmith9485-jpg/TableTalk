@@ -29,9 +29,10 @@ object OboeNativeBridge {
         val isMMapUsed: Boolean = false,
         val isSyncFullDuplex: Boolean = false,
         val unprocessedMicUsed: Boolean = false,
+        val ancLockDb: Float = 0f,
     )
 
-    private val floatScratch = FloatArray(5)
+    private val floatScratch = FloatArray(6)
     private val intScratch = IntArray(15)
 
     fun start(
@@ -59,6 +60,13 @@ object OboeNativeBridge {
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
         scoMode: Boolean,
+        ancEnabled: Boolean,
+        ancMode: Int,
+        ancStrengthPercent: Int,
+        ancDelayMs: Float,
+        ancPhaseDeg: Float,
+        ancCutoffHz: Float,
+        ancMuteVoice: Boolean,
     ): Boolean = nativeStart(
         sampleRateOverride,
         bufferProfile,
@@ -84,6 +92,13 @@ object OboeNativeBridge {
         zeroBacklogDrain,
         feedbackGuardActive,
         scoMode,
+        ancEnabled,
+        ancMode,
+        ancStrengthPercent,
+        ancDelayMs,
+        ancPhaseDeg,
+        ancCutoffHz,
+        ancMuteVoice,
     )
 
     fun stop() = nativeStop()
@@ -102,6 +117,13 @@ object OboeNativeBridge {
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
         scoMode: Boolean,
+        ancEnabled: Boolean,
+        ancMode: Int,
+        ancStrengthPercent: Int,
+        ancDelayMs: Float,
+        ancPhaseDeg: Float,
+        ancCutoffHz: Float,
+        ancMuteVoice: Boolean,
     ) = nativeUpdateParams(
         captureSource,
         processingMode,
@@ -116,6 +138,13 @@ object OboeNativeBridge {
         zeroBacklogDrain,
         feedbackGuardActive,
         scoMode,
+        ancEnabled,
+        ancMode,
+        ancStrengthPercent,
+        ancDelayMs,
+        ancPhaseDeg,
+        ancCutoffHz,
+        ancMuteVoice,
     )
 
     fun setBufferConfig(
@@ -175,6 +204,7 @@ object OboeNativeBridge {
             isMMapUsed = isMMapUsed,
             isSyncFullDuplex = isSyncFullDuplex,
             unprocessedMicUsed = unprocessedMicUsed,
+            ancLockDb = floatScratch[5],
         )
     }
 
@@ -203,6 +233,13 @@ object OboeNativeBridge {
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
         scoMode: Boolean,
+        ancEnabled: Boolean,
+        ancMode: Int,
+        ancStrengthPercent: Int,
+        ancDelayMs: Float,
+        ancPhaseDeg: Float,
+        ancCutoffHz: Float,
+        ancMuteVoice: Boolean,
     ): Boolean
 
     private external fun nativeStop()
@@ -221,6 +258,13 @@ object OboeNativeBridge {
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
         scoMode: Boolean,
+        ancEnabled: Boolean,
+        ancMode: Int,
+        ancStrengthPercent: Int,
+        ancDelayMs: Float,
+        ancPhaseDeg: Float,
+        ancCutoffHz: Float,
+        ancMuteVoice: Boolean,
     )
 
     private external fun nativeSetBufferConfig(

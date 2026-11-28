@@ -51,6 +51,37 @@ enum class ProcessingMode(
 }
 
 /**
+ * Active Noise Cancellation synthesis mode for non-ANC headphones.
+ */
+enum class AncMode(
+    val wireValue: String,
+    val label: String,
+    val description: String,
+) {
+    PREDICTIVE(
+        wireValue = "predictive",
+        label = "Predictive NLMS",
+        description = "Sub-rate adaptive predictor forecasts periodic hum/fan/engine drone ahead of headphone latency.",
+    ),
+    DIRECT(
+        wireValue = "direct",
+        label = "Direct Invert",
+        description = "Zero-lag broadband phase inversion with fractional delay trim for low-rumble isolation.",
+    ),
+    HYBRID(
+        wireValue = "hybrid",
+        label = "Hybrid",
+        description = "Combines 72% predictive harmonic lookahead with 28% direct <110 Hz sub-bass cancellation.",
+    ),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): AncMode =
+            entries.firstOrNull { it.wireValue == value } ?: PREDICTIVE
+    }
+}
+
+/**
  * Audio bandwidth and channel configuration.
  */
 enum class AudioFidelityMode(
@@ -229,6 +260,13 @@ data class DspSettings(
     val bypassSpatializer: Boolean = true,
     val micCaptureProfile: MicCaptureProfile = MicCaptureProfile.TABLETOP_PURE,
     val feedbackGuardOverride: Boolean = false,
+    val ancEnabled: Boolean = false,
+    val ancMode: AncMode = AncMode.PREDICTIVE,
+    val ancStrengthPercent: Int = 60,
+    val ancDelayMs: Float = 8.0f,
+    val ancPhaseDeg: Float = 0.0f,
+    val ancCutoffHz: Float = 260.0f,
+    val ancMuteVoice: Boolean = false,
     val darkThemeMode: Boolean = false,
     val keepScreenOn: Boolean = true,
     val serverOrigin: String = "https://tabletone.ai.studio",
@@ -254,6 +292,7 @@ data class AudioTelemetry(
     val outputDb: Float = -85f,
     val gateAttenuationDb: Float = 0f,
     val noiseFloorDb: Float = -62f,
+    val ancLockDb: Float = 0f,
     val totalLatencyMs: Float = 0f,
     val dspQuantumMs: Float = 2.0f,
     val outputBufferMs: Float = 2.0f,

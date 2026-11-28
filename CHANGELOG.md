@@ -2,6 +2,10 @@
 
 Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`) and `ios/TableTalk.xcodeproj` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
 
+## v0.1.1 (Build 11)
+- **Tunable Headphone Active Noise Cancellation (`AdaptiveAncCanceller`)** across Android & iOS:
+  - **Turns Non-ANC Headphones Into Tunable ANC Headphones** ([TableTalkDsp.cpp](app/src/main/cpp/TableTalkDsp.cpp), [BiquadFilter.kt](app/src/main/java/com/tabletalk/app/audio/BiquadFilter.kt), [AmplifierSection.kt](app/src/main/java/com/tabletalk/app/ui/screens/AmplifierSection.kt), [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift)): Adds a pre-HPF low-frequency reference path (`5 Hz` DC blocker + tunable `80–600 Hz` Butterworth LPF) with **Predictive NLMS** (sub-rate `~3 kHz` 40-tap Leaky NLMS forward predictor compensating headphone hardware latency on HVAC/engine/fan harmonics), **Direct Invert** (zero-lag broadband phase inversion + `0–25 ms` delay line), and **Hybrid** mode (`72%` predictive + `28%` direct `<110 Hz` sub-bass), plus continuous `-180°..+180°` quadrature all-pass **Phase Trim**, `0–100%` **Anti-Noise Strength** (`50%` = `1×` match, `100%` = `3×`), **Pure Quiet (Mute Voice)** mode, live `ancLockDb` telemetry, and automatic speaker Feedback Guard mute.
+
 ## v0.0.10 (Build 10)
 - **Separate Input Gain (Mic Preamp) & Voice Boost Controls** across Android & iOS:
   - **Independent Front-End Headroom (`micGainDb`: `-12` to `+18 dB`, `0.5 dB` step, `0 dB` quick reset)** ([TableTalkDsp.cpp](app/src/main/cpp/TableTalkDsp.cpp), [DspProcessor.kt](app/src/main/java/com/tabletalk/app/audio/DspProcessor.kt), [AmplifierSection.kt](app/src/main/java/com/tabletalk/app/ui/screens/AmplifierSection.kt), [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift)): Separates pre-DSP microphone preamp gain from post-DSP Voice Boost (`0` to `+24 dB`) with smooth `12 ms` gain ramping so loud tabletop voices can be padded before hitting the limiter while clean denoised voice can be boosted independently.

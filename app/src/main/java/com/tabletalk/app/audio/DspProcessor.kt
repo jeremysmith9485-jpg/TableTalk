@@ -5,6 +5,7 @@ import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.ProcessingMode
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.max
@@ -23,6 +24,7 @@ data class DspBlockMetrics(
     val outputDb: Float,
     val gateAttenuationDb: Float,
     val noiseFloorDb: Float,
+    val ancLockDb: Float = 0f,
     val isClipping: Boolean,
     val feedbackGuardClamped: Boolean,
 )
@@ -35,6 +37,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
     private val filterChain = TableToneFilterChain()
     private val suppressor = MultibandNoiseSuppressor()
     private val howlGuard = FeedbackHowlGuard()
+    private val anc = AdaptiveAncCanceller()
     val processedMono = FloatArray(maxBlockFrames)
 
     private var curInputGain = 1.0f
@@ -54,6 +57,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         filterChain.reset()
         suppressor.reset()
         howlGuard.reset()
+        anc.reset()
         curInputGain = 1.0f
         inputGainInitialized = false
         curOutGain = 1.0f
@@ -103,6 +107,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             lastConfigKey = sig
             lastSampleRate = safeRate
         }
+        anc.configure(safeRate, settings.ancCutoffHz)
 
         val isUnprocessed = settings.processingMode == ProcessingMode.UNPROCESSED
         val isDeepNoise = settings.processingMode == ProcessingMode.DEEP_DENOISE
@@ -153,6 +158,18 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         val leftGain = if (bal > 0f) 1f - bal else 1f
         val rightGain = if (bal < 0f) 1f + bal else 1f
 
+        val ancPct = settings.ancStrengthPercent.coerceIn(0, 100)
+        val rawAncGain = when {
+            ancPct <= 0 -> 0f
+            ancPct <= 50 -> ancPct / 50f
+            else -> 1f + 2f * ((ancPct - 50) / 50f)
+        }
+        val ancActive = settings.ancEnabled && !guardActive && (ancPct > 0)
+        val targetAncGain = if (ancActive) rawAncGain else 0f
+        val ancPhiRad = (settings.ancPhaseDeg.coerceIn(-180f, 180f) * (PI / 180.0)).toFloat()
+        val ancCosPhi = cos(ancPhiRad)
+        val ancSinPhi = sin(ancPhiRad)
+
         if (!inputGainInitialized || !curInputGain.isFinite()) {
             curInputGain = targetInputGain
             inputGainInitialized = true
@@ -169,6 +186,15 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             val safeRaw = if (inputMono[i].isFinite()) inputMono[i] else 0f
             curInputGain += outGainCoeff * (targetInputGain - curInputGain)
             val preamped = safeRaw * curInputGain
+            val antiNoise = anc.processSample(
+                input = preamped,
+                enabled = ancActive,
+                mode = settings.ancMode.ordinal,
+                targetGain = targetAncGain,
+                delayMs = settings.ancDelayMs,
+                cosPhi = ancCosPhi,
+                sinPhi = ancSinPhi,
+            )
             val preFiltered = filterChain.processPreFilters(preamped).let { if (it.isFinite()) it else 0f }
 
             val denoised = if (runSuppressor) {
@@ -250,6 +276,11 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
                 if (pilotPhase >= 2.0 * PI) pilotPhase -= 2.0 * PI
             }
 
+            if (settings.ancEnabled && settings.ancMuteVoice) {
+                y = 0f
+            }
+            y = (y + antiNoise).coerceIn(-peakCeil, peakCeil)
+
             if (!y.isFinite()) y = 0f
 
             processedMono[i] = y
@@ -278,6 +309,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             outputDb = outDb,
             gateAttenuationDb = gateAttenDb,
             noiseFloorDb = suppressor.getSpeechNoiseFloorDb(),
+            ancLockDb = if (ancActive) anc.lockGainDb else 0f,
             isClipping = clipHoldSamplesRemaining > 0,
             feedbackGuardClamped = feedbackGuardClamped,
         )

@@ -16,6 +16,8 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
+import kotlin.math.tanh
 
 /**
  * Direct Form II Transposed biquad filter implementing RBJ Audio EQ Cookbook coefficients.
@@ -840,5 +842,238 @@ class FeedbackHowlGuard {
         }
         val notched = notch.process(safeIn)
         return safeIn + notchMix * (notched * 0.55f - safeIn)
+    }
+}
+
+/**
+ * Tunable headphone active noise canceller (ANC) matching C++ AdaptiveAncCanceller bit-for-bit.
+ */
+class AdaptiveAncCanceller {
+
+    companion object {
+        const val TAP_COUNT = 40
+        const val HIST_SIZE = 256
+        const val DIRECT_DELAY_SIZE = 2048
+    }
+
+    private val bandLpf = BiquadFilter()
+    private var configuredRate = 0
+    private var configuredCutoff = 0.0f
+    private var decimFactor = 16
+    private var decimCount = 0
+    private var decimAccum = 0.0f
+
+    private var dcR = 0.999
+    private var dcPrevX = 0.0
+    private var dcPrevY = 0.0
+
+    private var allpassC = 0.0
+    private var apPrevX = 0.0
+    private var apPrevY = 0.0
+
+    private var reconAlpha = 0.1f
+    private var reconState = 0.0f
+    private var subBassAlpha = 0.01f
+    private var subBassState = 0.0f
+    private var gainSmoothCoeff = 0.002f
+    private var curGain = 0.0f
+    private var gainInitialized = false
+    private var pipelineLagSec = 0.001f
+
+    private var prevPredSub = 0.0f
+    private var currPredSub = 0.0f
+    private var refPow = 1e-6f
+    private var smoothInPow = 1e-8f
+    private var smoothErrPow = 1e-8f
+    var lockGainDb = 0.0f
+        private set
+
+    private var histWrite = 0
+    private val hist = FloatArray(HIST_SIZE)
+    private val weights = FloatArray(TAP_COUNT)
+    private val uScratch = FloatArray(TAP_COUNT)
+
+    private var directWrite = 0
+    private val directDelay = FloatArray(DIRECT_DELAY_SIZE)
+
+    fun reset() {
+        bandLpf.reset()
+        decimCount = 0
+        decimAccum = 0.0f
+        dcPrevX = 0.0
+        dcPrevY = 0.0
+        apPrevX = 0.0
+        apPrevY = 0.0
+        reconState = 0.0f
+        subBassState = 0.0f
+        curGain = 0.0f
+        gainInitialized = false
+        prevPredSub = 0.0f
+        currPredSub = 0.0f
+        refPow = 1e-6f
+        smoothInPow = 1e-8f
+        smoothErrPow = 1e-8f
+        lockGainDb = 0.0f
+        histWrite = 0
+        hist.fill(0.0f)
+        weights.fill(0.0f)
+        directWrite = 0
+        directDelay.fill(0.0f)
+    }
+
+    fun configure(sampleRate: Int, cutoffHz: Float) {
+        val safeRate = max(8000, sampleRate)
+        val clampedCutoff = cutoffHz.coerceIn(80.0f, 600.0f)
+        val sr = safeRate.toDouble()
+        val srf = safeRate.toFloat()
+
+        if (safeRate != configuredRate) {
+            reset()
+            configuredRate = safeRate
+            decimFactor = max(1, (safeRate + 1500) / 3000)
+            dcR = exp(-2.0 * PI * 5.0 / sr)
+            reconAlpha = 1.0f - exp(-2.0f * PI.toFloat() * 900.0f / srf)
+            subBassAlpha = 1.0f - exp(-2.0f * PI.toFloat() * 110.0f / srf)
+            gainSmoothCoeff = 1.0f - exp(-1.0f / max(1.0f, 0.012f * srf))
+            configuredCutoff = -1.0f
+        }
+
+        if (abs(clampedCutoff - configuredCutoff) > 0.5f) {
+            configuredCutoff = clampedCutoff
+            bandLpf.configure(FilterType.LOWPASS, clampedCutoff.toDouble(), sr, 0.70710678)
+            val fc = sqrt(55.0 * clampedCutoff.toDouble())
+            val t = tan(PI * min(fc, sr * 0.40) / sr)
+            allpassC = (t - 1.0) / (t + 1.0)
+            val tauLpf = 1.41421356f / (2.0f * PI.toFloat() * clampedCutoff)
+            val tauRecon = (1.5f * (decimFactor - 1).toFloat()) / srf + (1.0f / (2.0f * PI.toFloat() * 900.0f))
+            pipelineLagSec = tauLpf + tauRecon
+        }
+    }
+
+    fun processSample(
+        input: Float,
+        enabled: Boolean,
+        mode: Int,
+        targetGain: Float,
+        delayMs: Float,
+        cosPhi: Float,
+        sinPhi: Float,
+    ): Float {
+        if (!enabled && curGain < 1e-5f) {
+            gainInitialized = false
+            lockGainDb = 0.0f
+            return 0.0f
+        }
+
+        if (!gainInitialized || !curGain.isFinite()) {
+            curGain = targetGain
+            gainInitialized = true
+        }
+
+        val x = if (input.isFinite()) input.toDouble() else 0.0
+        var dc = x - dcPrevX + dcR * dcPrevY
+        if (!dc.isFinite()) dc = 0.0
+        dcPrevX = x
+        dcPrevY = dc
+
+        val bandLimited = bandLpf.process(dc.toFloat())
+
+        decimAccum += bandLimited
+        decimCount++
+        if (decimCount >= decimFactor) {
+            val subSample = decimAccum / decimFactor.toFloat()
+            decimAccum = 0.0f
+            decimCount = 0
+
+            val histMask = HIST_SIZE - 1
+            hist[histWrite and histMask] = subSample
+
+            val subRate = configuredRate.toFloat() / decimFactor.toFloat()
+            val totalLeadSec = delayMs.coerceIn(0.0f, 25.0f) * 0.001f + pipelineLagSec
+            val lagSub = (totalLeadSec * subRate).coerceIn(1.0f, 120.0f)
+            val dInt = lagSub.toInt()
+            val frac = lagSub - dInt.toFloat()
+
+            var predNow = 0.0f
+            var norm = 1e-5f
+            for (k in 0 until TAP_COUNT) {
+                val baseIdx = histWrite - dInt - k
+                val uk = (1.0f - frac) * hist[baseIdx and histMask] +
+                    frac * hist[(baseIdx - 1) and histMask]
+                uScratch[k] = uk
+                predNow += weights[k] * uk
+                norm += uk * uk
+            }
+
+            val err = subSample - predNow
+            val pSub = subSample * subSample
+            refPow += 0.02f * (pSub - refPow)
+
+            if (pSub <= 8.0f * refPow + 1e-4f) {
+                val mu = 0.12f / norm
+                for (k in 0 until TAP_COUNT) {
+                    weights[k] = (weights[k] * 0.99985f + mu * err * uScratch[k]).coerceIn(-2.0f, 2.0f)
+                }
+            }
+
+            var predFuture = 0.0f
+            for (k in 0 until TAP_COUNT) {
+                predFuture += weights[k] * hist[(histWrite - k) and histMask]
+            }
+            predFuture = predFuture.coerceIn(-1.5f, 1.5f)
+
+            smoothInPow += 0.05f * (pSub - smoothInPow)
+            smoothErrPow += 0.05f * ((err * err) - smoothErrPow)
+            lockGainDb = if (smoothInPow > 1e-7f) {
+                (10.0f * log10(max(1e-9f, smoothInPow) / max(1e-9f, smoothErrPow))).coerceIn(0.0f, 26.0f)
+            } else {
+                0.0f
+            }
+
+            prevPredSub = currPredSub
+            currPredSub = predFuture
+            histWrite++
+        }
+
+        val interpFrac = (decimCount + 1).toFloat() / decimFactor.toFloat()
+        val interpSample = prevPredSub + interpFrac * (currPredSub - prevPredSub)
+        reconState += reconAlpha * (interpSample - reconState)
+        if (!reconState.isFinite()) reconState = 0.0f
+
+        val delayMask = DIRECT_DELAY_SIZE - 1
+        directDelay[directWrite and delayMask] = bandLimited
+        val delaySamples = delayMs.coerceIn(0.0f, 25.0f) * 0.001f * configuredRate.toFloat()
+        val d0 = delaySamples.toInt()
+        val dFrac = delaySamples - d0.toFloat()
+        val directWave = directDelay[(directWrite - d0) and delayMask] * (1.0f - dFrac) +
+            directDelay[(directWrite - d0 - 1) and delayMask] * dFrac
+        directWrite++
+
+        subBassState += subBassAlpha * (bandLimited - subBassState)
+        if (!subBassState.isFinite()) subBassState = 0.0f
+
+        val targetWave = when (mode) {
+            1 -> directWave
+            2 -> 0.72f * reconState + 0.28f * subBassState
+            else -> reconState
+        }
+
+        val tw = targetWave.toDouble()
+        var q = allpassC * tw + apPrevX - allpassC * apPrevY
+        if (!q.isFinite()) q = 0.0
+        if (abs(q) < 1e-20) q = 0.0
+        apPrevX = tw
+        apPrevY = q
+
+        val phaseAligned = targetWave * cosPhi + q.toFloat() * sinPhi
+
+        curGain += gainSmoothCoeff * (targetGain - curGain)
+        var anti = -phaseAligned * curGain
+        val absA = abs(anti)
+        if (absA > 0.45f) {
+            val sgn = if (anti >= 0.0f) 1.0f else -1.0f
+            anti = sgn * (0.45f + 0.20f * tanh((absA - 0.45f) / 0.20f))
+        }
+        return if (anti.isFinite()) anti else 0.0f
     }
 }

@@ -262,6 +262,30 @@ struct EqBandSpec: Identifiable {
     ]
 }
 
+enum AncMode: Int, Codable, CaseIterable, Identifiable {
+    case predictive = 0
+    case direct = 1
+    case hybrid = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .predictive: return "Predictive NLMS"
+        case .direct: return "Direct Invert"
+        case .hybrid: return "Hybrid"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .predictive: return "Adaptive lookahead forecasts steady hum/fan/engine drone ahead of headphone lag."
+        case .direct: return "Zero-lag broadband phase inversion with fractional delay trim."
+        case .hybrid: return "Combines 72% predictive harmonic lookahead with 28% direct sub-bass cancellation."
+        }
+    }
+}
+
 struct DspSettings: Codable, Equatable {
     var captureSource: CaptureSource = .phoneMic
     var micGainDb: Float = 12.0
@@ -279,6 +303,13 @@ struct DspSettings: Codable, Equatable {
     var micCaptureProfile: MicCaptureProfile = .tabletopPure
     var lockBuiltInMic: Bool = true
     var feedbackGuardOverride: Bool = false
+    var ancEnabled: Bool = false
+    var ancMode: AncMode = .predictive
+    var ancStrengthPercent: Int = 60
+    var ancDelayMs: Float = 8.0
+    var ancPhaseDeg: Float = 0.0
+    var ancCutoffHz: Float = 260.0
+    var ancMuteVoice: Bool = false
     var zeroBacklogDrain: Bool = true
     var btKeepAwakeCarrier: Bool = false
     var darkThemeMode: Bool = false
@@ -307,6 +338,13 @@ struct DspSettings: Codable, Equatable {
         micCaptureProfile = try c.decodeIfPresent(MicCaptureProfile.self, forKey: .micCaptureProfile) ?? d.micCaptureProfile
         lockBuiltInMic = try c.decodeIfPresent(Bool.self, forKey: .lockBuiltInMic) ?? d.lockBuiltInMic
         feedbackGuardOverride = try c.decodeIfPresent(Bool.self, forKey: .feedbackGuardOverride) ?? d.feedbackGuardOverride
+        ancEnabled = try c.decodeIfPresent(Bool.self, forKey: .ancEnabled) ?? d.ancEnabled
+        ancMode = try c.decodeIfPresent(AncMode.self, forKey: .ancMode) ?? d.ancMode
+        ancStrengthPercent = try c.decodeIfPresent(Int.self, forKey: .ancStrengthPercent) ?? d.ancStrengthPercent
+        ancDelayMs = try c.decodeIfPresent(Float.self, forKey: .ancDelayMs) ?? d.ancDelayMs
+        ancPhaseDeg = try c.decodeIfPresent(Float.self, forKey: .ancPhaseDeg) ?? d.ancPhaseDeg
+        ancCutoffHz = try c.decodeIfPresent(Float.self, forKey: .ancCutoffHz) ?? d.ancCutoffHz
+        ancMuteVoice = try c.decodeIfPresent(Bool.self, forKey: .ancMuteVoice) ?? d.ancMuteVoice
         zeroBacklogDrain = try c.decodeIfPresent(Bool.self, forKey: .zeroBacklogDrain) ?? d.zeroBacklogDrain
         btKeepAwakeCarrier = try c.decodeIfPresent(Bool.self, forKey: .btKeepAwakeCarrier) ?? d.btKeepAwakeCarrier
         darkThemeMode = try c.decodeIfPresent(Bool.self, forKey: .darkThemeMode) ?? d.darkThemeMode
@@ -322,6 +360,7 @@ struct AudioTelemetry {
     var outputDb: Float = -85
     var gateAttenuationDb: Float = 0
     var noiseFloorDb: Float = -62
+    var ancLockDb: Float = 0
     var totalLatencyMs: Float = 0
     var ioBufferMs: Float = 2.7
     var inputLatencyMs: Float = 0
