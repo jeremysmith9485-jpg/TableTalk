@@ -180,7 +180,7 @@ final class TableTalkViewModel: ObservableObject {
         cfg.lockBuiltInMic = settings.lockBuiltInMic
         cfg.initialParams = makeParamsObjC()
 
-        let ok = bridge.start(with: cfg)
+        let ok = bridge.start(withConfig: cfg)
         if !ok {
             errorBanner = "CoreAudio RemoteIO failed to start on the current audio route."
         } else {
