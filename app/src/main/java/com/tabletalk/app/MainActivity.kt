@@ -125,10 +125,19 @@ class MainActivity : ComponentActivity() {
                         runWithPermissions(needsMic = true) { vm.measureLoopback() }
                     },
                     onApplyPixel8aPreset = vm::applyPixel8aUltraLowPreset,
-                    onApplyFireHd8Preset = vm::applyFireHd8Preset,
+                    onApplyAlexaTab8Preset = vm::applyAlexaTab8Preset,
                     onSwitchToBtScoLowLag = vm::switchToBtScoLowLag,
                     onApplyMinLagPreset = vm::applyMinLagPreset,
                     onApplyBalancedPreset = vm::applyBalancedPreset,
+                    onToggleKaraokeMode = {
+                        val switchingOn = settings.processingMode != com.tabletalk.app.model.ProcessingMode.KARAOKE
+                        val needsMic = switchingOn && settings.captureSource != CaptureSource.REMOTE_TABLE
+                        if (needsMic) {
+                            runWithPermissions(needsMic = true) { vm.toggleKaraokeMode() }
+                        } else {
+                            vm.toggleKaraokeMode()
+                        }
+                    },
                     onApplyLoopbackRun = vm::applyLoopbackRun,
                     onClearLoopbackHistory = vm::clearLoopbackHistory,
                     onSetMediaVolumePercent = vm::setMediaVolumePercent,

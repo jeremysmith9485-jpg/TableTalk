@@ -52,6 +52,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tabletalk.app.BuildConfig
+import com.tabletalk.app.audio.OboeBackendFormatter
+import com.tabletalk.app.audio.TableLayoutClass
 import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
@@ -78,7 +80,7 @@ private enum class MediumTabletMode {
 }
 
 /**
- * Adaptive phone + 8" tablet (Fire HD 8) + wide tablet TableTalk console UI.
+ * Adaptive phone + 8.7" tablet (Alexa Tablet 8, 1340×800 5:3) + wide tablet TableTalk console UI.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,10 +96,11 @@ fun TableToneApp(
     onPlayTestChime: () -> Unit,
     onMeasureLoopback: () -> Unit,
     onApplyPixel8aPreset: () -> Unit,
-    onApplyFireHd8Preset: () -> Unit,
+    onApplyAlexaTab8Preset: () -> Unit,
     onSwitchToBtScoLowLag: () -> Unit,
     onApplyMinLagPreset: () -> Unit,
     onApplyBalancedPreset: () -> Unit,
+    onToggleKaraokeMode: () -> Unit,
     onApplyLoopbackRun: (LoopbackResult) -> Unit,
     onClearLoopbackHistory: () -> Unit,
     onSetMediaVolumePercent: (Int) -> Unit,
@@ -119,8 +122,9 @@ fun TableToneApp(
             .fillMaxSize()
             .background(palette.pageBg),
     ) {
-        val isWideTablet = maxWidth >= 960.dp
-        val isMediumTablet = maxWidth >= 600.dp && maxWidth < 960.dp
+        val layoutClass = OboeBackendFormatter.classifyTabletLayout(maxWidth.value, maxHeight.value)
+        val isWideTablet = layoutClass == TableLayoutClass.WIDE_THREE_COL
+        val isMediumTablet = layoutClass == TableLayoutClass.MEDIUM_TWO_COL
 
         Scaffold(
             containerColor = palette.pageBg,
@@ -307,10 +311,11 @@ fun TableToneApp(
                                     onPlayTestChime = onPlayTestChime,
                                     onMeasureLoopback = onMeasureLoopback,
                                     onApplyPixel8aPreset = onApplyPixel8aPreset,
-                                    onApplyFireHd8Preset = onApplyFireHd8Preset,
+                                    onApplyAlexaTab8Preset = onApplyAlexaTab8Preset,
                                     onSwitchToBtScoLowLag = onSwitchToBtScoLowLag,
                                     onApplyMinLagPreset = onApplyMinLagPreset,
                                     onApplyBalancedPreset = onApplyBalancedPreset,
+                                    onToggleKaraokeMode = onToggleKaraokeMode,
                                     onApplyLoopbackRun = onApplyLoopbackRun,
                                     onClearLoopbackHistory = onClearLoopbackHistory,
                                 )
@@ -373,10 +378,11 @@ fun TableToneApp(
                                         onPlayTestChime = onPlayTestChime,
                                         onMeasureLoopback = onMeasureLoopback,
                                         onApplyPixel8aPreset = onApplyPixel8aPreset,
-                                        onApplyFireHd8Preset = onApplyFireHd8Preset,
+                                        onApplyAlexaTab8Preset = onApplyAlexaTab8Preset,
                                         onSwitchToBtScoLowLag = onSwitchToBtScoLowLag,
                                         onApplyMinLagPreset = onApplyMinLagPreset,
                                         onApplyBalancedPreset = onApplyBalancedPreset,
+                                        onToggleKaraokeMode = onToggleKaraokeMode,
                                         onApplyLoopbackRun = onApplyLoopbackRun,
                                         onClearLoopbackHistory = onClearLoopbackHistory,
                                     )
@@ -455,10 +461,11 @@ fun TableToneApp(
                                 onPlayTestChime = onPlayTestChime,
                                 onMeasureLoopback = onMeasureLoopback,
                                 onApplyPixel8aPreset = onApplyPixel8aPreset,
-                                onApplyFireHd8Preset = onApplyFireHd8Preset,
+                                onApplyAlexaTab8Preset = onApplyAlexaTab8Preset,
                                 onSwitchToBtScoLowLag = onSwitchToBtScoLowLag,
                                 onApplyMinLagPreset = onApplyMinLagPreset,
                                 onApplyBalancedPreset = onApplyBalancedPreset,
+                                onToggleKaraokeMode = onToggleKaraokeMode,
                                 onApplyLoopbackRun = onApplyLoopbackRun,
                                 onClearLoopbackHistory = onClearLoopbackHistory,
                             )
@@ -521,10 +528,11 @@ private fun TableTalkPhonePreview() {
             onPlayTestChime = {},
             onMeasureLoopback = {},
             onApplyPixel8aPreset = {},
-            onApplyFireHd8Preset = {},
+            onApplyAlexaTab8Preset = {},
             onSwitchToBtScoLowLag = {},
             onApplyMinLagPreset = {},
             onApplyBalancedPreset = {},
+            onToggleKaraokeMode = {},
             onApplyLoopbackRun = {},
             onClearLoopbackHistory = {},
             onSetMediaVolumePercent = {},
@@ -537,9 +545,9 @@ private fun TableTalkPhonePreview() {
     }
 }
 
-@Preview(showBackground = true, widthDp = 800, heightDp = 500)
+@Preview(showBackground = true, widthDp = 1005, heightDp = 600)
 @Composable
-private fun TableTalkFireHd8Preview() {
+private fun TableTalkAlexaTab8LandscapePreview() {
     TableTalkTheme(darkTheme = true) {
         TableToneApp(
             settings = DspSettings(darkThemeMode = true),
@@ -547,10 +555,12 @@ private fun TableTalkFireHd8Preview() {
                 isRunning = true,
                 inputDb = -40f,
                 outputDb = -20f,
-                totalLatencyMs = 14.2f,
-                audioBackendLabel = "Oboe OpenSL ES",
+                totalLatencyMs = 9.4f,
+                measuredHwLatencyMs = 8.9f,
+                audioBackendLabel = "Oboe AAudio MMAP Shared · F32 · Adaptive",
                 headphonesConnected = true,
-                activeOutputLabel = "Wired Headphones",
+                activeOutputLabel = "USB-C DAC (USB-C)",
+                deviceProfileLabel = "Amazon Alexa Tablet 8 (ATROWI · MT8189)",
                 spectrumBars = List(44) { i -> ((i % 9) / 14f).coerceIn(0.1f, 0.75f) },
             ),
             sharedTable = SharedTableUiState(),
@@ -562,10 +572,11 @@ private fun TableTalkFireHd8Preview() {
             onPlayTestChime = {},
             onMeasureLoopback = {},
             onApplyPixel8aPreset = {},
-            onApplyFireHd8Preset = {},
+            onApplyAlexaTab8Preset = {},
             onSwitchToBtScoLowLag = {},
             onApplyMinLagPreset = {},
             onApplyBalancedPreset = {},
+            onToggleKaraokeMode = {},
             onApplyLoopbackRun = {},
             onClearLoopbackHistory = {},
             onSetMediaVolumePercent = {},

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -83,10 +84,11 @@ fun AmplifierSection(
     onPlayTestChime: () -> Unit,
     onMeasureLoopback: () -> Unit,
     onApplyPixel8aPreset: () -> Unit,
-    onApplyFireHd8Preset: () -> Unit,
+    onApplyAlexaTab8Preset: () -> Unit,
     onSwitchToBtScoLowLag: () -> Unit,
     onApplyMinLagPreset: () -> Unit,
     onApplyBalancedPreset: () -> Unit,
+    onToggleKaraokeMode: () -> Unit,
     onApplyLoopbackRun: (LoopbackResult) -> Unit,
     onClearLoopbackHistory: () -> Unit,
     modifier: Modifier = Modifier,
@@ -182,6 +184,60 @@ fun AmplifierSection(
             }
         }
 
+        // One-Tap Karaoke / Vocal Practice Mode Card
+        val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isKaraoke) palette.emeraldBg else palette.surfaceMuted,
+            border = BorderStroke(
+                1.dp,
+                if (isKaraoke) palette.emeraldText.copy(alpha = 0.45f) else palette.cardBorder,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onToggleKaraokeMode() },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = if (isKaraoke) palette.emeraldText else palette.accentBlue,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Karaoke / Vocal Practice",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Clean full-range voice to your ears · mixes with backing music",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = isKaraoke,
+                    onCheckedChange = { onToggleKaraokeMode() },
+                )
+            }
+        }
+
         // Error banner if mic or audio setup failed
         if (telemetry.lastError != null) {
             Surface(
@@ -222,7 +278,7 @@ fun AmplifierSection(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Classic Bluetooth A2DP detected (~140+ ms earbud buffer). Switch to BT SCO Low-Lag or plug in wired headphones to cut echo.",
+                            text = "Classic Bluetooth A2DP detected (~140+ ms earbud buffer). Switch to BT SCO Low-Lag, pair LE Audio (LC3) earbuds, or plug in a USB-C headset/DAC to cut echo.",
                             fontSize = 12.sp,
                             color = palette.amberText,
                             modifier = Modifier.weight(1f),
@@ -341,7 +397,14 @@ fun AmplifierSection(
             SegmentedSelector(
                 options = ProcessingMode.entries,
                 selected = settings.processingMode,
-                labelProvider = { it.label },
+                labelProvider = {
+                    when (it) {
+                        ProcessingMode.UNPROCESSED -> "Raw"
+                        ProcessingMode.LOW_LATENCY -> "Ultra-Low"
+                        ProcessingMode.DEEP_DENOISE -> "Deep Noise"
+                        ProcessingMode.KARAOKE -> "Karaoke"
+                    }
+                },
                 onSelect = { onUpdateSettings(settings.copy(processingMode = it)) },
             )
             Text(
@@ -393,7 +456,7 @@ fun AmplifierSection(
             settings.voiceGainDb
         }
         AcousticSliderRow(
-            title = "Voice Amplification",
+            title = if (isKaraoke) "Vocal Monitor Gain" else "Voice Amplification",
             readout = "+${"%.1f".format(effectiveGain)} dB",
             value = settings.voiceGainDb,
             valueRange = 0f..24f,
@@ -402,13 +465,14 @@ fun AmplifierSection(
                 onUpdateSettings(settings.copy(voiceGainDb = snapped))
             },
             leftCaption = "0 dB (Unity)",
-            midCaption = "+12 dB (Table Boost)",
+            midCaption = if (isKaraoke) "+6 dB (Practice)" else "+12 dB (Table Boost)",
             rightCaption = "+24 dB (Max)",
             readoutColor = if (telemetry.feedbackGuardClamped) palette.amberText else palette.accentBlue,
         )
 
         // Background Noise Reduction (0 to 100%, step 5%)
-        val nrEnabled = settings.processingMode != ProcessingMode.UNPROCESSED
+        val nrEnabled = settings.processingMode != ProcessingMode.UNPROCESSED &&
+            settings.processingMode != ProcessingMode.KARAOKE
         AcousticSliderRow(
             title = "Background Noise Reduction",
             readout = if (nrEnabled) "${settings.noiseReductionPercent} %" else "Bypassed",
@@ -619,9 +683,9 @@ fun AmplifierSection(
                                     onClick = onApplyPixel8aPreset,
                                 )
                                 OptionChip(
-                                    label = "Fire HD 8 Tabletop",
+                                    label = "Alexa Tab 8 Tabletop",
                                     selected = false,
-                                    onClick = onApplyFireHd8Preset,
+                                    onClick = onApplyAlexaTab8Preset,
                                 )
                                 OptionChip(
                                     label = "Classic BT SCO",

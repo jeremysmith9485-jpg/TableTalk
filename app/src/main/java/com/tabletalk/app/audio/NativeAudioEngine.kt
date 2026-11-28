@@ -111,6 +111,8 @@ class NativeAudioEngine(private val context: Context) {
         val previous = settingsRef.getAndSet(newSettings)
         val scoChanged = (previous.btRouteProfile == BtRouteProfile.SCO_VOICE) !=
             (newSettings.btRouteProfile == BtRouteProfile.SCO_VOICE)
+        val karaokeChanged = (previous.processingMode == ProcessingMode.KARAOKE) !=
+            (newSettings.processingMode == ProcessingMode.KARAOKE)
         val spatializerChanged = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2 &&
             previous.bypassSpatializer != newSettings.bypassSpatializer
         val structuralChange =
@@ -118,6 +120,7 @@ class NativeAudioEngine(private val context: Context) {
                 previous.sampleRateOverride != newSettings.sampleRateOverride ||
                 previous.micCaptureProfile != newSettings.micCaptureProfile ||
                 scoChanged ||
+                karaokeChanged ||
                 spatializerChanged
 
         val bufferChange =
@@ -228,7 +231,7 @@ class NativeAudioEngine(private val context: Context) {
             isUsbOutput = outInfo.isUsb,
             preferUnprocessedMic = preferUnprocessedMic,
             preferredMicDeviceId = micDevice?.id ?: 0,
-            preferredOutDeviceId = if (scoActive) outInfo.preferredDeviceId else 0,
+            preferredOutDeviceId = if (scoActive || outInfo.isUsb) outInfo.preferredDeviceId else 0,
             captureSource = settings.captureSource.ordinal,
             processingMode = settings.processingMode.ordinal,
             fidelityMode = settings.fidelityMode.ordinal,
@@ -833,14 +836,11 @@ class NativeAudioEngine(private val context: Context) {
         )
     }
 
-    private fun detectDeviceProfileLabel(): String {
-        val model = Build.MODEL.orEmpty()
-        val mfg = Build.MANUFACTURER.orEmpty()
-        return when {
-            model.contains("Pixel 8a", ignoreCase = true) -> "Pixel 8a (AAudio MMAP)"
-            mfg.equals("Amazon", ignoreCase = true) || model.startsWith("KF", ignoreCase = true) ->
-                "Amazon Fire HD 8 ($model)"
-            else -> "$mfg $model".trim()
-        }
-    }
+    private fun detectDeviceProfileLabel(): String =
+        OboeBackendFormatter.detectDeviceProfileLabel(
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            device = Build.DEVICE.orEmpty(),
+            board = Build.BOARD.orEmpty(),
+        )
 }

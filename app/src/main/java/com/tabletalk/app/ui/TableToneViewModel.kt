@@ -17,6 +17,7 @@ import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
@@ -53,6 +54,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private var telemetryJob: Job? = null
     private var sharedTableJob: Job? = null
     private var pendingStartAfterBind = false
+    private var preKaraokeSnapshot: DspSettings? = null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -177,11 +179,12 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    fun applyFireHd8Preset() {
+    fun applyAlexaTab8Preset() {
         updateSettings(
             _settings.value.copy(
                 processingMode = ProcessingMode.LOW_LATENCY,
                 fidelityMode = AudioFidelityMode.SPEECH_FAST,
+                micCaptureProfile = MicCaptureProfile.TABLETOP_PURE,
                 bufferProfile = BufferProfile.ULTRA_1X,
                 sampleRateOverride = 0,
                 manualBufferFrames = 0,
@@ -238,6 +241,40 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                 bypassSpatializer = true,
             ),
         )
+    }
+
+    fun toggleKaraokeMode() {
+        val current = _settings.value
+        if (current.processingMode == ProcessingMode.KARAOKE) {
+            val prev = preKaraokeSnapshot
+            preKaraokeSnapshot = null
+            updateSettings(
+                current.copy(
+                    processingMode = prev?.processingMode ?: ProcessingMode.LOW_LATENCY,
+                    fidelityMode = prev?.fidelityMode ?: AudioFidelityMode.SPEECH_FAST,
+                    vocalProfile = prev?.vocalProfile ?: VocalProfile.CONFERENCE,
+                    eqGains = prev?.eqGains ?: VocalProfile.CONFERENCE.gainsDb,
+                    voiceGainDb = prev?.voiceGainDb ?: 10.0f,
+                ),
+            )
+        } else {
+            preKaraokeSnapshot = current
+            updateSettings(
+                current.copy(
+                    captureSource = if (current.captureSource == CaptureSource.REMOTE_TABLE) {
+                        CaptureSource.REMOTE_TABLE
+                    } else {
+                        CaptureSource.PHONE_MIC
+                    },
+                    processingMode = ProcessingMode.KARAOKE,
+                    fidelityMode = AudioFidelityMode.HIFI_STEREO,
+                    vocalProfile = VocalProfile.FLAT,
+                    eqGains = VocalProfile.FLAT.gainsDb,
+                    voiceGainDb = 4.0f,
+                    bufferProfile = BufferProfile.ULTRA_1X,
+                ),
+            )
+        }
     }
 
     fun playTestChime() {

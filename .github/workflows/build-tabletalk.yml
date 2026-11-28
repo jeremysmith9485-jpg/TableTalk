@@ -14,13 +14,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
       - name: Run Unit Tests & Build Debug APK
         run: |
@@ -58,10 +59,10 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R build/ios/Build/Products/Release-iphoneos/TableTalk.app build/ipa/Payload/
           cd build/ipa
-          zip -r ../TableTalk-v0.0.8-ios-unsigned.ipa Payload
+          zip -r ../TableTalk-v0.0.9-ios-unsigned.ipa Payload
 
       - name: Upload Unsigned iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-iOS-Unsigned-IPA
-          path: build/TableTalk-v0.0.8-ios-unsigned.ipa
+          path: build/TableTalk-v0.0.9-ios-unsigned.ipa

@@ -20,6 +20,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
     case unprocessed = 0
     case lowLatency = 1
     case deepDenoise = 2
+    case karaoke = 3
 
     var id: Int { rawValue }
 
@@ -28,6 +29,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .unprocessed: return "unprocessed"
         case .lowLatency: return "low_latency"
         case .deepDenoise: return "deep_denoise"
+        case .karaoke: return "karaoke"
         }
     }
 
@@ -36,6 +38,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .unprocessed: return "Unprocessed"
         case .lowLatency: return "Ultra-Low Lag"
         case .deepDenoise: return "Deep Noise"
+        case .karaoke: return "Karaoke"
         }
     }
 
@@ -44,6 +47,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .unprocessed: return "Raw wire · ±0.98 clip"
         case .lowLatency: return "0 ms · 5-Band Crowd Wiener"
         case .deepDenoise: return "0 ms · Deep Crowd Wiener + TNR"
+        case .karaoke: return "0 ms · Clean Vocal Monitor"
         }
     }
 
@@ -55,6 +59,8 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
             return "Zero-lookahead 5-band minimum-statistics crowd Wiener suppressor, TNR clatter guard, and soft-clipper."
         case .deepDenoise:
             return "Dual-stage HPF, 0-ms 5-band percentile crowd Wiener suppressor (-32 dB), TNR clatter guard, and limiter."
+        case .karaoke:
+            return "Clean full-range voice monitor for vocal practice: 0 dB close-mic headroom, 60 Hz pop filter, no noise gate, and backing-track mixing."
         }
     }
 

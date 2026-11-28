@@ -20,6 +20,7 @@ final class TableTalkViewModel: ObservableObject {
     private var meterScratch = [Float](repeating: 0, count: 4096)
     private var jitterScratch = [Float](repeating: 0, count: 4096)
     private var cancellables = Set<AnyCancellable>()
+    private var preKaraokeSnapshot: DspSettings? = nil
 
     init() {
         if let data = UserDefaults.standard.data(forKey: settingsKey),
@@ -114,12 +115,14 @@ final class TableTalkViewModel: ObservableObject {
 
     func updateSettings(_ mutate: (inout DspSettings) -> Void, requiresRestart: Bool = false) {
         let oldSource = settings.captureSource
+        let oldKaraoke = (settings.processingMode == .karaoke)
         mutate(&settings)
+        let karaokeChanged = oldKaraoke != (settings.processingMode == .karaoke)
         persistSettings()
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
 
         if telemetry.isRunning {
-            if requiresRestart || (oldSource != settings.captureSource && settings.captureSource == .phoneMic && AVAudioSession.sharedInstance().recordPermission != .granted) {
+            if requiresRestart || karaokeChanged || (oldSource != settings.captureSource && settings.captureSource == .phoneMic && AVAudioSession.sharedInstance().recordPermission != .granted) {
                 if oldSource != settings.captureSource && settings.captureSource == .phoneMic {
                     startListening()
                 } else {
@@ -129,6 +132,33 @@ final class TableTalkViewModel: ObservableObject {
                 bridge.updateParams(makeParamsObjC())
             }
             sharedTableClient.updateHostSettings(settings, streamingActive: true)
+        }
+    }
+
+    func toggleKaraokeMode() {
+        if settings.processingMode == .karaoke {
+            let prev = preKaraokeSnapshot
+            preKaraokeSnapshot = nil
+            updateSettings { s in
+                s.processingMode = prev?.processingMode ?? .lowLatency
+                s.fidelityMode = prev?.fidelityMode ?? .speechFast
+                s.vocalProfile = prev?.vocalProfile ?? .conference
+                s.eqGains = prev?.eqGains ?? VocalProfile.conference.gainsDb
+                s.voiceGainDb = prev?.voiceGainDb ?? 10.0
+            }
+        } else {
+            preKaraokeSnapshot = settings
+            updateSettings { s in
+                if s.captureSource != .remoteTable {
+                    s.captureSource = .phoneMic
+                }
+                s.processingMode = .karaoke
+                s.fidelityMode = .hifiStereo
+                s.vocalProfile = .flat
+                s.eqGains = VocalProfile.flat.gainsDb
+                s.voiceGainDb = 4.0
+                s.bufferProfile = .ultra1x
+            }
         }
     }
 

@@ -10,6 +10,7 @@ struct AmplifierView: View {
         ScrollView {
             VStack(spacing: 16) {
                 heroControlCard
+                karaokePracticeCard
                 latencyBreakdownCard
                 metersCard
                 controlsCard
@@ -17,6 +18,26 @@ struct AmplifierView: View {
             }
             .padding()
         }
+    }
+
+    private var karaokePracticeCard: some View {
+        let isKaraoke = (s.processingMode == .karaoke)
+        return Toggle(isOn: Binding(
+            get: { isKaraoke },
+            set: { _ in viewModel.toggleKaraokeMode() }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Karaoke / Vocal Practice", systemImage: "music.mic")
+                    .font(.subheadline.weight(.semibold))
+                Text("Clean full-range monitor · mixes with Spotify/YouTube backing tracks")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .tint(.teal)
+        .padding()
+        .background(isKaraoke ? Color.teal.opacity(0.12) : Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private var heroControlCard: some View {
@@ -153,14 +174,15 @@ struct AmplifierView: View {
                 .tint(.teal)
             }
 
+            let nrEnabled = (s.processingMode != .unprocessed && s.processingMode != .karaoke)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Background Crowd Cancellation")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Text("\(s.noiseReductionPercent)%")
+                    Text(nrEnabled ? "\(s.noiseReductionPercent)%" : "Bypassed")
                         .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(nrEnabled ? .teal : .secondary)
                 }
                 Slider(
                     value: Binding(
@@ -171,6 +193,7 @@ struct AmplifierView: View {
                     step: 5
                 )
                 .tint(.teal)
+                .disabled(!nrEnabled)
             }
 
             VStack(alignment: .leading, spacing: 4) {

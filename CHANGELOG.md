@@ -2,6 +2,14 @@
 
 Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`) and `ios/TableTalk.xcodeproj` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
 
+## v0.0.9 (Build 9)
+- **Amazon Alexa Tablet 8 Hardware & Layout Optimization** (replaces legacy Kindle Fire HD 8 targeting):
+  - **Device Detection & Telemetry** ([OboeBackendFormatter.kt](app/src/main/java/com/tabletalk/app/audio/OboeBackendFormatter.kt), [NativeAudioEngine.kt](app/src/main/java/com/tabletalk/app/audio/NativeAudioEngine.kt)): Identifies Alexa Tablet 8 (`ATROWI`, `ATROUWI`, codename `roselite`, MediaTek Kompanio 540 `MT8189`, Android 16) separately from legacy `KF*` Fire tablets.
+  - **No-3.5mm-Jack Audio & 8.7" 5:3 Console**: Pins USB-C DAC/headset endpoints cleanly on Oboe Tier 1 (`OboeAudioEngine.cpp`), replaces the `Fire HD 8 Tabletop` preset and guide with `Alexa Tab 8 Tabletop` (USB-C / BT 5.3 LE Audio LC3 + `TABLETOP_PURE`), and uses orientation-aware breakpoints so the 8.7" `1340×800` display gets full-width tabs in portrait and the 2-column `Amplifier | Vocal EQ` console in landscape.
+- **Added Karaoke / Vocal Practice Mode (`ProcessingMode.KARAOKE`)** across Android & iOS:
+  - **One-Tap Practice Toggle**: Adds a one-tap **Karaoke / Vocal Practice** card on the Amplifier screen that configures `0.0 ms` full-range vocal monitoring (`0 dB` close-mic unity headroom, `60 Hz` plosive pop filter, bypassed LPF/noise suppressor/howl notch, Natural Flat EQ, `+4 dB` monitor gain, and transparent soft-knee peak limiting above `0.78`) and restores previous tabletop conversation settings when turned off.
+  - **Backing-Track Mixing**: Opens Android Oboe in `SharingMode::Shared` (`ContentType::Music`) and iOS `AVAudioSession` with `.mixWithOthers` in Karaoke mode so YouTube, Spotify, or Apple Music backing tracks keep playing alongside live voice monitoring.
+
 ## v0.0.8 (Build 8)
 - **Added Native iPhone (iOS 16+) Version (`ios/`)**:
   - **Shared C++17 DSP Core**: Compiles the exact same zero-lookahead [TableTalkDsp.h](app/src/main/cpp/TableTalkDsp.h) & [TableTalkDsp.cpp](app/src/main/cpp/TableTalkDsp.cpp) engine (5-band 0-ms crowd Wiener suppressor for both `LOW_LATENCY` and `DEEP_DENOISE`, parallel TNR clatter guard, `FeedbackHowlGuard`, 6-band vocal EQ, Room Sim, and Chime Synth).

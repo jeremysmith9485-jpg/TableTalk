@@ -253,8 +253,8 @@ fun TabletopGuideSection(
             HorizontalDivider(color = palette.cardBorder)
             GuideTipItem(
                 icon = Icons.Rounded.TabletAndroid,
-                title = "04. Amazon Fire HD 8 Lowest-Lag Tips",
-                body = "On Fire HD 8, plugging wired headphones into the 3.5 mm jack delivers <15 ms lag via Oboe. If using classic Bluetooth earbuds on Fire OS, enable BT SCO Low-Lag in the Amplifier card to bypass the ~150 ms A2DP music buffer.",
+                title = "04. Amazon Alexa Tablet 8 (8.7\" · Android 16)",
+                body = "Alexa Tablet 8 has no 3.5 mm jack—plug in a USB-C headset/DAC (<15 ms via Oboe AAudio + ADPF on MediaTek Kompanio 540) or pair Bluetooth 5.3 LE Audio (LC3) earbuds. Keep the single built-in mic edge unobstructed toward the speakers and rotate to landscape for the 2-column tabletop console.",
             )
         }
     }

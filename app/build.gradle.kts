@@ -4,8 +4,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "0.0.8"
-val appVersionCode = 8
+val appVersionName = "0.0.9"
+val appVersionCode = 9
 
 android {
     namespace = "com.tabletalk.app"

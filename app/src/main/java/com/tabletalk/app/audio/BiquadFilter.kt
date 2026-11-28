@@ -193,17 +193,22 @@ class TableToneFilterChain {
 
         val isLowLatency = settings.processingMode == ProcessingMode.LOW_LATENCY
         val isDeepNoise = settings.processingMode == ProcessingMode.DEEP_DENOISE
+        val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
         val isSpeechFast = settings.fidelityMode == AudioFidelityMode.SPEECH_FAST
         val nr = settings.noiseReductionPercent.toDouble()
 
-        val baseHpf = if (nr == 0.0) {
-            45.0
-        } else if (isLowLatency) {
-            75.0 + (nr / 100.0) * 45.0
+        val hpfFreq = if (isKaraoke) {
+            60.0
         } else {
-            70.0 + (nr / 100.0) * 30.0
+            val baseHpf = if (nr == 0.0) {
+                45.0
+            } else if (isLowLatency) {
+                75.0 + (nr / 100.0) * 45.0
+            } else {
+                70.0 + (nr / 100.0) * 30.0
+            }
+            if (isSpeechFast) max(110.0, baseHpf) else baseHpf
         }
-        val hpfFreq = if (isSpeechFast) max(110.0, baseHpf) else baseHpf
 
         primaryHighpass.enabled = true
         primaryHighpass.configure(FilterType.HIGHPASS, hpfFreq, sr, q = 0.707)
@@ -213,16 +218,24 @@ class TableToneFilterChain {
             secondaryHighpass.configure(FilterType.HIGHPASS, hpfFreq, sr, q = 0.707)
         }
 
-        val lpfEnabled = nr > 0.0 || isSpeechFast || scoMode
+        val lpfEnabled = if (isKaraoke) {
+            scoMode
+        } else {
+            nr > 0.0 || isSpeechFast || scoMode
+        }
         hissLowpass.enabled = lpfEnabled
         if (lpfEnabled) {
-            val baseLpf = when {
-                nr == 0.0 -> if (scoMode) 5500.0 else 14000.0
-                isLowLatency -> 9600.0 - nr * 18.0
-                else -> 8200.0 - nr * 16.0
+            val lpfFreq = if (isKaraoke) {
+                5500.0
+            } else {
+                val baseLpf = when {
+                    nr == 0.0 -> if (scoMode) 5500.0 else 14000.0
+                    isLowLatency -> 9600.0 - nr * 18.0
+                    else -> 8200.0 - nr * 16.0
+                }
+                val speechLpf = if (isSpeechFast) min(7200.0, baseLpf) else baseLpf
+                if (scoMode) min(speechLpf, 5500.0) else speechLpf
             }
-            val speechLpf = if (isSpeechFast) min(7200.0, baseLpf) else baseLpf
-            val lpfFreq = if (scoMode) min(speechLpf, 5500.0) else speechLpf
             hissLowpass.configure(FilterType.LOWPASS, lpfFreq, sr, q = 0.707)
         }
 

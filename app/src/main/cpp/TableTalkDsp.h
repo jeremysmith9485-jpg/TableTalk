@@ -18,7 +18,7 @@ enum class FilterType : int32_t {
 
 struct DspParams {
     int32_t captureSource = 0;       // 0=PHONE_MIC, 1=TEST_ROOM_SIM, 2=REMOTE_TABLE
-    int32_t processingMode = 1;      // 0=UNPROCESSED, 1=LOW_LATENCY, 2=DEEP_DENOISE
+    int32_t processingMode = 1;      // 0=UNPROCESSED, 1=LOW_LATENCY, 2=DEEP_DENOISE, 3=KARAOKE
     int32_t fidelityMode = 0;        // 0=SPEECH_FAST, 1=HIFI_STEREO
     int32_t micCaptureProfile = 0;   // 0=TABLETOP_PURE, 1=VOICE_CALL_AEC
     float voiceGainDb = 10.0f;

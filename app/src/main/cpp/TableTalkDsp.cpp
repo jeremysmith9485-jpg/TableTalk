@@ -173,13 +173,17 @@ void TableTalkFilterChain::configure(const DspParams& params, int32_t sampleRate
 
     const bool isLowLatency = (params.processingMode == 1);
     const bool isDeepNoise = (params.processingMode == 2);
+    const bool isKaraoke = (params.processingMode == 3);
     const bool isSpeechFast = (params.fidelityMode == 0);
     const double nr = static_cast<double>(params.noiseReductionPercent);
 
-    const double baseHpf = (nr == 0.0)
-        ? 45.0
-        : (isLowLatency ? (75.0 + (nr / 100.0) * 45.0) : (70.0 + (nr / 100.0) * 30.0));
-    const double hpfFreq = isSpeechFast ? std::max(110.0, baseHpf) : baseHpf;
+    double hpfFreq = 60.0;
+    if (!isKaraoke) {
+        const double baseHpf = (nr == 0.0)
+            ? 45.0
+            : (isLowLatency ? (75.0 + (nr / 100.0) * 45.0) : (70.0 + (nr / 100.0) * 30.0));
+        hpfFreq = isSpeechFast ? std::max(110.0, baseHpf) : baseHpf;
+    }
 
     if (!mPrimaryHpf.enabled) mPrimaryHpf.reset();
     mPrimaryHpf.enabled = true;
@@ -192,16 +196,21 @@ void TableTalkFilterChain::configure(const DspParams& params, int32_t sampleRate
         mSecondaryHpf.configure(FilterType::HIGHPASS, hpfFreq, sr, 0.707);
     }
 
-    const bool lpfEnabled = (nr > 0.0) || isSpeechFast || params.scoMode;
+    const bool lpfEnabled = isKaraoke
+        ? params.scoMode
+        : ((nr > 0.0) || isSpeechFast || params.scoMode);
     if (lpfEnabled && !mHissLpf.enabled) mHissLpf.reset();
     mHissLpf.enabled = lpfEnabled;
     if (lpfEnabled) {
-        const double baseLpf = (nr == 0.0)
-            ? (params.scoMode ? 5500.0 : 14000.0)
-            : (isLowLatency ? (9600.0 - nr * 18.0) : (8200.0 - nr * 16.0));
-        double lpfFreq = isSpeechFast ? std::min(7200.0, baseLpf) : baseLpf;
-        if (params.scoMode) {
-            lpfFreq = std::min(lpfFreq, 5500.0);
+        double lpfFreq = 5500.0;
+        if (!isKaraoke) {
+            const double baseLpf = (nr == 0.0)
+                ? (params.scoMode ? 5500.0 : 14000.0)
+                : (isLowLatency ? (9600.0 - nr * 18.0) : (8200.0 - nr * 16.0));
+            lpfFreq = isSpeechFast ? std::min(7200.0, baseLpf) : baseLpf;
+            if (params.scoMode) {
+                lpfFreq = std::min(lpfFreq, 5500.0);
+            }
         }
         mHissLpf.configure(FilterType::LOWPASS, lpfFreq, sr, 0.707);
     }
@@ -834,9 +843,12 @@ void TableTalkDsp::processBlock(
 
     const bool isUnprocessed = (params.processingMode == 0);
     const bool isDeepNoise = (params.processingMode == 2);
-    const float preamp = (params.captureSource == 0 && params.micCaptureProfile == 0)
-        ? 3.9810718f  // +12 dB pure tabletop mic
-        : 1.2589254f; // +2 dB AEC / simulated / remote
+    const bool isKaraoke = (params.processingMode == 3);
+    const float preamp = isKaraoke
+        ? 1.0f // 0 dB close-mic headroom for singing
+        : ((params.captureSource == 0 && params.micCaptureProfile == 0)
+            ? 3.9810718f  // +12 dB pure tabletop mic
+            : 1.2589254f); // +2 dB AEC / simulated / remote
 
     double inSumSq = 0.0;
     for (int32_t i = 0; i < frameCount; ++i) {
@@ -847,7 +859,7 @@ void TableTalkDsp::processBlock(
     const float rawInDb = clampf(20.0f * std::log10(std::max(1e-5f, inRms)), -85.0f, 0.0f);
 
     const float nrFrac = clampf(static_cast<float>(params.noiseReductionPercent) / 100.0f, 0.0f, 1.0f);
-    const bool runSuppressor = (!isUnprocessed && params.noiseReductionPercent > 0);
+    const bool runSuppressor = (!isUnprocessed && !isKaraoke && params.noiseReductionPercent > 0);
 
     const bool guardClamped = params.feedbackGuardActive && (params.voiceGainDb > 6.0f);
     const float effectiveGainDb = guardClamped ? 6.0f : clampf(params.voiceGainDb, 0.0f, 24.0f);
@@ -889,7 +901,7 @@ void TableTalkDsp::processBlock(
             : preFiltered;
         attenSum += static_cast<double>(sampleAtten);
 
-        const float howlSafe = isUnprocessed ? denoised : mHowlGuard.processSample(denoised);
+        const float howlSafe = (isUnprocessed || isKaraoke) ? denoised : mHowlGuard.processSample(denoised);
         const float eqOut = mFilters.processEq(howlSafe);
 
         mCurOutGain += outGainCoeff * (targetOutGain - mCurOutGain);
@@ -912,6 +924,16 @@ void TableTalkDsp::processBlock(
                 const float sign = (y >= 0.0f) ? 1.0f : -1.0f;
                 y = sign * (0.55f + 0.43f * std::tanh(excess / 0.43f));
             }
+        } else if (params.processingMode == 3) {
+            const float absY = std::abs(y);
+            const float knee = params.scoMode ? 0.50f : 0.78f;
+            const float headroom = peakCeil - knee;
+            if (absY > knee) {
+                const float excess = absY - knee;
+                const float sign = (y >= 0.0f) ? 1.0f : -1.0f;
+                y = sign * (knee + headroom * std::tanh(excess / headroom));
+            }
+            y = clampf(y, -peakCeil, peakCeil);
         } else {
             const float absY = std::abs(y);
             mCompEnv += ((absY > mCompEnv) ? compAttack : compRelease) * (absY - mCompEnv);

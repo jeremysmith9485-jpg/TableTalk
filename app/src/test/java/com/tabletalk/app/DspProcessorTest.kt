@@ -563,4 +563,118 @@ class DspProcessorTest {
             abs(speechDiffDb) < 2.0,
         )
     }
+
+    @Test
+    fun karaokeMode_passesCleanFullRangeVoiceWithoutNoiseGatingOrPreampClipping() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+        val settingsKaraoke = DspSettings(
+            captureSource = CaptureSource.PHONE_MIC,
+            processingMode = ProcessingMode.KARAOKE,
+            fidelityMode = AudioFidelityMode.SPEECH_FAST,
+            vocalProfile = VocalProfile.FLAT,
+            eqGains = VocalProfile.FLAT.gainsDb,
+            noiseReductionPercent = 100,
+            voiceGainDb = 0f,
+            feedbackGuardOverride = true,
+        )
+
+        // 1) Verify full-range 100 Hz vocal fundamental & 10 kHz vocal air pass cleanly with 0 dB gate
+        for (freq in listOf(100.0, 1000.0, 10000.0)) {
+            val proc = DspProcessor(maxBlockFrames = block)
+            var inSq = 0.0
+            var outSq = 0.0
+            var lastGate = -1f
+            for (b in 0 until 40) {
+                val tone = FloatArray(block) { i ->
+                    val t = (b * block + i) / sr.toDouble()
+                    (0.25 * sin(2.0 * PI * freq * t)).toFloat()
+                }
+                val metrics = proc.processBlock(tone, block, outStereo, settingsKaraoke, CaptureSource.PHONE_MIC, true, sr)
+                lastGate = metrics.gateAttenuationDb
+                if (b >= 30) {
+                    for (i in 0 until block) {
+                        inSq += tone[i].toDouble() * tone[i].toDouble()
+                        outSq += proc.processedMono[i].toDouble() * proc.processedMono[i].toDouble()
+                    }
+                }
+            }
+            val diffDb = 10.0 * kotlin.math.log10(outSq / kotlin.math.max(1e-12, inSq))
+            assertEquals("Expected 0 dB NR gating in Karaoke mode", 0f, lastGate, 0.05f)
+            assertTrue("Expected unity 0 dB preamp passthrough at $freq Hz, got $diffDb dB", abs(diffDb) < 1.5)
+        }
+
+        // 2) Verify 25 Hz sub-sonic plosive pop rumble is rolled off by the 60 Hz pop HPF
+        val popProc = DspProcessor(maxBlockFrames = block)
+        var popInSq = 0.0
+        var popOutSq = 0.0
+        for (b in 0 until 60) {
+            val rumble = FloatArray(block) { i ->
+                val t = (b * block + i) / sr.toDouble()
+                (0.20 * sin(2.0 * PI * 25.0 * t)).toFloat()
+            }
+            popProc.processBlock(rumble, block, outStereo, settingsKaraoke, CaptureSource.PHONE_MIC, true, sr)
+            if (b >= 40) {
+                for (i in 0 until block) {
+                    popInSq += rumble[i].toDouble() * rumble[i].toDouble()
+                    popOutSq += popProc.processedMono[i].toDouble() * popProc.processedMono[i].toDouble()
+                }
+            }
+        }
+        val popCutDb = 10.0 * kotlin.math.log10(popInSq / kotlin.math.max(1e-12, popOutSq))
+        assertTrue("Expected >= 6 dB 25 Hz plosive rumble cut, got $popCutDb dB", popCutDb >= 6.0)
+
+        // 3) Verify loud singing peaks are transparently soft-limited without NaN
+        val peakProc = DspProcessor(maxBlockFrames = block)
+        val loud = FloatArray(block) { i -> (0.85 * sin(2.0 * PI * 440.0 * i / sr.toDouble())).toFloat() }
+        peakProc.processBlock(
+            loud,
+            block,
+            outStereo,
+            settingsKaraoke.copy(voiceGainDb = 6f),
+            CaptureSource.PHONE_MIC,
+            true,
+            sr,
+        )
+        for (s in outStereo) {
+            assertFalse(s.isNaN())
+            assertTrue("Expected Karaoke soft peak <= 0.98, got $s", abs(s) <= 0.9801f)
+        }
+    }
+
+    @Test
+    fun karaokeMode_preservesSustainedHighVocalNoteWithoutHowlNotching() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+        val settingsKaraoke = DspSettings(
+            captureSource = CaptureSource.PHONE_MIC,
+            processingMode = ProcessingMode.KARAOKE,
+            fidelityMode = AudioFidelityMode.HIFI_STEREO,
+            vocalProfile = VocalProfile.FLAT,
+            eqGains = VocalProfile.FLAT.gainsDb,
+            noiseReductionPercent = 80,
+            voiceGainDb = 0f,
+            feedbackGuardOverride = true,
+        )
+        val proc = DspProcessor(maxBlockFrames = block)
+        var inSq = 0.0
+        var outSq = 0.0
+        for (b in 0 until 100) { // ~267 ms sustained 2.2 kHz vocal note
+            val note = FloatArray(block) { i ->
+                val t = (b * block + i) / sr.toDouble()
+                (0.25 * sin(2.0 * PI * 2200.0 * t)).toFloat()
+            }
+            proc.processBlock(note, block, outStereo, settingsKaraoke, CaptureSource.PHONE_MIC, true, sr)
+            if (b >= 80) {
+                for (i in 0 until block) {
+                    inSq += note[i].toDouble() * note[i].toDouble()
+                    outSq += proc.processedMono[i].toDouble() * proc.processedMono[i].toDouble()
+                }
+            }
+        }
+        val lossDb = 10.0 * kotlin.math.log10(inSq / kotlin.math.max(1e-12, outSq))
+        assertTrue("Expected sustained high singing note untouched in Karaoke mode, got loss=$lossDb dB", abs(lossDb) < 1.0)
+    }
 }

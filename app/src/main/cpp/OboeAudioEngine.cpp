@@ -171,6 +171,7 @@ bool OboeAudioEngine::openOutputStreamLocked(
     bool bypassSpatializer,
     bool useVoiceCommUsage,
     bool isUsbOutput,
+    bool isKaraoke,
     int32_t preferredOutDeviceId
 ) {
     struct OutAttempt {
@@ -182,14 +183,14 @@ bool OboeAudioEngine::openOutputStreamLocked(
         bool bypassSpat;
     };
 
-    const bool forceSharedTier1 = useVoiceCommUsage || isUsbOutput;
+    const bool forceSharedTier1 = useVoiceCommUsage || isUsbOutput || isKaraoke;
     const OutAttempt attempts[3] = {
         {
             oboe::PerformanceMode::LowLatency,
             forceSharedTier1 ? oboe::SharingMode::Shared : oboe::SharingMode::Exclusive,
             useVoiceCommUsage ? oboe::Usage::VoiceCommunication : oboe::Usage::Game,
             sampleRateOverride,
-            useVoiceCommUsage ? preferredOutDeviceId : 0,
+            (useVoiceCommUsage || isUsbOutput) ? preferredOutDeviceId : 0,
             bypassSpatializer,
         },
         {
@@ -227,7 +228,7 @@ bool OboeAudioEngine::openOutputStreamLocked(
             ->setChannelCount(oboe::ChannelCount::Stereo)
             ->setChannelConversionAllowed(allowFallbackConv)
             ->setUsage(a.usage)
-            ->setContentType(oboe::ContentType::Speech)
+            ->setContentType(isKaraoke ? oboe::ContentType::Music : oboe::ContentType::Speech)
             ->setSampleRateConversionQuality(srcQuality)
             ->setSpatializationBehavior(
                 a.bypassSpat ? oboe::SpatializationBehavior::Never : oboe::SpatializationBehavior::Auto)
@@ -394,7 +395,8 @@ bool OboeAudioEngine::start(
     mQuantumCounter.store(0, std::memory_order_relaxed);
     mInputCallbackCount.store(0, std::memory_order_relaxed);
 
-    if (!openOutputStreamLocked(sampleRateOverride, bypassSpatializer, useVoiceCommUsage, isUsbOutput, preferredOutDeviceId)) {
+    const bool isKaraoke = (initialParams.processingMode == 3);
+    if (!openOutputStreamLocked(sampleRateOverride, bypassSpatializer, useVoiceCommUsage, isUsbOutput, isKaraoke, preferredOutDeviceId)) {
         LOGE("All output stream open tiers failed.");
         closeStreamsLocked();
         return false;

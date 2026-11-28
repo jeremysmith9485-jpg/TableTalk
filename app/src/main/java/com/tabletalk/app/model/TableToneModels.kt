@@ -36,6 +36,12 @@ enum class ProcessingMode(
         badge = "0 ms · Deep Crowd Wiener + TNR",
         description = "Dual-stage HPF, 0-ms 5-band percentile crowd Wiener suppressor (-32 dB), TNR clatter guard, and brickwall limiter.",
     ),
+    KARAOKE(
+        wireValue = "karaoke",
+        label = "Karaoke",
+        badge = "0 ms · Clean Vocal Monitor",
+        description = "Clean full-range voice monitor for vocal practice: 0 dB close-mic headroom, 60 Hz pop filter, no noise gate, and backing-track mixing.",
+    ),
     ;
 
     companion object {

@@ -35,7 +35,7 @@ struct EngineTelemetry {
 
 /**
  * Dual-callback full-duplex Oboe audio engine.
- * - 3-tier stream open fallback ladder ensures audio never fails silently on Fire HD 8 or Pixel 8a.
+ * - 3-tier stream open fallback ladder ensures audio never fails silently on Amazon Alexa Tablet 8 (MT8189 / Android 16) and Google Pixel 8a.
  * - Live setBufferConfig() resizes output burst without stopping streams.
  * - Zero locks and zero heap allocations in audio callbacks.
  */
@@ -95,6 +95,7 @@ private:
         bool bypassSpatializer,
         bool useVoiceCommUsage,
         bool isUsbOutput,
+        bool isKaraoke,
         int32_t preferredOutDeviceId
     );
     bool openInputStreamLocked(

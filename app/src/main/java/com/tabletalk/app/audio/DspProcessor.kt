@@ -102,8 +102,10 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
 
         val isUnprocessed = settings.processingMode == ProcessingMode.UNPROCESSED
         val isDeepNoise = settings.processingMode == ProcessingMode.DEEP_DENOISE
+        val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
 
         val preampLinear = when {
+            isKaraoke -> 1.0f // 0 dB close-mic headroom for singing
             captureSource == CaptureSource.PHONE_MIC &&
                 settings.micCaptureProfile.name == "TABLETOP_PURE" -> 3.9810718f
             else -> 1.2589254f
@@ -119,7 +121,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         val rawInDb = (20f * log10(max(1e-5f, inRms))).coerceIn(-85f, 0f)
 
         val nrFraction = (settings.noiseReductionPercent / 100f).coerceIn(0f, 1f)
-        val runSuppressor = !isUnprocessed && settings.noiseReductionPercent > 0
+        val runSuppressor = !isUnprocessed && !isKaraoke && settings.noiseReductionPercent > 0
 
         val feedbackGuardClamped = captureSource == CaptureSource.PHONE_MIC &&
             !headphonesConnected &&
@@ -169,7 +171,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
                 1.0
             }
 
-            val howlSafe = if (isUnprocessed) denoised else howlGuard.processSample(denoised)
+            val howlSafe = if (isUnprocessed || isKaraoke) denoised else howlGuard.processSample(denoised)
             val eqOut = filterChain.processEq(howlSafe).let { if (it.isFinite()) it else 0f }
 
             curOutGain += outGainCoeff * (targetOutGain - curOutGain)
@@ -216,6 +218,18 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
                         1f
                     }
                     (compressed * limGain).coerceIn(-peakCeil, peakCeil)
+                }
+                ProcessingMode.KARAOKE -> {
+                    val absY = abs(y)
+                    val knee = if (scoMode) 0.50f else 0.78f
+                    val headroom = peakCeil - knee
+                    val shaped = if (absY <= knee) {
+                        y
+                    } else {
+                        val excess = absY - knee
+                        sign(y) * (knee + headroom * tanh(excess / headroom))
+                    }
+                    shaped.coerceIn(-peakCeil, peakCeil)
                 }
             }
 

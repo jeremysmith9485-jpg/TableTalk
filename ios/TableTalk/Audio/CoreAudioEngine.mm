@@ -104,7 +104,11 @@ bool CoreAudioEngine::start(const EngineStartConfig& config) {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         NSError* error = nil;
 
+        const bool isKaraoke = (config.initialParams.processingMode == 3);
         AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker;
+        if (isKaraoke) {
+            options |= AVAudioSessionCategoryOptionMixWithOthers;
+        }
         if (config.btRouteProfile == 2) { // BT SCO Low-Lag (HFP)
             options |= AVAudioSessionCategoryOptionAllowBluetooth;
         } else {
