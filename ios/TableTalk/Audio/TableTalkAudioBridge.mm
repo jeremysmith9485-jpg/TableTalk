@@ -72,14 +72,14 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     self = [super init];
     if (self) {
         _engine = std::make_unique<tabletalk::ios::CoreAudioEngine>();
-        __weak typeof(self) weakSelf = self;
+        __weak TableTalkEngineBridge* weakSelf = self;
         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
 
         _routeObserver = [nc addObserverForName:AVAudioSessionRouteChangeNotification
                                          object:[AVAudioSession sharedInstance]
                                           queue:[NSOperationQueue mainQueue]
                                      usingBlock:^(NSNotification* note) {
-            __strong typeof(self) strongSelf = weakSelf;
+            __strong TableTalkEngineBridge* strongSelf = weakSelf;
             if (!strongSelf) return;
             NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
             if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
@@ -95,7 +95,7 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
                                              object:[AVAudioSession sharedInstance]
                                               queue:[NSOperationQueue mainQueue]
                                          usingBlock:^(NSNotification* note) {
-            __strong typeof(self) strongSelf = weakSelf;
+            __strong TableTalkEngineBridge* strongSelf = weakSelf;
             if (!strongSelf) return;
             NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
             if (type == AVAudioSessionInterruptionTypeEnded) {
