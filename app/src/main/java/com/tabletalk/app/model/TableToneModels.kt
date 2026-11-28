@@ -33,8 +33,8 @@ enum class ProcessingMode(
     DEEP_DENOISE(
         wireValue = "deep_denoise",
         label = "Deep Noise",
-        badge = "2.0 ms · Spectral Crowd OM-LSA",
-        description = "Dual-stage HPF, 2.0-ms linear-convolution STFT spectral crowd OM-LSA suppressor (-26 dB), TNR clatter guard, and brickwall limiter.",
+        badge = "0 ms · Deep Crowd Wiener + TNR",
+        description = "Dual-stage HPF, 0-ms 5-band percentile crowd Wiener suppressor (-32 dB), TNR clatter guard, and brickwall limiter.",
     ),
     ;
 

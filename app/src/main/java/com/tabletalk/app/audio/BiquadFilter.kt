@@ -198,8 +198,10 @@ class TableToneFilterChain {
 
         val baseHpf = if (nr == 0.0) {
             45.0
+        } else if (isLowLatency) {
+            75.0 + (nr / 100.0) * 45.0
         } else {
-            75.0 + (nr / 100.0) * if (isLowLatency) 45.0 else 70.0
+            70.0 + (nr / 100.0) * 30.0
         }
         val hpfFreq = if (isSpeechFast) max(110.0, baseHpf) else baseHpf
 
@@ -217,7 +219,7 @@ class TableToneFilterChain {
             val baseLpf = when {
                 nr == 0.0 -> if (scoMode) 5500.0 else 14000.0
                 isLowLatency -> 9600.0 - nr * 18.0
-                else -> 8200.0 - nr * 20.0
+                else -> 8200.0 - nr * 16.0
             }
             val speechLpf = if (isSpeechFast) min(7200.0, baseLpf) else baseLpf
             val lpfFreq = if (scoMode) min(speechLpf, 5500.0) else speechLpf
@@ -312,9 +314,9 @@ class MultibandNoiseSuppressor {
         const val MIN_WINDOWS = 8
         private const val LR_Q = 0.7071067811865476
         private val NOISE_CEIL_DB = floatArrayOf(-8f, -10f, -10f, -12f, -10f)
-        private val MIN_GAIN_LOW_DB = floatArrayOf(-24f, -19f, -17f, -16f, -22f)
-        private val MIN_GAIN_DEEP_DB = floatArrayOf(-32f, -26f, -24f, -22f, -30f)
-        private val BASE_BETA = floatArrayOf(2.25f, 1.55f, 1.30f, 1.25f, 1.95f)
+        private val MIN_GAIN_LOW_DB = floatArrayOf(-24f, -20f, -18f, -16f, -22f)
+        private val MIN_GAIN_DEEP_DB = floatArrayOf(-32f, -28f, -26f, -24f, -30f)
+        private val BASE_BETA = floatArrayOf(2.25f, 1.60f, 1.40f, 1.25f, 2.00f)
     }
 
     private val lp1600a = BiquadFilter()
@@ -353,7 +355,7 @@ class MultibandNoiseSuppressor {
     private val smoothGain = FloatArray(NUM_BANDS) { 1f }
 
     private val minWinDb = Array(NUM_BANDS) { FloatArray(MIN_WINDOWS) { -62f } }
-    private val curWinMinDb = FloatArray(NUM_BANDS) { -62f }
+    private val curWinPowSum = DoubleArray(NUM_BANDS)
     private var minWinIdx = 0
     private var minWinSampleCount = 0
     private var minWinLenSamples = 8640
@@ -407,7 +409,7 @@ class MultibandNoiseSuppressor {
             noiseFloorDb[i] = -62f
             prevWienerGain[i] = 1f
             smoothGain[i] = 1f
-            curWinMinDb[i] = -62f
+            curWinPowSum[i] = 0.0
             minWinDb[i].fill(-62f)
         }
         minWinIdx = 0
@@ -458,20 +460,20 @@ class MultibandNoiseSuppressor {
         hp3800b.configure(FilterType.HIGHPASS, f3, sr, LR_Q)
 
         val srf = safeRate.toFloat()
-        minWinLenSamples = max(1, (0.180f * srf).toInt())
+        minWinLenSamples = max(1, (0.150f * srf).toInt())
         warmupTargetSamples = max(64, (0.040f * srf).toInt())
         powAtk = 1f - exp(-1f / max(1f, 0.003f * srf))
-        powRel = 1f - exp(-1f / max(1f, 0.032f * srf))
+        powRel = 1f - exp(-1f / max(1f, 0.026f * srf))
         slowPowCoeff = 1f - exp(-1f / max(1f, 0.025f * srf))
         modFastCoeff = 1f - exp(-1f / max(1f, 0.006f * srf))
         modSlowCoeff = 1f - exp(-1f / max(1f, 0.130f * srf))
-        noiseDownCoeff = 1f - exp(-1f / max(1f, 0.110f * srf))
-        noiseUpStatStepDb = 14.0f / srf
-        noiseUpModStepDb = 5.0f / srf
+        noiseDownCoeff = 1f - exp(-1f / max(1f, 0.280f * srf))
+        noiseUpStatStepDb = 16.0f / srf
+        noiseUpModStepDb = 5.5f / srf
         noiseToneStepDb = 0.15f / srf
         gainAtk = 1f - exp(-1f / max(1f, 0.0025f * srf))
-        gainRelLow = 1f - exp(-1f / max(1f, 0.055f * srf))
-        gainRelDeep = 1f - exp(-1f / max(1f, 0.055f * srf))
+        gainRelLow = 1f - exp(-1f / max(1f, 0.044f * srf))
+        gainRelDeep = 1f - exp(-1f / max(1f, 0.042f * srf))
         tnrFastAtk = 1f - exp(-1f / max(1f, 0.00025f * srf))
         tnrFastRel = 1f - exp(-1f / max(1f, 0.006f * srf))
         tnrBaseCoeff = 1f - exp(-1f / max(1f, 0.045f * srf))
@@ -519,6 +521,9 @@ class MultibandNoiseSuppressor {
             bandDbScratch[k] = (10f * log10(max(1e-10f, fastPower[k]))).coerceIn(-88f, 0f)
             slowDbScratch[k] = (10f * log10(max(1e-10f, slowPower[k]))).coerceIn(-88f, 0f)
             sumBandDb += bandDbScratch[k]
+            if (minInitDone) {
+                curWinPowSum[k] += pInst.toDouble()
+            }
         }
 
         if (!minInitDone) {
@@ -526,24 +531,20 @@ class MultibandNoiseSuppressor {
             if (warmupSamples >= warmupTargetSamples) {
                 minInitDone = true
                 for (k in 0 until NUM_BANDS) {
-                    curWinMinDb[k] = slowDbScratch[k]
+                    curWinPowSum[k] = 0.0
                     minWinDb[k].fill(slowDbScratch[k])
                 }
+                minWinSampleCount = 0
             }
         } else {
-            for (k in 0 until NUM_BANDS) {
-                curWinMinDb[k] = min(curWinMinDb[k], slowDbScratch[k])
-            }
-        }
-
-        minWinSampleCount++
-        if (minWinSampleCount >= minWinLenSamples) {
-            minWinSampleCount = 0
-            if (minInitDone) {
+            minWinSampleCount++
+            if (minWinSampleCount >= minWinLenSamples) {
+                minWinSampleCount = 0
                 minWinIdx = (minWinIdx + 1) % MIN_WINDOWS
                 for (k in 0 until NUM_BANDS) {
-                    minWinDb[k][minWinIdx] = curWinMinDb[k]
-                    curWinMinDb[k] = slowDbScratch[k]
+                    val meanPow = max(1e-10, curWinPowSum[k] / minWinLenSamples.toDouble())
+                    minWinDb[k][minWinIdx] = (10.0 * log10(meanPow)).toFloat().coerceIn(-88f, 0f)
+                    curWinPowSum[k] = 0.0
                 }
             }
         }
@@ -555,18 +556,15 @@ class MultibandNoiseSuppressor {
             if (minInitDone) {
                 var m0 = Float.MAX_VALUE
                 var m1 = Float.MAX_VALUE
-                var m2 = Float.MAX_VALUE
                 for (w in 0 until MIN_WINDOWS) {
                     val v = minWinDb[k][w]
                     if (v < m0) {
-                        m2 = m1; m1 = m0; m0 = v
+                        m1 = m0; m0 = v
                     } else if (v < m1) {
-                        m2 = m1; m1 = v
-                    } else if (v < m2) {
-                        m2 = v
+                        m1 = v
                     }
                 }
-                minStatDb = min(m2, max(m0, curWinMinDb[k]))
+                minStatDb = m1
             }
 
             var maxOtherBandDb = -88f
@@ -575,12 +573,14 @@ class MultibandNoiseSuppressor {
                     maxOtherBandDb = bandDbScratch[j]
                 }
             }
-            val isNarrowbandTone = (bandDbScratch[k] - maxOtherBandDb) > 18.0f
-            val biasDb = 2.4f + 1.8f * (1f - (modScratch[k] / 0.55f).coerceIn(0f, 1f))
+            val isSustainedTone = (bandDbScratch[k] > -48f) &&
+                (((bandDbScratch[k] - maxOtherBandDb) > 11.5f) || ((k in 1..3) && (modScratch[k] < 0.06f)))
+            val modFactor = 1f - (modScratch[k] / 0.58f).coerceIn(0f, 1f)
+            val biasDb = if (isDeepNoise) (2.9f + 1.2f * modFactor) else (2.2f + 1.2f * modFactor)
 
             if (bandDbScratch[k] < noiseFloorDb[k]) {
                 noiseFloorDb[k] += noiseDownCoeff * (bandDbScratch[k] - noiseFloorDb[k])
-            } else if (isNarrowbandTone) {
+            } else if (isSustainedTone) {
                 val step = if (modScratch[k] < 0.22f) noiseToneStepDb else noiseUpModStepDb * 0.03f
                 noiseFloorDb[k] = min(bandDbScratch[k], noiseFloorDb[k] + step)
             } else {
@@ -598,13 +598,18 @@ class MultibandNoiseSuppressor {
             snrPostScratch[k] = max(0f, fastPower[k] / max(1e-10f, noiseLin))
         }
 
-        val coreSnrLin = 0.35f * snrPostScratch[1] + 0.40f * snrPostScratch[2] + 0.25f * snrPostScratch[3]
+        val mod0 = (modScratch[0] / 0.35f).coerceIn(0f, 1f)
+        val coreSnrLin =
+            0.15f * snrPostScratch[0] * mod0 +
+                0.35f * snrPostScratch[1] +
+                0.30f * snrPostScratch[2] +
+                0.20f * snrPostScratch[3]
         val coreSnrDb = 10f * log10(max(1f, coreSnrLin))
         val coreMod = max(modScratch[1], max(modScratch[2], modScratch[3]))
-        val voicePresence = ((coreSnrDb - 2.6f) / 7.5f * (0.30f + 0.70f * (coreMod / 0.35f).coerceIn(0f, 1f)))
+        val voicePresence = ((coreSnrDb - 2.6f) / 7.0f * (0.30f + 0.70f * (coreMod / 0.35f).coerceIn(0f, 1f)))
             .coerceIn(0f, 1f)
 
-        val modeBetaScale = if (isDeepNoise) 1.28f else 1.0f
+        val modeBetaScale = if (isDeepNoise) 1.38f else 1.0f
         val gainRel = if (isDeepNoise) gainRelDeep else gainRelLow
 
         for (k in 0 until NUM_BANDS) {
@@ -613,13 +618,13 @@ class MultibandNoiseSuppressor {
                 0.15f * gamma
 
             val bandSnrDb = 10f * log10(max(1f, snrPostScratch[k]))
-            val bandSpp = (((bandSnrDb - 2.4f) / 7.0f).coerceIn(0f, 1f) * 0.60f + 0.40f * voicePresence)
+            val bandSpp = (((bandSnrDb - 2.4f) / 6.5f).coerceIn(0f, 1f) * 0.65f + 0.35f * voicePresence)
                 .coerceIn(0f, 1f)
-            var modRelief = 1f - 0.48f * modScratch[k]
+            var modRelief = 1f - 0.52f * modScratch[k]
             if (k == 1 || k == 4) {
                 modRelief *= (1f - 0.28f * voicePresence)
             }
-            val babbleBoost = 1f + 0.90f * (1f - bandSpp)
+            val babbleBoost = if (isDeepNoise) (1f + 1.75f * (1f - bandSpp)) else (1f + 1.25f * (1f - bandSpp))
             val beta = max(0.05f, BASE_BETA[k] * nrFrac * modeBetaScale * modRelief * babbleBoost)
             val wiener = if (xi > 1e-6f) (xi / (xi + beta)) else 0f
 

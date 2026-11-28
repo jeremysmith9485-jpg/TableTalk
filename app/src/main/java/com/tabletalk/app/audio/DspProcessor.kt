@@ -34,7 +34,6 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
 
     private val filterChain = TableToneFilterChain()
     private val suppressor = MultibandNoiseSuppressor()
-    private val spectralSuppressor = SpectralCrowdSuppressor()
     private val howlGuard = FeedbackHowlGuard()
     val processedMono = FloatArray(maxBlockFrames)
 
@@ -52,7 +51,6 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
     fun reset() {
         filterChain.reset()
         suppressor.reset()
-        spectralSuppressor.reset()
         howlGuard.reset()
         curOutGain = 1.0f
         compEnv = 0.0f
@@ -93,12 +91,10 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             }
             if (lastProcessingMode != settings.processingMode) {
                 suppressor.reset()
-                spectralSuppressor.reset()
                 lastProcessingMode = settings.processingMode
             }
             filterChain.configure(settings, safeRate, scoMode)
             suppressor.configure(safeRate)
-            spectralSuppressor.configure(safeRate)
             howlGuard.configure(safeRate)
             lastConfigKey = sig
             lastSampleRate = safeRate
@@ -163,16 +159,12 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             val preFiltered = filterChain.processPreFilters(preamped).let { if (it.isFinite()) it else 0f }
 
             val denoised = if (runSuppressor) {
-                if (isDeepNoise) {
-                    spectralSuppressor.processSample(preFiltered, nrFraction)
-                } else {
-                    suppressor.processSample(preFiltered, nrFraction, false)
-                }
+                suppressor.processSample(preFiltered, nrFraction, isDeepNoise)
             } else {
                 preFiltered
             }
             attenSum += if (runSuppressor) {
-                (if (isDeepNoise) spectralSuppressor.lastSampleAttenLinear else suppressor.lastSampleAttenLinear).toDouble()
+                suppressor.lastSampleAttenLinear.toDouble()
             } else {
                 1.0
             }
@@ -260,11 +252,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             inputDb = rawInDb,
             outputDb = outDb,
             gateAttenuationDb = gateAttenDb,
-            noiseFloorDb = if (isDeepNoise && runSuppressor) {
-                spectralSuppressor.getSpeechNoiseFloorDb()
-            } else {
-                suppressor.getSpeechNoiseFloorDb()
-            },
+            noiseFloorDb = suppressor.getSpeechNoiseFloorDb(),
             isClipping = clipHoldSamplesRemaining > 0,
             feedbackGuardClamped = feedbackGuardClamped,
         )

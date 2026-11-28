@@ -43,7 +43,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         switch self {
         case .unprocessed: return "Raw wire · ±0.98 clip"
         case .lowLatency: return "0 ms · 5-Band Crowd Wiener"
-        case .deepDenoise: return "1.3 ms · Spectral Crowd OM-LSA"
+        case .deepDenoise: return "0 ms · Deep Crowd Wiener + TNR"
         }
     }
 
@@ -54,7 +54,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .lowLatency:
             return "Zero-lookahead 5-band minimum-statistics crowd Wiener suppressor, TNR clatter guard, and soft-clipper."
         case .deepDenoise:
-            return "Dual-stage HPF, 1.3-ms 257-bin STFT spectral crowd OM-LSA suppressor (-26 dB), TNR clatter guard, and limiter."
+            return "Dual-stage HPF, 0-ms 5-band percentile crowd Wiener suppressor (-32 dB), TNR clatter guard, and limiter."
         }
     }
 

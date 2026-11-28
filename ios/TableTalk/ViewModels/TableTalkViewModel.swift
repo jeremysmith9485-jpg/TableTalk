@@ -223,9 +223,7 @@ final class TableTalkViewModel: ObservableObject {
 
     private func pollAudioLoop() {
         let raw = bridge.readTelemetry()
-        let lookaheadMs: Float = (settings.processingMode == .deepDenoise)
-            ? (64.0 / Float(max(8000, Int(raw.sampleRate)))) * 1000.0
-            : 0.0
+        let lookaheadMs: Float = 0.0
         let airMs: Float = raw.isBluetooth
             ? (raw.isBtSco ? 32.0 : settings.btRouteProfile.estimatedAirMs)
             : 0.0

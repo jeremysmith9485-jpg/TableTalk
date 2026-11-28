@@ -807,15 +807,7 @@ class NativeAudioEngine(private val context: Context) {
         outInfo: OutputRouteInfo,
     ): LatencyEstimate {
         val safeSr = max(8000, sampleRate).toFloat()
-        val spectralLookaheadMs = if (
-            settings.processingMode == ProcessingMode.DEEP_DENOISE &&
-            settings.noiseReductionPercent > 0
-        ) {
-            (96f / safeSr) * 1000f
-        } else {
-            0f
-        }
-        val quantumMs = (burstFrames.toFloat() / safeSr) * 1000f + spectralLookaheadMs
+        val quantumMs = (burstFrames.toFloat() / safeSr) * 1000f
         val bufMs = hwMeasuredMs ?: ((bufferFrames.toFloat() / safeSr) * 1000f)
         val airMs = OboeBackendFormatter.estimateWirelessAirMs(
             isWired = outInfo.isWired,
@@ -829,7 +821,7 @@ class NativeAudioEngine(private val context: Context) {
         val codecMs = settings.streamCodec.codecFrameMs
         val spatialMs = if (!settings.bypassSpatializer) 45f else 0f
         val total = if (hwMeasuredMs != null) {
-            hwMeasuredMs + spectralLookaheadMs + airMs + codecMs + spatialMs
+            hwMeasuredMs + airMs + codecMs + spatialMs
         } else {
             quantumMs + bufMs + airMs + codecMs + spatialMs
         }

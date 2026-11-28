@@ -178,7 +178,7 @@ void TableTalkFilterChain::configure(const DspParams& params, int32_t sampleRate
 
     const double baseHpf = (nr == 0.0)
         ? 45.0
-        : 75.0 + (nr / 100.0) * (isLowLatency ? 45.0 : 70.0);
+        : (isLowLatency ? (75.0 + (nr / 100.0) * 45.0) : (70.0 + (nr / 100.0) * 30.0));
     const double hpfFreq = isSpeechFast ? std::max(110.0, baseHpf) : baseHpf;
 
     if (!mPrimaryHpf.enabled) mPrimaryHpf.reset();
@@ -198,7 +198,7 @@ void TableTalkFilterChain::configure(const DspParams& params, int32_t sampleRate
     if (lpfEnabled) {
         const double baseLpf = (nr == 0.0)
             ? (params.scoMode ? 5500.0 : 14000.0)
-            : (isLowLatency ? (9600.0 - nr * 18.0) : (8200.0 - nr * 20.0));
+            : (isLowLatency ? (9600.0 - nr * 18.0) : (8200.0 - nr * 16.0));
         double lpfFreq = isSpeechFast ? std::min(7200.0, baseLpf) : baseLpf;
         if (params.scoMode) {
             lpfFreq = std::min(lpfFreq, 5500.0);
@@ -255,7 +255,7 @@ void MultibandNoiseSuppressor::reset() {
         mNoiseFloorDb[i] = -62.0f;
         mPrevWienerGain[i] = 1.0f;
         mSmoothGain[i] = 1.0f;
-        mCurWinMinDb[i] = -62.0f;
+        mCurWinPowSum[i] = 0.0;
         for (int w = 0; w < kMinWindows; ++w) {
             mMinWinDb[i][w] = -62.0f;
         }
@@ -308,20 +308,20 @@ void MultibandNoiseSuppressor::configure(int32_t sampleRate) {
     mHp3800b.configure(FilterType::HIGHPASS, f3, sr, kLrQ);
 
     const float srf = static_cast<float>(safeRate);
-    mMinWinLenSamples = std::max(1, static_cast<int32_t>(0.180f * srf));
+    mMinWinLenSamples = std::max(1, static_cast<int32_t>(0.150f * srf));
     mWarmupTargetSamples = std::max(64, static_cast<int32_t>(0.040f * srf));
     mPowAtk = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.003f * srf));
-    mPowRel = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.032f * srf));
+    mPowRel = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.026f * srf));
     mSlowPowCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.025f * srf));
     mModFastCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.006f * srf));
     mModSlowCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.130f * srf));
-    mNoiseDownCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.110f * srf));
-    mNoiseUpStatStepDb = 14.0f / srf; // Fast tracking for steady & fluctuating crowd floors
-    mNoiseUpModStepDb = 5.0f / srf;   // Sliding-minimum tracking up to crowd floor
-    mNoiseToneStepDb = 0.15f / srf;   // Narrowband pure-tone safety guard
+    mNoiseDownCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.280f * srf));
+    mNoiseUpStatStepDb = 16.0f / srf; // Fast tracking for steady & fluctuating crowd floors
+    mNoiseUpModStepDb = 5.5f / srf;   // Sliding-minimum tracking up to crowd floor
+    mNoiseToneStepDb = 0.15f / srf;   // Sustained pure-tone safety guard
     mGainAtk = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.0025f * srf));
-    mGainRelLow = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.055f * srf));
-    mGainRelDeep = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.055f * srf));
+    mGainRelLow = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.044f * srf));
+    mGainRelDeep = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.042f * srf));
     mTnrFastAtk = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.00025f * srf));
     mTnrFastRel = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.006f * srf));
     mTnrBaseCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.045f * srf));
@@ -353,9 +353,9 @@ float MultibandNoiseSuppressor::processSample(
     float& outAvgAttenLinear
 ) {
     static constexpr float kNoiseCeilDb[kNumBands] = {-8.0f, -10.0f, -10.0f, -12.0f, -10.0f};
-    static constexpr float kMinGainLowDb[kNumBands] = {-24.0f, -19.0f, -17.0f, -16.0f, -22.0f};
-    static constexpr float kMinGainDeepDb[kNumBands] = {-32.0f, -26.0f, -24.0f, -22.0f, -30.0f};
-    static constexpr float kBaseBeta[kNumBands] = {2.25f, 1.55f, 1.30f, 1.25f, 1.95f};
+    static constexpr float kMinGainLowDb[kNumBands] = {-24.0f, -20.0f, -18.0f, -16.0f, -22.0f};
+    static constexpr float kMinGainDeepDb[kNumBands] = {-32.0f, -28.0f, -26.0f, -24.0f, -30.0f};
+    static constexpr float kBaseBeta[kNumBands] = {2.25f, 1.60f, 1.40f, 1.25f, 2.00f};
 
     float bands[kNumBands]{};
     splitBands(input, bands);
@@ -386,6 +386,9 @@ float MultibandNoiseSuppressor::processSample(
         bandDb[k] = clampf(10.0f * std::log10(std::max(1e-10f, mFastPower[k])), -88.0f, 0.0f);
         slowDb[k] = clampf(10.0f * std::log10(std::max(1e-10f, mSlowPower[k])), -88.0f, 0.0f);
         sumBandDb += bandDb[k];
+        if (mMinInitDone) {
+            mCurWinPowSum[k] += static_cast<double>(pInst);
+        }
     }
 
     if (!mMinInitDone) {
@@ -393,26 +396,22 @@ float MultibandNoiseSuppressor::processSample(
         if (mWarmupSamples >= mWarmupTargetSamples) {
             mMinInitDone = true;
             for (int k = 0; k < kNumBands; ++k) {
-                mCurWinMinDb[k] = slowDb[k];
+                mCurWinPowSum[k] = 0.0;
                 for (int w = 0; w < kMinWindows; ++w) {
                     mMinWinDb[k][w] = slowDb[k];
                 }
             }
+            mMinWinSampleCount = 0;
         }
     } else {
-        for (int k = 0; k < kNumBands; ++k) {
-            mCurWinMinDb[k] = std::min(mCurWinMinDb[k], slowDb[k]);
-        }
-    }
-
-    ++mMinWinSampleCount;
-    if (mMinWinSampleCount >= mMinWinLenSamples) {
-        mMinWinSampleCount = 0;
-        if (mMinInitDone) {
+        ++mMinWinSampleCount;
+        if (mMinWinSampleCount >= mMinWinLenSamples) {
+            mMinWinSampleCount = 0;
             mMinWinIdx = (mMinWinIdx + 1) % kMinWindows;
             for (int k = 0; k < kNumBands; ++k) {
-                mMinWinDb[k][mMinWinIdx] = mCurWinMinDb[k];
-                mCurWinMinDb[k] = slowDb[k];
+                const double meanPow = std::max(1e-10, mCurWinPowSum[k] / static_cast<double>(mMinWinLenSamples));
+                mMinWinDb[k][mMinWinIdx] = clampf(static_cast<float>(10.0 * std::log10(meanPow)), -88.0f, 0.0f);
+                mCurWinPowSum[k] = 0.0;
             }
         }
     }
@@ -422,19 +421,17 @@ float MultibandNoiseSuppressor::processSample(
 
         float minStatDb = slowDb[k];
         if (mMinInitDone) {
-            // 3rd-smallest value across the 8 sub-windows (~25-37th percentile) avoids lulls dragging floor down
-            float m0 = 1e9f, m1 = 1e9f, m2 = 1e9f;
+            // 2nd-smallest block-mean value across the 8 sub-windows (~18th percentile)
+            float m0 = 1e9f, m1 = 1e9f;
             for (int w = 0; w < kMinWindows; ++w) {
                 const float v = mMinWinDb[k][w];
                 if (v < m0) {
-                    m2 = m1; m1 = m0; m0 = v;
+                    m1 = m0; m0 = v;
                 } else if (v < m1) {
-                    m2 = m1; m1 = v;
-                } else if (v < m2) {
-                    m2 = v;
+                    m1 = v;
                 }
             }
-            minStatDb = std::min(m2, std::max(m0, mCurWinMinDb[k]));
+            minStatDb = m1;
         }
 
         float maxOtherBandDb = -88.0f;
@@ -443,12 +440,14 @@ float MultibandNoiseSuppressor::processSample(
                 maxOtherBandDb = bandDb[j];
             }
         }
-        const bool isNarrowbandTone = (bandDb[k] - maxOtherBandDb) > 18.0f;
-        const float biasDb = 2.4f + 1.8f * (1.0f - clampf(modDepth[k] / 0.55f, 0.0f, 1.0f));
+        const bool isSustainedTone = (bandDb[k] > -48.0f) &&
+            (((bandDb[k] - maxOtherBandDb) > 11.5f) || ((k >= 1 && k <= 3) && (modDepth[k] < 0.06f)));
+        const float modFactor = 1.0f - clampf(modDepth[k] / 0.58f, 0.0f, 1.0f);
+        const float biasDb = isDeepNoise ? (2.9f + 1.2f * modFactor) : (2.2f + 1.2f * modFactor);
 
         if (bandDb[k] < mNoiseFloorDb[k]) {
             mNoiseFloorDb[k] += mNoiseDownCoeff * (bandDb[k] - mNoiseFloorDb[k]);
-        } else if (isNarrowbandTone) {
+        } else if (isSustainedTone) {
             const float step = (modDepth[k] < 0.22f) ? mNoiseToneStepDb : mNoiseUpModStepDb * 0.03f;
             mNoiseFloorDb[k] = std::min(bandDb[k], mNoiseFloorDb[k] + step);
         } else {
@@ -466,17 +465,22 @@ float MultibandNoiseSuppressor::processSample(
         snrPost[k] = std::max(0.0f, mFastPower[k] / std::max(1e-10f, noiseLin));
     }
 
-    // Cross-band vocal speech cue from formant core (Bands 1, 2 & 3) protects foreground speech
-    const float coreSnrLin = 0.35f * snrPost[1] + 0.40f * snrPost[2] + 0.25f * snrPost[3];
+    // Cross-band vocal speech cue from fundamental & formant core protects foreground speech
+    const float mod0 = clampf(modDepth[0] / 0.35f, 0.0f, 1.0f);
+    const float coreSnrLin =
+        0.15f * snrPost[0] * mod0 +
+        0.35f * snrPost[1] +
+        0.30f * snrPost[2] +
+        0.20f * snrPost[3];
     const float coreSnrDb = 10.0f * std::log10(std::max(1.0f, coreSnrLin));
     const float coreMod = std::max(modDepth[1], std::max(modDepth[2], modDepth[3]));
     const float voicePresence = clampf(
-        (coreSnrDb - 2.6f) / 7.5f * (0.30f + 0.70f * clampf(coreMod / 0.35f, 0.0f, 1.0f)),
+        (coreSnrDb - 2.6f) / 7.0f * (0.30f + 0.70f * clampf(coreMod / 0.35f, 0.0f, 1.0f)),
         0.0f,
         1.0f
     );
 
-    const float modeBetaScale = isDeepNoise ? 1.28f : 1.0f;
+    const float modeBetaScale = isDeepNoise ? 1.38f : 1.0f;
     const float gainRel = isDeepNoise ? mGainRelDeep : mGainRelLow;
 
     for (int k = 0; k < kNumBands; ++k) {
@@ -486,15 +490,15 @@ float MultibandNoiseSuppressor::processSample(
 
         const float bandSnrDb = 10.0f * std::log10(std::max(1.0f, snrPost[k]));
         const float bandSpp = clampf(
-            clampf((bandSnrDb - 2.4f) / 7.0f, 0.0f, 1.0f) * 0.60f + 0.40f * voicePresence,
+            clampf((bandSnrDb - 2.4f) / 6.5f, 0.0f, 1.0f) * 0.65f + 0.35f * voicePresence,
             0.0f,
             1.0f
         );
-        float modRelief = 1.0f - 0.48f * modDepth[k];
+        float modRelief = 1.0f - 0.52f * modDepth[k];
         if (k == 1 || k == 4) {
             modRelief *= (1.0f - 0.28f * voicePresence);
         }
-        const float babbleBoost = 1.0f + 0.90f * (1.0f - bandSpp);
+        const float babbleBoost = isDeepNoise ? (1.0f + 1.75f * (1.0f - bandSpp)) : (1.0f + 1.25f * (1.0f - bandSpp));
         const float beta = std::max(0.05f, kBaseBeta[k] * nrFrac * modeBetaScale * modRelief * babbleBoost);
         const float wiener = (xi > 1e-6f) ? (xi / (xi + beta)) : 0.0f;
 
@@ -558,417 +562,6 @@ float MultibandNoiseSuppressor::processSample(
 
 float MultibandNoiseSuppressor::getSpeechNoiseFloorDb() const {
     return 0.5f * (mNoiseFloorDb[2] + mNoiseFloorDb[3]);
-}
-
-void SpectralCrowdSuppressor::reset() {
-    std::memset(mInRing, 0, sizeof(mInRing));
-    mInWritePos = 0;
-    std::memset(mOutOverlap, 0, sizeof(mOutOverlap));
-    mOutHopPos = 0;
-    for (int k = 0; k < kMaxBins; ++k) {
-        mFramePow[k] = 0.0f;
-        mFastPsd[k] = 1e-10f;
-        mSlowPsd[k] = 1e-10f;
-        mNoisePsd[k] = 1e-7f;
-        mCurWinMin[k] = 1e-7f;
-        for (int w = 0; w < kMinWindows; ++w) {
-            mMinWin[k][w] = 1e-7f;
-        }
-        mPrevGain[k] = 1.0f;
-        mPrevGamma[k] = 1.0f;
-        mRawGain[k] = 1.0f;
-    }
-    mMinWinIdx = 0;
-    mMinWinFrameCount = 0;
-    mWarmupFrames = 0;
-    mPsdInitDone = false;
-    mLastAvgAttenLinear = 1.0f;
-    mLastSpeechNoiseFloorDb = -62.0f;
-
-    mTnrHpf.reset();
-    mTnrFastEnv = 0.0f;
-    mTnrBaseEnv = 1e-4f;
-    mTnrGain = 1.0f;
-}
-
-void SpectralCrowdSuppressor::configure(int32_t sampleRate) {
-    const int32_t safeRate = std::max(8000, sampleRate);
-    if (safeRate == mConfiguredRate) return;
-    mConfiguredRate = safeRate;
-    reset();
-
-    mFftSize = (safeRate > 24000) ? 512 : 256;
-    mNumBins = mFftSize / 2 + 1;
-    const int log2N = (mFftSize == 512) ? 9 : 8;
-
-    for (int32_t i = 0; i < mFftSize; ++i) {
-        int32_t rev = 0;
-        int32_t x = i;
-        for (int b = 0; b < log2N; ++b) {
-            rev = (rev << 1) | (x & 1);
-            x >>= 1;
-        }
-        mBitRev[i] = rev;
-    }
-    for (int32_t i = 0; i < mFftSize / 2; ++i) {
-        const double angle = -2.0 * kPi * static_cast<double>(i) / static_cast<double>(mFftSize);
-        mTwiddleRe[i] = static_cast<float>(std::cos(angle));
-        mTwiddleIm[i] = static_cast<float>(std::sin(angle));
-    }
-
-    const int32_t riseLen = mFftSize - kHop;
-    double sumW = 0.0;
-    for (int32_t m = 0; m < mFftSize; ++m) {
-        const double w = (m < riseLen)
-            ? std::sin(kPi * (static_cast<double>(m) + 0.5) / (2.0 * static_cast<double>(riseLen)))
-            : std::sin(kPi * (static_cast<double>(mFftSize - m) - 0.5) / (2.0 * static_cast<double>(kHop)));
-        mAnaWin[m] = static_cast<float>(w);
-        sumW += w;
-    }
-    for (int32_t r = 0; r < kSynLen; ++r) {
-        const double s = std::sin(kPi * (static_cast<double>(r) + 0.5) / static_cast<double>(kSynLen));
-        const double h = s * s;
-        const double a = std::max(1e-6, static_cast<double>(mAnaWin[mFftSize - kSynLen + r]));
-        mSynWin[r] = static_cast<float>(h / a);
-    }
-
-    mPowNorm = static_cast<float>(4.0 / std::max(1.0, sumW * sumW));
-
-    const double hzPerBin = static_cast<double>(safeRate) / static_cast<double>(mFftSize);
-    mVocalBinLo = std::max(1, static_cast<int32_t>(180.0 / hzPerBin));
-    mVocalBinHi = std::min(mNumBins - 2, static_cast<int32_t>(3800.0 / hzPerBin));
-
-    for (int32_t k = 0; k < mNumBins; ++k) {
-        const double freq = static_cast<double>(k) * hzPerBin;
-        if (freq < 240.0) {
-            mGMinBin[k] = -28.0f;
-        } else if (freq < 1600.0) {
-            mGMinBin[k] = -22.0f;
-        } else if (freq <= 3800.0) {
-            mGMinBin[k] = -18.0f;
-        } else {
-            mGMinBin[k] = -26.0f;
-        }
-    }
-
-    const float frameRate = static_cast<float>(safeRate) / static_cast<float>(kHop);
-    mMinWinLenFrames = std::max(1, static_cast<int32_t>(0.175f * frameRate));
-    mFastPsdCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.005f * frameRate));
-    mSlowPsdCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.028f * frameRate));
-    mNoiseDownCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.045f * frameRate));
-    mNoiseUpBaseCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.220f * frameRate));
-    mMinPullCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.300f * frameRate));
-    mXiAlpha = std::exp(-1.0f / std::max(1.0f, 0.045f * frameRate));
-
-    const float srf = static_cast<float>(safeRate);
-    mTnrHpf.configure(FilterType::HIGHPASS, std::min(2800.0, static_cast<double>(safeRate) * 0.35), static_cast<double>(safeRate), 0.707);
-    mTnrFastAtk = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.00025f * srf));
-    mTnrFastRel = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.006f * srf));
-    mTnrBaseCoeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.045f * srf));
-    mTnrGainAtk = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.0003f * srf));
-    mTnrGainRel = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.028f * srf));
-}
-
-void SpectralCrowdSuppressor::fftInPlace(bool inverse) {
-    const int32_t n = mFftSize;
-    for (int32_t i = 0; i < n; ++i) {
-        const int32_t j = mBitRev[i];
-        if (i < j) {
-            std::swap(mFftRe[i], mFftRe[j]);
-            std::swap(mFftIm[i], mFftIm[j]);
-        }
-    }
-    for (int32_t len = 2; len <= n; len <<= 1) {
-        const int32_t half = len >> 1;
-        const int32_t step = n / len;
-        for (int32_t i = 0; i < n; i += len) {
-            int32_t twIdx = 0;
-            for (int32_t j = 0; j < half; ++j) {
-                const float wr = mTwiddleRe[twIdx];
-                const float wi = inverse ? -mTwiddleIm[twIdx] : mTwiddleIm[twIdx];
-                const float uRe = mFftRe[i + j];
-                const float uIm = mFftIm[i + j];
-                const float vRe = mFftRe[i + j + half] * wr - mFftIm[i + j + half] * wi;
-                const float vIm = mFftRe[i + j + half] * wi + mFftIm[i + j + half] * wr;
-                mFftRe[i + j] = uRe + vRe;
-                mFftIm[i + j] = uIm + vIm;
-                mFftRe[i + j + half] = uRe - vRe;
-                mFftIm[i + j + half] = uIm - vIm;
-                twIdx += step;
-            }
-        }
-    }
-    if (inverse) {
-        const float invN = 1.0f / static_cast<float>(n);
-        for (int32_t i = 0; i < n; ++i) {
-            mFftRe[i] *= invN;
-            mFftIm[i] *= invN;
-        }
-    }
-}
-
-float SpectralCrowdSuppressor::e1Approx(float v) {
-    if (v < 1e-4f) return 8.63f;
-    if (v < 1.0f) {
-        return -std::log(v) - 0.57721566f + v - 0.25f * v * v + (1.0f / 18.0f) * v * v * v;
-    }
-    const float num = v * v + 2.334733f * v + 0.250621f;
-    const float den = v * v + 3.330657f * v + 1.681534f;
-    return (std::exp(-v) / v) * (num / den);
-}
-
-void SpectralCrowdSuppressor::processFrame(float nrFrac) {
-    const int32_t n = mFftSize;
-    for (int32_t m = 0; m < n; ++m) {
-        const int32_t idx = (mInWritePos + m) & (n - 1);
-        mFftRe[m] = mInRing[idx] * mAnaWin[m];
-        mFftIm[m] = 0.0f;
-    }
-    fftInPlace(false);
-
-    float totalNonDcPow = 1e-12f;
-    float max1Pow = 0.0f, max2Pow = 0.0f, max3Pow = 0.0f, max4Pow = 0.0f;
-    double logVocalSum = 0.0;
-    double linVocalSum = 0.0;
-    int32_t vocalCount = 0;
-    double totalInEnergy = 1e-12;
-
-    for (int32_t k = 0; k < mNumBins; ++k) {
-        const float re = mFftRe[k];
-        const float im = mFftIm[k];
-        const float p = (re * re + im * im) * mPowNorm + 1e-12f;
-        mFramePow[k] = p;
-        totalInEnergy += static_cast<double>(p);
-
-        if (!mPsdInitDone) {
-            mFastPsd[k] = p;
-            mSlowPsd[k] = p;
-            mNoisePsd[k] = 1e-7f;
-            mCurWinMin[k] = 1e-7f;
-            for (int w = 0; w < kMinWindows; ++w) {
-                mMinWin[k][w] = 1e-7f;
-            }
-        } else {
-            mFastPsd[k] += mFastPsdCoeff * (p - mFastPsd[k]);
-            mSlowPsd[k] += mSlowPsdCoeff * (p - mSlowPsd[k]);
-        }
-
-        if (k >= 1) {
-            totalNonDcPow += p;
-            if (p > max1Pow) {
-                max4Pow = max3Pow; max3Pow = max2Pow; max2Pow = max1Pow; max1Pow = p;
-            } else if (p > max2Pow) {
-                max4Pow = max3Pow; max3Pow = max2Pow; max2Pow = p;
-            } else if (p > max3Pow) {
-                max4Pow = max3Pow; max3Pow = p;
-            } else if (p > max4Pow) {
-                max4Pow = p;
-            }
-        }
-        if (k >= mVocalBinLo && k <= mVocalBinHi) {
-            logVocalSum += std::log(static_cast<double>(p));
-            linVocalSum += static_cast<double>(p);
-            ++vocalCount;
-        }
-    }
-    mPsdInitDone = true;
-
-    const float top4Ratio = (max1Pow + max2Pow + max3Pow + max4Pow) / totalNonDcPow;
-    const bool isNarrowbandTone = (top4Ratio > 0.72f);
-
-    if (!isNarrowbandTone) {
-        if (mWarmupFrames < 20) {
-            ++mWarmupFrames;
-            if (mWarmupFrames == 20) {
-                for (int32_t k = 0; k < mNumBins; ++k) {
-                    mCurWinMin[k] = mSlowPsd[k];
-                    for (int w = 0; w < kMinWindows; ++w) {
-                        mMinWin[k][w] = mSlowPsd[k];
-                    }
-                }
-            }
-        } else {
-            for (int32_t k = 0; k < mNumBins; ++k) {
-                mCurWinMin[k] = std::min(mCurWinMin[k], mSlowPsd[k]);
-            }
-        }
-    }
-
-    ++mMinWinFrameCount;
-    if (mMinWinFrameCount >= mMinWinLenFrames) {
-        mMinWinFrameCount = 0;
-        if (mWarmupFrames >= 20 && !isNarrowbandTone) {
-            mMinWinIdx = (mMinWinIdx + 1) % kMinWindows;
-            for (int32_t k = 0; k < mNumBins; ++k) {
-                mMinWin[k][mMinWinIdx] = mCurWinMin[k];
-                mCurWinMin[k] = mSlowPsd[k];
-            }
-        }
-    }
-
-    const double meanVocal = linVocalSum / std::max(1, vocalCount);
-    const double geomMean = std::exp(logVocalSum / std::max(1, vocalCount));
-    const float sfm = clampf(static_cast<float>(geomMean / std::max(1e-12, meanVocal)), 0.0f, 1.0f);
-
-    int32_t peakBins = 0;
-    float vocalFastSum = 1e-12f;
-    float vocalNoiseSum = 1e-12f;
-    for (int32_t k = mVocalBinLo; k <= mVocalBinHi; ++k) {
-        const int32_t lo = std::max(1, k - 6);
-        const int32_t hi = std::min(mNumBins - 1, k + 6);
-        float locSum = 0.0f;
-        for (int32_t j = lo; j <= hi; ++j) locSum += mFramePow[j];
-        const float locMean = locSum / static_cast<float>(hi - lo + 1);
-        if (mFramePow[k] > locMean * 2.2f) ++peakBins;
-        vocalFastSum += mFastPsd[k];
-        vocalNoiseSum += mNoisePsd[k];
-    }
-    const float peakFrac = static_cast<float>(peakBins) / static_cast<float>(std::max(1, vocalCount));
-    const float frameSnrDb = 10.0f * std::log10(std::max(1.0f, vocalFastSum / vocalNoiseSum));
-
-    const float tonalCue = clampf((0.28f - sfm) / 0.22f, 0.0f, 1.0f);
-    const float contrastCue = clampf((peakFrac - 0.10f) / 0.20f, 0.0f, 1.0f);
-    const float snrCue = clampf((frameSnrDb - 1.8f) / 6.5f, 0.0f, 1.0f);
-    const float fgVoiceProb = clampf(snrCue * (0.40f * tonalCue + 0.45f * contrastCue + 0.30f * snrCue), 0.0f, 1.0f);
-
-    float speechNoiseSum = 0.0f;
-    int32_t speechNoiseCount = 0;
-    double attenEnergyNum = 0.0;
-
-    for (int32_t k = 0; k < mNumBins; ++k) {
-        float m0 = 1e30f, m1 = 1e30f, m2 = 1e30f;
-        for (int w = 0; w < kMinWindows; ++w) {
-            const float v = mMinWin[k][w];
-            if (v < m0) {
-                m2 = m1; m1 = m0; m0 = v;
-            } else if (v < m1) {
-                m2 = m1; m1 = v;
-            } else if (v < m2) {
-                m2 = v;
-            }
-        }
-        const float pctStat = std::min(m2, std::max(m0, mCurWinMin[k]));
-
-        const float prevBin = mFramePow[std::max(0, k - 1)];
-        const float nextBin = mFramePow[std::min(mNumBins - 1, k + 1)];
-        const float localPow = 0.25f * prevBin + 0.50f * mFramePow[k] + 0.25f * nextBin;
-        const float gl = localPow / std::max(1e-12f, mNoisePsd[k]);
-
-        const float snrDirect = clampf((gl - 2.0f) / 3.5f, 0.0f, 1.0f);
-        const float snrMarginal = clampf((gl - 1.25f) / 2.2f, 0.0f, 1.0f);
-        const float binPeakRatio = mFramePow[k] / std::max(1e-12f, localPow);
-        const float harmonicBoost = (binPeakRatio > 1.20f) ? 0.22f : 0.0f;
-        const float pBin = clampf(std::max(snrDirect, snrMarginal * (0.35f + 0.65f * fgVoiceProb + harmonicBoost)), 0.02f, 0.99f);
-
-        if (isNarrowbandTone) {
-            if (mSlowPsd[k] < mNoisePsd[k]) {
-                mNoisePsd[k] += mNoiseDownCoeff * (mSlowPsd[k] - mNoisePsd[k]);
-            }
-        } else {
-            const float speechFreeze = (1.0f - pBin) * (1.0f - pBin);
-            const float upCoeff = mNoiseUpBaseCoeff * speechFreeze;
-            const float minTarget = (mWarmupFrames >= 20) ? (pctStat * 1.45f) : mSlowPsd[k];
-            if (mSlowPsd[k] < mNoisePsd[k]) {
-                mNoisePsd[k] += mNoiseDownCoeff * (mSlowPsd[k] - mNoisePsd[k]);
-            } else {
-                mNoisePsd[k] += upCoeff * (mSlowPsd[k] - mNoisePsd[k]);
-                if (mNoisePsd[k] < minTarget) {
-                    mNoisePsd[k] += mMinPullCoeff * (minTarget - mNoisePsd[k]);
-                }
-            }
-            mNoisePsd[k] = clampf(mNoisePsd[k], 1e-10f, 0.12f);
-        }
-
-        if (k >= mVocalBinLo && k <= mVocalBinHi) {
-            speechNoiseSum += mNoisePsd[k];
-            ++speechNoiseCount;
-        }
-
-        const float gamma = std::min(45.0f, mFramePow[k] / std::max(1e-12f, mNoisePsd[k]));
-        const float xi = mXiAlpha * (mPrevGain[k] * mPrevGain[k]) * mPrevGamma[k] + (1.0f - mXiAlpha) * std::max(gamma - 1.0f, 0.0f);
-        mPrevGamma[k] = gamma;
-
-        const float gMin = std::pow(10.0f, mGMinBin[k] * nrFrac / 20.0f);
-        const float v = clampf((xi / (1.0f + xi)) * gamma, 1e-4f, 12.0f);
-        const float gLsa = clampf((xi / (1.0f + xi)) * std::exp(0.5f * e1Approx(v)), gMin, 1.0f);
-        const float gOm = std::pow(gLsa, pBin) * std::pow(gMin, 1.0f - pBin);
-        mRawGain[k] = clampf(gOm, gMin, 1.0f);
-    }
-
-    if (speechNoiseCount > 0) {
-        const float avgBinNoise = speechNoiseSum / static_cast<float>(speechNoiseCount);
-        const float estBandPow = avgBinNoise * static_cast<float>(speechNoiseCount) * 0.5f;
-        mLastSpeechNoiseFloorDb = clampf(10.0f * std::log10(std::max(1e-10f, estBandPow)), -82.0f, -14.0f);
-    }
-
-    for (int32_t k = 0; k < mNumBins; ++k) {
-        const float gL = mRawGain[std::max(0, k - 1)];
-        const float gC = mRawGain[k];
-        const float gR = mRawGain[std::min(mNumBins - 1, k + 1)];
-        const float g = (nrFrac <= 0.001f) ? 1.0f : clampf(0.15f * gL + 0.70f * gC + 0.15f * gR, 0.01f, 1.0f);
-        mPrevGain[k] = g;
-        attenEnergyNum += static_cast<double>(mFramePow[k]) * static_cast<double>(g);
-
-        mFftRe[k] *= g;
-        mFftIm[k] *= g;
-        if (k >= 1 && k < n / 2) {
-            const int32_t mirror = n - k;
-            mFftRe[mirror] *= g;
-            mFftIm[mirror] *= g;
-        }
-    }
-    mLastAvgAttenLinear = clampf(static_cast<float>(attenEnergyNum / totalInEnergy), 1e-3f, 1.0f);
-
-    fftInPlace(true);
-
-    const int32_t tailOffset = n - kSynLen;
-    for (int32_t r = 0; r < kSynLen; ++r) {
-        mOutOverlap[r] += mFftRe[tailOffset + r] * mSynWin[r];
-    }
-}
-
-float SpectralCrowdSuppressor::processSample(float input, float nrFrac, float& outAvgAttenLinear) {
-    const int32_t n = mFftSize;
-    mInRing[mInWritePos] = std::isfinite(input) ? input : 0.0f;
-    mInWritePos = (mInWritePos + 1) & (n - 1);
-
-    const float ySpec = mOutOverlap[mOutHopPos];
-    ++mOutHopPos;
-    if (mOutHopPos >= kHop) {
-        mOutHopPos = 0;
-        for (int32_t r = 0; r < kSynLen - kHop; ++r) {
-            mOutOverlap[r] = mOutOverlap[r + kHop];
-        }
-        for (int32_t r = kSynLen - kHop; r < kSynLen; ++r) {
-            mOutOverlap[r] = 0.0f;
-        }
-        processFrame(nrFrac);
-    }
-
-    const float hf = mTnrHpf.process(ySpec);
-    const float absHf = std::abs(hf);
-    if (!std::isfinite(mTnrFastEnv)) mTnrFastEnv = 0.0f;
-    if (!std::isfinite(mTnrBaseEnv)) mTnrBaseEnv = 1e-4f;
-    mTnrFastEnv += ((absHf > mTnrFastEnv) ? mTnrFastAtk : mTnrFastRel) * (absHf - mTnrFastEnv);
-    mTnrBaseEnv += mTnrBaseCoeff * (absHf - mTnrBaseEnv);
-    const float ratio = mTnrFastEnv / std::max(1e-4f, mTnrBaseEnv);
-    float tnrTarget = 1.0f;
-    if (ratio > 4.0f && mTnrFastEnv > 0.020f) {
-        const float sharpExcess = clampf((ratio - 4.0f) / 4.0f, 0.0f, 1.0f);
-        const float cutDb = -16.0f * nrFrac * sharpExcess;
-        tnrTarget = std::pow(10.0f, cutDb / 20.0f);
-    }
-    if (!std::isfinite(mTnrGain)) mTnrGain = 1.0f;
-    const float tc = (tnrTarget < mTnrGain) ? mTnrGainAtk : mTnrGainRel;
-    mTnrGain += tc * (tnrTarget - mTnrGain);
-
-    outAvgAttenLinear = clampf(mLastAvgAttenLinear * mTnrGain, 1e-3f, 1.0f);
-    const float lowBand = ySpec - hf;
-    return lowBand + hf * mTnrGain;
-}
-
-float SpectralCrowdSuppressor::getSpeechNoiseFloorDb() const {
-    return mLastSpeechNoiseFloorDb;
 }
 
 void RoomSimSynth::ensureConfigured(int32_t sampleRate) {
@@ -1190,7 +783,6 @@ float FeedbackHowlGuard::processSample(float input) {
 void TableTalkDsp::reset() {
     mFilters.reset();
     mSuppressor.reset();
-    mSpectralSuppressor.reset();
     mHowlGuard.reset();
     mCurOutGain = 1.0f;
     mCompEnv = 0.0f;
@@ -1228,11 +820,9 @@ void TableTalkDsp::processBlock(
     if (needsConfig) {
         if (params.processingMode != mLastProcMode) {
             mSuppressor.reset();
-            mSpectralSuppressor.reset();
         }
         mFilters.configure(params, safeRate);
         mSuppressor.configure(safeRate);
-        mSpectralSuppressor.configure(safeRate);
         mHowlGuard.configure(safeRate);
         mLastRate = safeRate;
         mLastProcMode = params.processingMode;
@@ -1295,9 +885,7 @@ void TableTalkDsp::processBlock(
 
         float sampleAtten = 1.0f;
         const float denoised = runSuppressor
-            ? (isDeepNoise
-                ? mSpectralSuppressor.processSample(preFiltered, nrFrac, sampleAtten)
-                : mSuppressor.processSample(preFiltered, nrFrac, false, sampleAtten))
+            ? mSuppressor.processSample(preFiltered, nrFrac, isDeepNoise, sampleAtten)
             : preFiltered;
         attenSum += static_cast<double>(sampleAtten);
 
@@ -1373,9 +961,7 @@ void TableTalkDsp::processBlock(
     outMetrics.inputDb = rawInDb;
     outMetrics.outputDb = clampf(20.0f * std::log10(std::max(1e-5f, outRms)), -85.0f, 0.0f);
     outMetrics.gateAttenuationDb = std::max(0.0f, -20.0f * std::log10(std::max(1e-3f, avgAttenLin)));
-    outMetrics.noiseFloorDb = (isDeepNoise && runSuppressor)
-        ? mSpectralSuppressor.getSpeechNoiseFloorDb()
-        : mSuppressor.getSpeechNoiseFloorDb();
+    outMetrics.noiseFloorDb = mSuppressor.getSpeechNoiseFloorDb();
     outMetrics.isClipping = (mClipHoldSamples > 0);
     outMetrics.feedbackGuardClamped = guardClamped;
 }

@@ -27,7 +27,7 @@ struct AmplifierView: View {
                         .font(.headline)
                     Text(t.isRunning
                          ? "\(t.activeOutputRouteLabel) · Mic: \(t.activeInputRouteLabel)"
-                         : "Uses shared zero-lookahead 5-band crowd Wiener & STFT DSP")
+                         : "Uses shared zero-lookahead 5-band crowd Wiener DSP")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

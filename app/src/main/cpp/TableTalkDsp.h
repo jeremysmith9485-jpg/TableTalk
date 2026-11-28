@@ -310,7 +310,7 @@ private:
     float mSmoothGain[kNumBands]{};
 
     float mMinWinDb[kNumBands][kMinWindows]{};
-    float mCurWinMinDb[kNumBands]{};
+    double mCurWinPowSum[kNumBands]{};
     int32_t mMinWinIdx = 0;
     int32_t mMinWinSampleCount = 0;
     int32_t mMinWinLenSamples = 8640;
@@ -335,86 +335,6 @@ private:
     float mGainAtk = 0.0f;
     float mGainRelLow = 0.0f;
     float mGainRelDeep = 0.0f;
-    float mTnrFastAtk = 0.0f;
-    float mTnrFastRel = 0.0f;
-    float mTnrBaseCoeff = 0.0f;
-    float mTnrGainAtk = 0.0f;
-    float mTnrGainRel = 0.0f;
-};
-
-/**
- * Low-delay (95 samples = 1.98 ms @ 48 kHz) zero-padded linear-convolution STFT spectral crowd-noise
- * suppressor (96-sample symmetric sqrt(Hann) window, 32-sample hop, 256-pt FFT -> 129 bins) using
- * 8-window percentile Minimum Statistics + Conditional IMCRA + Spectral-Contrast/Flatness foreground
- * detection + OM-LSA gain + parallel 0-ms high-band TNR clatter guard.
- */
-class SpectralCrowdSuppressor {
-public:
-    static constexpr int kFftSize = 256;
-    static constexpr int kNumBins = kFftSize / 2 + 1;
-    static constexpr int kWinLen = 96;
-    static constexpr int kHop = 32;
-    static constexpr int kMinWindows = 8;
-
-    void reset();
-    void configure(int32_t sampleRate);
-    float processSample(float input, float nrFrac, float& outAvgAttenLinear);
-    float getSpeechNoiseFloorDb() const;
-
-private:
-    void fftInPlace(bool inverse);
-    void processFrame(float nrFrac);
-    static float e1Approx(float v);
-
-    int32_t mConfiguredRate = 0;
-
-    float mAnaWin[kWinLen]{};
-    float mSynWin[kWinLen]{};
-    float mGMinBin[kNumBins]{};
-
-    int32_t mBitRev[kFftSize]{};
-    float mTwiddleRe[kFftSize / 2]{};
-    float mTwiddleIm[kFftSize / 2]{};
-
-    float mInRing[kWinLen]{};
-    int32_t mInWritePos = 0;
-    float mOutOverlap[kWinLen]{};
-    int32_t mHopCounter = 0;
-
-    float mFftRe[kFftSize]{};
-    float mFftIm[kFftSize]{};
-    float mFramePow[kNumBins]{};
-    float mFastPsd[kNumBins]{};
-    float mSlowPsd[kNumBins]{};
-    float mNoisePsd[kNumBins]{};
-    float mCurWinMin[kNumBins]{};
-    float mMinWin[kNumBins][kMinWindows]{};
-    float mPrevGain[kNumBins]{};
-    float mPrevGamma[kNumBins]{};
-    float mRawGain[kNumBins]{};
-
-    int32_t mMinWinIdx = 0;
-    int32_t mMinWinFrameCount = 0;
-    int32_t mMinWinLenFrames = 262;
-    int32_t mWarmupFrames = 0;
-    bool mPsdInitDone = false;
-
-    float mPowNorm = 1e-4f;
-    float mFastPsdCoeff = 0.15f;
-    float mSlowPsdCoeff = 0.03f;
-    float mNoiseDownCoeff = 0.10f;
-    float mNoiseUpBaseCoeff = 0.004f;
-    float mMinPullCoeff = 0.003f;
-    float mXiAlpha = 0.980f;
-    int32_t mVocalBinLo = 1;
-    int32_t mVocalBinHi = 22;
-    float mLastAvgAttenLinear = 1.0f;
-    float mLastSpeechNoiseFloorDb = -62.0f;
-
-    Biquad mTnrHpf;
-    float mTnrFastEnv = 0.0f;
-    float mTnrBaseEnv = 1e-4f;
-    float mTnrGain = 1.0f;
     float mTnrFastAtk = 0.0f;
     float mTnrFastRel = 0.0f;
     float mTnrBaseCoeff = 0.0f;
@@ -510,7 +430,6 @@ public:
 private:
     TableTalkFilterChain mFilters;
     MultibandNoiseSuppressor mSuppressor;
-    SpectralCrowdSuppressor mSpectralSuppressor;
     FeedbackHowlGuard mHowlGuard;
     float mCurOutGain = 1.0f;
     float mCompEnv = 0.0f;
