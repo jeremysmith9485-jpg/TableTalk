@@ -2,9 +2,12 @@ import SwiftUI
 
 struct EqualizerView: View {
     @ObservedObject var viewModel: TableTalkViewModel
+    @State private var selectedEar: Int = 0 // 0 = Left, 1 = Right
 
     private var gains: [Float] {
-        let g = viewModel.settings.eqGains
+        let g = (viewModel.settings.perEarEqEnabled && selectedEar == 1)
+            ? viewModel.settings.rightEqGains
+            : viewModel.settings.eqGains
         return g.count == 6 ? g : VocalProfile.conference.gainsDb
     }
 
@@ -39,13 +42,13 @@ struct EqualizerView: View {
                             .padding(.vertical, 8)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(selected ? .teal : Color(.tertiarySystemFill))
+                    .tint(selected ? .teal : Color.ttChipFill)
                     .foregroundStyle(selected ? .white : .primary)
                 }
             }
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -94,12 +97,34 @@ struct EqualizerView: View {
             .frame(height: 110)
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private var slidersCard: some View {
         VStack(spacing: 12) {
+            Toggle("Per-Ear Audiogram (Independent L / R)", isOn: Binding(
+                get: { viewModel.settings.perEarEqEnabled },
+                set: { enabled in
+                    viewModel.updateSettings { s in
+                        s.perEarEqEnabled = enabled
+                        if enabled && s.rightEqGains.count != 6 {
+                            s.rightEqGains = s.eqGains
+                        }
+                    }
+                }
+            ))
+            .font(.subheadline.weight(.semibold))
+            .tint(.teal)
+
+            if viewModel.settings.perEarEqEnabled {
+                Picker("Ear Channel", selection: $selectedEar) {
+                    Text("Left Ear").tag(0)
+                    Text("Right Ear").tag(1)
+                }
+                .pickerStyle(.segmented)
+            }
+
             ForEach(EqBandSpec.all) { band in
                 let value = gains[band.index]
                 VStack(alignment: .leading, spacing: 2) {
@@ -114,7 +139,13 @@ struct EqualizerView: View {
                     Slider(
                         value: Binding(
                             get: { Double(value) },
-                            set: { viewModel.setEqBand(index: band.index, gainDb: Float($0)) }
+                            set: { val in
+                                if viewModel.settings.perEarEqEnabled && selectedEar == 1 {
+                                    viewModel.setRightEqBand(index: band.index, gainDb: Float(val))
+                                } else {
+                                    viewModel.setEqBand(index: band.index, gainDb: Float(val))
+                                }
+                            }
                         ),
                         in: -12...12,
                         step: 0.5
@@ -124,7 +155,7 @@ struct EqualizerView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }

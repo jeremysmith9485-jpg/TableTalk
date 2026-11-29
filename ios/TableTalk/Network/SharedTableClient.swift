@@ -1,12 +1,16 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+#if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 enum QrCodeGenerator {
     private static let context = CIContext()
 
-    static func generate(from string: String) -> UIImage? {
+    static func generate(from string: String) -> PlatformImage? {
         guard let data = string.data(using: .utf8) else { return nil }
         let filter = CIFilter.qrCodeGenerator()
         filter.setValue(data, forKey: "inputMessage")
@@ -14,7 +18,11 @@ enum QrCodeGenerator {
         guard let outputImage = filter.outputImage else { return nil }
         let transformed = outputImage.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
         guard let cgImage = context.createCGImage(transformed, from: transformed.extent) else { return nil }
+        #if os(iOS)
         return UIImage(cgImage: cgImage)
+        #elseif os(macOS)
+        return NSImage(cgImage: cgImage, size: NSSize(width: transformed.extent.width, height: transformed.extent.height))
+        #endif
     }
 }
 

@@ -15,8 +15,12 @@
         _micGainDb = 12.0f;
         _voiceGainDb = 10.0f;
         _noiseReductionPercent = 65;
+        _compressorPercent = 40;
+        _wdrcEnabled = NO;
         _stereoBalancePercent = 0;
         _eqGains = @[@(-8.0), @(-2.0), @(-4.0), @(4.0), @(7.0), @(3.0)];
+        _perEarEqEnabled = NO;
+        _rightEqGains = @[@(-8.0), @(-2.0), @(-4.0), @(4.0), @(7.0), @(3.0)];
         _btKeepAwakeCarrier = NO;
         _zeroBacklogDrain = YES;
         _feedbackGuardActive = NO;
@@ -28,6 +32,13 @@
         _ancPhaseDeg = 0.0f;
         _ancCutoffHz = 260.0f;
         _ancMuteVoice = NO;
+        _ancCalibrated = NO;
+        NSMutableArray<NSNumber*>* ir = [NSMutableArray arrayWithCapacity:32];
+        [ir addObject:@(1.0)];
+        for (int i = 1; i < 32; ++i) [ir addObject:@(0.0)];
+        _ancSecondaryIr = [ir copy];
+        _neuralVoiceLock = YES;
+        _beamformingEnabled = YES;
     }
     return self;
 }
@@ -56,10 +67,17 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     cpp.micGainDb = p.micGainDb;
     cpp.voiceGainDb = p.voiceGainDb;
     cpp.noiseReductionPercent = p.noiseReductionPercent;
+    cpp.compressorPercent = p.compressorPercent;
+    cpp.wdrcEnabled = p.wdrcEnabled;
     cpp.stereoBalancePercent = p.stereoBalancePercent;
     const NSUInteger count = std::min<NSUInteger>(p.eqGains.count, 6);
     for (NSUInteger i = 0; i < count; ++i) {
         cpp.eqGains[i] = p.eqGains[i].floatValue;
+    }
+    cpp.perEarEqEnabled = p.perEarEqEnabled;
+    const NSUInteger rCount = std::min<NSUInteger>(p.rightEqGains.count, 6);
+    for (NSUInteger i = 0; i < rCount; ++i) {
+        cpp.rightEqGains[i] = p.rightEqGains[i].floatValue;
     }
     cpp.btKeepAwakeCarrier = p.btKeepAwakeCarrier;
     cpp.zeroBacklogDrain = p.zeroBacklogDrain;
@@ -72,6 +90,13 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     cpp.ancPhaseDeg = p.ancPhaseDeg;
     cpp.ancCutoffHz = p.ancCutoffHz;
     cpp.ancMuteVoice = p.ancMuteVoice;
+    cpp.ancCalibrated = p.ancCalibrated;
+    const NSUInteger irCount = std::min<NSUInteger>(p.ancSecondaryIr.count, tabletalk::DspParams::kAncIrTaps);
+    for (NSUInteger i = 0; i < irCount; ++i) {
+        cpp.ancSecondaryIr[i] = p.ancSecondaryIr[i].floatValue;
+    }
+    cpp.neuralVoiceLock = p.neuralVoiceLock;
+    cpp.beamformingEnabled = p.beamformingEnabled;
     return cpp;
 }
 
@@ -180,6 +205,7 @@ static tabletalk::DspParams ToCppParams(TableTalkDspParamsObjC* p) {
     obj.gateAttenuationDb = t.gateAttenuationDb;
     obj.noiseFloorDb = t.noiseFloorDb;
     obj.ancLockDb = t.ancLockDb;
+    obj.compGainReductionDb = t.compGainReductionDb;
     obj.isClipping = t.isClipping;
     obj.feedbackGuardClamped = t.feedbackGuardClamped;
 

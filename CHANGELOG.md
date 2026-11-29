@@ -1,8 +1,24 @@
 # TableTalk Changelog
 
-Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`) and `ios/TableTalk.xcodeproj` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
+Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`) and `ios/project.yml` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
+
+## v0.2.0 (Build 12)
+- **Shared C++17 DSP Core (`core/dsp/`) & Cross-Platform SIMD (`TableTalkSimd.h`)**:
+  - Extracted `TableTalkDsp.h/.cpp` into `core/dsp/` with portable `ARM NEON` (`__aarch64__`) and `x86_64 AVX2/FMA` (`__AVX2__`) intrinsics and standalone `CMake` + `CTest` verification (`dsp_core_test.cpp`).
+- **1-Tap `FxNLMS` Headphone ANC Calibration Sweep (`0.0 ms` Runtime Latency)**:
+  - Added 3-second `45–450 Hz` logarithmic chirp (`AncCalibrator.kt`) and regularized Toeplitz Wiener deconvolver recovering each earbud pair's 32-tap sub-rate secondary path IR $\hat{S}(z)$, feeding Filtered-X NLMS (`+10.76 dB` verified gain over uncalibrated NLMS on dispersive buds).
+- **5-Band Multiband WDRC Spike Limiting & Independent L/R Per-Ear Audiogram EQ**:
+  - Upgraded the compressor to per-band LR4 spike limiting (clamps `5 kHz` silverware clinks by `>= 10 dB` with `< 0.6 dB` simultaneous `1.2 kHz` speech ducking), optional soft-consonant WDRC lift, and independent Left/Right 6-band EQ in Android Oboe stereo, Desktop, iOS, and macOS.
+- **Native Windows, Linux, and macOS Universal2 Desktop Versions**:
+  - Extracted `:shared` (pure Kotlin/JVM) and `shared-ui/` (shared Compose UI) and built `:desktop` (`WasapiAsioEngine.cpp` WASAPI `IAudioClient3` Shared Raw / Exclusive / dynamic ASIO + `PipeWireAlsaEngine.cpp` `64/48000` RT + `"TableTalk Denoised Mic"` PipeWire source + ALSA mmap fallback + `javax.sound.sampled` fallback) and `TableTalkMac` (`MacCoreAudioEngine.mm` `AUHAL` + `HogMode` + `MenuBarExtra`).
+- **Optional Hybrid On-Device Neural Voice Focus (`ProcessingMode.NEURAL_FOCUS`)**:
+  - Added streaming `5.33 ms` `512/256` `sqrt(Hann)` STFT + 24-band ERB GRU-lite spectral mask and primary-speaker pitch-comb lock (`F0*` in `85–320 Hz`) while keeping `LOW_LATENCY`, `DEEP_DENOISE`, `KARAOKE`, and `AdaptiveAncCanceller` at `0.0 ms`.
+- **Multi-Mic Beamforming, Dugan Automixer & 5-OS CI**:
+  - Added 24-tap `StereoBeamformer` (Griffiths-Jim broadside + API 29+ `MIC_DIRECTION_TOWARDS_USER`), `DuganAutomixer` (`0xA3` multi-sender framing keeping total mix gain $\le 1.0$), and 5-job GitHub Actions workflow (`dsp-core-ctest`, `android`, `windows`, `linux`, `apple`).
 
 ## v0.1.1 (Build 11)
+- **Fast-Attack Spike Compressor (`compressorPercent`: `0–100%`)** across Android & iOS:
+  - **Dual-Envelope Zero-Lookahead Peak Tamer** ([TableTalkDsp.cpp](app/src/main/cpp/TableTalkDsp.cpp), [DspProcessor.kt](app/src/main/java/com/tabletalk/app/audio/DspProcessor.kt), [AmplifierSection.kt](app/src/main/java/com/tabletalk/app/ui/screens/AmplifierSection.kt), [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift)): Adds a dedicated **Spike Compressor** slider (default `40%`, bypassed in `UNPROCESSED` and defaulted to `0%` in Karaoke) combining a `0.12 ms / 16 ms` fast peak follower with a slew-guarded `85 ms / 140 ms` sustained envelope and continuous soft knee (`-6` to `-22 dBFS` threshold, `1.6:1` to `12:1` ratio) plus live `compGainReductionDb` clamping telemetry to suppress silverware clanks, coughs, and loud shouts without punching ducking holes in quiet speech.
 - **Tunable Headphone Active Noise Cancellation (`AdaptiveAncCanceller`)** across Android & iOS:
   - **Turns Non-ANC Headphones Into Tunable ANC Headphones** ([TableTalkDsp.cpp](app/src/main/cpp/TableTalkDsp.cpp), [BiquadFilter.kt](app/src/main/java/com/tabletalk/app/audio/BiquadFilter.kt), [AmplifierSection.kt](app/src/main/java/com/tabletalk/app/ui/screens/AmplifierSection.kt), [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift)): Adds a pre-HPF low-frequency reference path (`5 Hz` DC blocker + tunable `80–600 Hz` Butterworth LPF) with **Predictive NLMS** (sub-rate `~3 kHz` 40-tap Leaky NLMS forward predictor compensating headphone hardware latency on HVAC/engine/fan harmonics), **Direct Invert** (zero-lag broadband phase inversion + `0–25 ms` delay line), and **Hybrid** mode (`72%` predictive + `28%` direct `<110 Hz` sub-bass), plus continuous `-180°..+180°` quadrature all-pass **Phase Trim**, `0–100%` **Anti-Noise Strength** (`50%` = `1×` match, `100%` = `3×`), **Pure Quiet (Mute Voice)** mode, live `ancLockDb` telemetry, and automatic speaker Feedback Guard mute.
 

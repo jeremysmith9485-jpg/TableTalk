@@ -34,16 +34,26 @@ class TableTonePreferences(context: Context) {
             } else {
                 VocalProfile.CONFERENCE.gainsDb
             }
+            val rightEqArray = json.optJSONArray("rightEqGains")
+            val rightEqGains = if (rightEqArray != null && rightEqArray.length() == 6) {
+                List(6) { idx -> rightEqArray.optDouble(idx, 0.0).toFloat().coerceIn(-12f, 12f) }
+            } else {
+                eqGains
+            }
             DspSettings(
                 captureSource = parseEnum(json.optString("captureSource"), CaptureSource.PHONE_MIC),
                 micGainDb = json.optDouble("micGainDb", 12.0).toFloat().coerceIn(-12f, 18f),
                 voiceGainDb = json.optDouble("voiceGainDb", 10.0).toFloat().coerceIn(0f, 24f),
                 noiseReductionPercent = json.optInt("noiseReductionPercent", 65).coerceIn(0, 100),
+                compressorPercent = json.optInt("compressorPercent", 40).coerceIn(0, 100),
+                wdrcEnabled = json.optBoolean("wdrcEnabled", false),
                 stereoBalancePercent = json.optInt("stereoBalancePercent", 0).coerceIn(-100, 100),
                 processingMode = ProcessingMode.fromWire(json.optString("processingMode")),
                 fidelityMode = AudioFidelityMode.fromWire(json.optString("fidelityMode")),
                 vocalProfile = parseEnum(json.optString("vocalProfile"), VocalProfile.CONFERENCE),
                 eqGains = eqGains,
+                perEarEqEnabled = json.optBoolean("perEarEqEnabled", false),
+                rightEqGains = rightEqGains,
                 btRouteProfile = parseEnum(json.optString("btRouteProfile"), BtRouteProfile.AUTO),
                 streamCodec = StreamCodec.fromWire(json.optString("streamCodec")),
                 bufferProfile = parseEnum(json.optString("bufferProfile"), BufferProfile.ULTRA_1X),
@@ -65,6 +75,17 @@ class TableTonePreferences(context: Context) {
                 ancPhaseDeg = json.optDouble("ancPhaseDeg", 0.0).toFloat().coerceIn(-180f, 180f),
                 ancCutoffHz = json.optDouble("ancCutoffHz", 260.0).toFloat().coerceIn(80f, 600f),
                 ancMuteVoice = json.optBoolean("ancMuteVoice", false),
+                ancCalibrated = json.optBoolean("ancCalibrated", false),
+                ancSecondaryIr = run {
+                    val irArr = json.optJSONArray("ancSecondaryIr")
+                    if (irArr != null && irArr.length() == 32) {
+                        List(32) { idx -> irArr.optDouble(idx, if (idx == 0) 1.0 else 0.0).toFloat().coerceIn(-4f, 4f) }
+                    } else {
+                        listOf(1.0f) + List(31) { 0.0f }
+                    }
+                },
+                neuralVoiceLock = json.optBoolean("neuralVoiceLock", true),
+                beamformingEnabled = json.optBoolean("beamformingEnabled", true),
                 darkThemeMode = json.optBoolean("darkThemeMode", false),
                 keepScreenOn = json.optBoolean("keepScreenOn", true),
                 serverOrigin = json.optString("serverOrigin", "https://tabletone.ai.studio")
@@ -78,16 +99,23 @@ class TableTonePreferences(context: Context) {
         val eqArray = JSONArray().apply {
             settings.eqGains.forEach { put(it.toDouble()) }
         }
+        val rightEqArray = JSONArray().apply {
+            settings.rightEqGains.forEach { put(it.toDouble()) }
+        }
         val json = JSONObject().apply {
             put("captureSource", settings.captureSource.name)
             put("micGainDb", settings.micGainDb.toDouble())
             put("voiceGainDb", settings.voiceGainDb.toDouble())
             put("noiseReductionPercent", settings.noiseReductionPercent)
+            put("compressorPercent", settings.compressorPercent)
+            put("wdrcEnabled", settings.wdrcEnabled)
             put("stereoBalancePercent", settings.stereoBalancePercent)
             put("processingMode", settings.processingMode.wireValue)
             put("fidelityMode", settings.fidelityMode.wireValue)
             put("vocalProfile", settings.vocalProfile.name)
             put("eqGains", eqArray)
+            put("perEarEqEnabled", settings.perEarEqEnabled)
+            put("rightEqGains", rightEqArray)
             put("btRouteProfile", settings.btRouteProfile.name)
             put("streamCodec", settings.streamCodec.wireValue)
             put("bufferProfile", settings.bufferProfile.name)
@@ -106,6 +134,15 @@ class TableTonePreferences(context: Context) {
             put("ancPhaseDeg", settings.ancPhaseDeg.toDouble())
             put("ancCutoffHz", settings.ancCutoffHz.toDouble())
             put("ancMuteVoice", settings.ancMuteVoice)
+            put("ancCalibrated", settings.ancCalibrated)
+            put(
+                "ancSecondaryIr",
+                JSONArray().apply {
+                    settings.ancSecondaryIr.take(32).forEach { put(it.toDouble()) }
+                },
+            )
+            put("neuralVoiceLock", settings.neuralVoiceLock)
+            put("beamformingEnabled", settings.beamformingEnabled)
             put("darkThemeMode", settings.darkThemeMode)
             put("keepScreenOn", settings.keepScreenOn)
             put("serverOrigin", settings.serverOrigin)

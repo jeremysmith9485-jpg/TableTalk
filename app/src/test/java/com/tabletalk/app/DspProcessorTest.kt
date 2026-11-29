@@ -1,10 +1,13 @@
 package com.tabletalk.app
 
+import com.tabletalk.app.audio.AncCalibrator
+import com.tabletalk.app.audio.BiquadFilter
 import com.tabletalk.app.audio.DspProcessor
 import com.tabletalk.app.model.AncMode
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.FilterType
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.VocalProfile
 import org.junit.Assert.assertEquals
@@ -453,6 +456,7 @@ class DspProcessorTest {
             vocalProfile = VocalProfile.FLAT,
             eqGains = VocalProfile.FLAT.gainsDb,
             noiseReductionPercent = 0,
+            compressorPercent = 0,
             voiceGainDb = 0f,
             feedbackGuardOverride = true,
         )
@@ -577,6 +581,7 @@ class DspProcessorTest {
             vocalProfile = VocalProfile.FLAT,
             eqGains = VocalProfile.FLAT.gainsDb,
             noiseReductionPercent = 100,
+            compressorPercent = 0,
             micGainDb = 0f,
             voiceGainDb = 0f,
             feedbackGuardOverride = true,
@@ -657,6 +662,7 @@ class DspProcessorTest {
             vocalProfile = VocalProfile.FLAT,
             eqGains = VocalProfile.FLAT.gainsDb,
             noiseReductionPercent = 80,
+            compressorPercent = 0,
             micGainDb = 0f,
             voiceGainDb = 0f,
             feedbackGuardOverride = true,
@@ -1058,4 +1064,480 @@ class DspProcessorTest {
             assertEquals("Expected ANC muted on phone/tablet speaker", 0f, pSpeaker.processedMono[i], 1e-5f)
         }
     }
+
+    @Test
+    fun spikeCompressor_clampsSuddenNoiseSpikeFastAndRecoversWithoutDuckingSpeech() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+
+        data class SpikeResult(
+            val leadingPeak: Float,
+            val settledPeak: Float,
+            val maxGr: Float,
+            val tailRms: Float,
+        )
+
+        fun runSpikeScenario(compPercent: Int): SpikeResult {
+            val proc = DspProcessor(maxBlockFrames = block)
+            val settings = DspSettings(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.HIFI_STEREO,
+                vocalProfile = VocalProfile.FLAT,
+                eqGains = VocalProfile.FLAT.gainsDb,
+                noiseReductionPercent = 0,
+                compressorPercent = compPercent,
+                micGainDb = 0f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            )
+
+            var leadingPeak = 0f
+            var settledPeak = 0f
+            var maxSpikeGr = 0f
+            var tailSq = 0.0
+            var tailCount = 0
+
+            val totalBlocks = 40 // 12 steady speech + 3 sudden spike + 25 steady speech (~107 ms)
+            for (b in 0 until totalBlocks) {
+                val isSpike = b in 12..14
+                val amp = if (isSpike) 0.70 else 0.10
+                val freq = if (isSpike) 2400.0 else 1000.0
+                val buf = FloatArray(block) { i ->
+                    val t = (b * block + i) / sr.toDouble()
+                    (amp * sin(2.0 * PI * freq * t)).toFloat()
+                }
+                val metrics = proc.processBlock(
+                    inputMono = buf,
+                    frameCount = block,
+                    outputStereoInterleaved = outStereo,
+                    settings = settings,
+                    captureSource = CaptureSource.PHONE_MIC,
+                    headphonesConnected = true,
+                    sampleRate = sr,
+                )
+                if (isSpike) {
+                    if (metrics.compGainReductionDb > maxSpikeGr) maxSpikeGr = metrics.compGainReductionDb
+                    for (i in 0 until block) {
+                        val a = abs(proc.processedMono[i])
+                        if (a > leadingPeak) leadingPeak = a
+                        if (b >= 13 && a > settledPeak) settledPeak = a
+                    }
+                } else if (b >= 35) {
+                    for (i in 0 until block) {
+                        val s = proc.processedMono[i].toDouble()
+                        tailSq += s * s
+                        tailCount++
+                    }
+                }
+            }
+            val tailRms = kotlin.math.sqrt(tailSq / kotlin.math.max(1, tailCount)).toFloat()
+            return SpikeResult(leadingPeak, settledPeak, maxSpikeGr, tailRms)
+        }
+
+        val res0 = runSpikeScenario(0)
+        val res40 = runSpikeScenario(40)
+        val res85 = runSpikeScenario(85)
+
+        assertEquals(0f, res0.maxGr, 1e-4f)
+        assertTrue(
+            "Expected monotonic settled spike peak reduction (0%=${res0.settledPeak}, 40%=${res40.settledPeak}, 85%=${res85.settledPeak})",
+            res85.settledPeak < res40.settledPeak && res40.settledPeak < res0.settledPeak,
+        )
+        val leadingCutDb = 20.0 * kotlin.math.log10(res0.leadingPeak.toDouble() / kotlin.math.max(1e-6, res85.leadingPeak.toDouble()))
+        assertTrue("Expected >= 4.5 dB immediate 0.10 ms leading-edge spike shaving at 85%, got $leadingCutDb dB", leadingCutDb >= 4.5)
+        val settledCutDb = 20.0 * kotlin.math.log10(res0.settledPeak.toDouble() / kotlin.math.max(1e-6, res85.settledPeak.toDouble()))
+        assertTrue("Expected >= 10.0 dB settled spike peak clamping at 85%, got $settledCutDb dB", settledCutDb >= 10.0)
+        assertTrue("Expected reported compGainReductionDb >= 10.0 dB, got ${res85.maxGr} dB", res85.maxGr >= 10.0f)
+
+        val recoveryDiffDb = abs(20.0 * kotlin.math.log10(res85.tailRms.toDouble() / kotlin.math.max(1e-6, res0.tailRms.toDouble())))
+        assertTrue(
+            "Expected post-spike speech recovery within 1.5 dB of un-compressed, got $recoveryDiffDb dB",
+            recoveryDiffDb < 1.5,
+        )
+    }
+
+    @Test
+    fun ancFxNlmsCalibration_outperformsUncalibratedNlmsOnDispersiveEarbud() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+
+        // Simulated non-ANC earbud acoustic path: 4.0 ms latency + 95 Hz high-pass resonance + 180 Hz all-pass phase shift
+        fun simulateEarbudPlant(input: FloatArray): FloatArray {
+            val delaySamples = (0.0040f * sr).toInt()
+            val ring = FloatArray(delaySamples + 1)
+            var idx = 0
+            val hp = BiquadFilter().apply { configure(FilterType.HIGHPASS, 95.0, sr.toDouble(), q = 1.35) }
+            val ap = BiquadFilter().apply { configure(FilterType.ALLPASS, 180.0, sr.toDouble(), q = 1.1) }
+            val out = FloatArray(input.size)
+            for (i in input.indices) {
+                ring[idx] = input[i]
+                val delayed = ring[(idx + 1) % ring.size]
+                idx = (idx + 1) % ring.size
+                out[i] = ap.process(hp.process(delayed)) * 0.85f
+            }
+            return out
+        }
+
+        val chirp = AncCalibrator.generateLogChirp(sr)
+        val recordedChirp = simulateEarbudPlant(chirp)
+        val calRes = AncCalibrator.estimateSecondaryPath(recordedChirp, chirp, sr, cutoffHz = 400f)
+        assertTrue("Expected calibration to succeed: ${calRes.exceptionOrNull()}", calRes.isSuccess)
+        val cal = calRes.getOrThrow()
+        assertEquals(32, cal.secondaryIr.size)
+
+        // Generate 3.0 seconds of 85 + 170 + 255 Hz engine/HVAC drone
+        val totalSamples = sr * 3
+        val drone = FloatArray(totalSamples) { i ->
+            val t = i.toDouble() / sr
+            (0.14 * sin(2.0 * PI * 85.0 * t) +
+                0.09 * sin(2.0 * PI * 170.0 * t) +
+                0.05 * sin(2.0 * PI * 255.0 * t)).toFloat()
+        }
+
+        fun runAncWithPlant(calibrated: Boolean): Double {
+            val proc = DspProcessor(maxBlockFrames = block)
+            val settings = DspSettings(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.HIFI_STEREO,
+                noiseReductionPercent = 65,
+                compressorPercent = 0,
+                micGainDb = 0f,
+                voiceGainDb = 0f,
+                ancEnabled = true,
+                ancMode = AncMode.PREDICTIVE,
+                ancStrengthPercent = 50,
+                ancDelayMs = if (calibrated) cal.measuredDelayMs else 0f,
+                ancPhaseDeg = 0f,
+                ancCutoffHz = 400f,
+                ancMuteVoice = true,
+                ancCalibrated = calibrated,
+                ancSecondaryIr = if (calibrated) cal.secondaryIr else AncCalibrator.defaultSecondaryIr(),
+                feedbackGuardOverride = true,
+            )
+            val antiNoise = FloatArray(totalSamples)
+            var pos = 0
+            val chunk = FloatArray(block)
+            while (pos < totalSamples) {
+                val n = kotlin.math.min(block, totalSamples - pos)
+                System.arraycopy(drone, pos, chunk, 0, n)
+                if (n < block) chunk.fill(0f, n, block)
+                proc.processBlock(chunk, n, outStereo, settings, CaptureSource.PHONE_MIC, true, sr)
+                System.arraycopy(proc.processedMono, 0, antiNoise, pos, n)
+                pos += n
+            }
+            val atEar = simulateEarbudPlant(antiNoise)
+            val startEval = (totalSamples * 2) / 3
+            var inSq = 0.0
+            var errSq = 0.0
+            for (i in startEval until totalSamples) {
+                val d = drone[i].toDouble()
+                val e = d + atEar[i].toDouble()
+                inSq += d * d
+                errSq += e * e
+            }
+            return 10.0 * kotlin.math.log10(inSq / kotlin.math.max(1e-12, errSq))
+        }
+
+        val uncalDb = runAncWithPlant(calibrated = false)
+        val calDb = runAncWithPlant(calibrated = true)
+        val gainOverUncalDb = calDb - uncalDb
+        assertTrue(
+            "Expected >= 8.0 dB deeper cancellation with calibrated FxNLMS than uncalibrated NLMS (uncal=$uncalDb dB, cal=$calDb dB, gain=$gainOverUncalDb dB)",
+            gainOverUncalDb >= 8.0,
+        )
+    }
+
+    @Test
+    fun multibandWdrcLimiter_clamps5kHzClinkWithoutDuckingSimultaneous1200HzSpeech() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+
+        fun measureSimultaneousClink(compPercent: Int): Pair<Double, Double> {
+            val proc = DspProcessor(maxBlockFrames = block)
+            val settings = DspSettings(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.HIFI_STEREO,
+                vocalProfile = VocalProfile.FLAT,
+                eqGains = VocalProfile.FLAT.gainsDb,
+                noiseReductionPercent = 0,
+                compressorPercent = compPercent,
+                micGainDb = 0f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            )
+            var speechSq = 0.0
+            var clinkSq = 0.0
+            // 20 blocks warm-up of 1.2 kHz speech + 20 blocks with 5 kHz silverware clink superimposed
+            for (b in 0 until 40) {
+                val hasClink = b >= 20
+                val inBuf = FloatArray(block) { i ->
+                    val t = (b * block + i) / sr.toDouble()
+                    val speech = 0.10 * sin(2.0 * PI * 1200.0 * t)
+                    val clink = if (hasClink) 0.70 * sin(2.0 * PI * 5000.0 * t) else 0.0
+                    (speech + clink).toFloat()
+                }
+                proc.processBlock(inBuf, block, outStereo, settings, CaptureSource.PHONE_MIC, true, sr)
+                if (b in 25 until 35) {
+                    var c1 = 0.0; var s1 = 0.0
+                    var c5 = 0.0; var s5 = 0.0
+                    for (i in 0 until block) {
+                        val t = (b * block + i) / sr.toDouble()
+                        val y = proc.processedMono[i].toDouble()
+                        c1 += y * kotlin.math.cos(2.0 * PI * 1200.0 * t)
+                        s1 += y * sin(2.0 * PI * 1200.0 * t)
+                        c5 += y * kotlin.math.cos(2.0 * PI * 5000.0 * t)
+                        s5 += y * sin(2.0 * PI * 5000.0 * t)
+                    }
+                    speechSq += c1 * c1 + s1 * s1
+                    clinkSq += c5 * c5 + s5 * s5
+                }
+            }
+            return speechSq to clinkSq
+        }
+
+        val (spOff, clOff) = measureSimultaneousClink(0)
+        val (spOn, clOn) = measureSimultaneousClink(85)
+        val clinkCutDb = 10.0 * kotlin.math.log10(clOff / kotlin.math.max(1e-12, clOn))
+        val speechDipDb = abs(10.0 * kotlin.math.log10(spOff / kotlin.math.max(1e-12, spOn)))
+        assertTrue("Expected >= 10.0 dB 5 kHz spike clamp, got $clinkCutDb dB", clinkCutDb >= 10.0)
+        assertTrue("Expected < 0.6 dB dip on simultaneous 1.2 kHz speech, got $speechDipDb dB", speechDipDb < 0.6)
+
+        // Verify optional WDRC lifts quiet -42 dBFS 2.5 kHz consonant speech by >= +2.5 dB
+        fun runQuietSpeech(wdrc: Boolean): Double {
+            val proc = DspProcessor(maxBlockFrames = block)
+            val settings = DspSettings(
+                processingMode = ProcessingMode.LOW_LATENCY,
+                fidelityMode = AudioFidelityMode.HIFI_STEREO,
+                vocalProfile = VocalProfile.FLAT,
+                eqGains = VocalProfile.FLAT.gainsDb,
+                noiseReductionPercent = 0,
+                compressorPercent = 0,
+                wdrcEnabled = wdrc,
+                micGainDb = 0f,
+                voiceGainDb = 0f,
+                feedbackGuardOverride = true,
+            )
+            var outSq = 0.0
+            for (b in 0 until 120) {
+                val buf = FloatArray(block) { i ->
+                    val t = (b * block + i) / sr.toDouble()
+                    val mod = 0.4 + 0.6 * sin(2.0 * PI * 4.0 * t)
+                    (0.012 * mod * sin(2.0 * PI * 2500.0 * t)).toFloat()
+                }
+                proc.processBlock(buf, block, outStereo, settings, CaptureSource.PHONE_MIC, true, sr)
+                if (b >= 90) {
+                    for (i in 0 until block) {
+                        val y = proc.processedMono[i].toDouble()
+                        outSq += y * y
+                    }
+                }
+            }
+            return outSq
+        }
+        val wdrcGainDb = 10.0 * kotlin.math.log10(runQuietSpeech(true) / kotlin.math.max(1e-12, runQuietSpeech(false)))
+        assertTrue("Expected WDRC soft-speech lift >= 2.5 dB at -42 dBFS, got $wdrcGainDb dB", wdrcGainDb >= 2.5)
+    }
+
+    @Test
+    fun perEarAudiogramEq_shapesLeftAndRightChannelsIndependently() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+        val proc = DspProcessor(maxBlockFrames = block)
+        val settings = DspSettings(
+            processingMode = ProcessingMode.LOW_LATENCY,
+            fidelityMode = AudioFidelityMode.HIFI_STEREO,
+            vocalProfile = VocalProfile.CUSTOM,
+            eqGains = listOf(0f, 0f, 0f, 0f, 9f, 0f),
+            perEarEqEnabled = true,
+            rightEqGains = listOf(0f, 0f, 0f, 0f, -9f, 0f),
+            noiseReductionPercent = 0,
+            compressorPercent = 0,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            feedbackGuardOverride = true,
+        )
+
+        var leftSq = 0.0
+        var rightSq = 0.0
+        for (b in 0 until 40) {
+            val buf = FloatArray(block) { i ->
+                val t = (b * block + i) / sr.toDouble()
+                (0.08 * sin(2.0 * PI * 2500.0 * t)).toFloat()
+            }
+            proc.processBlock(buf, block, outStereo, settings, CaptureSource.PHONE_MIC, true, sr)
+            if (b >= 25) {
+                for (i in 0 until block) {
+                    val l = outStereo[i * 2].toDouble()
+                    val r = outStereo[i * 2 + 1].toDouble()
+                    leftSq += l * l
+                    rightSq += r * r
+                }
+            }
+        }
+        val diffDb = 10.0 * kotlin.math.log10(leftSq / kotlin.math.max(1e-12, rightSq))
+        assertTrue("Expected independent L/R EQ difference >= 14.0 dB at 2.5 kHz, got $diffDb dB", diffDb >= 14.0)
+    }
+
+    @Test
+    fun neuralFocusMode_isolatesTargetVoiceFromCompetingTalkerUnder10msLag() {
+        val sr = 48000
+        val block = 128
+        val outStereo = FloatArray(block * 2)
+
+        // 1. Verify algorithmic group delay <= 480 samples (<= 10.0 ms @ 48 kHz)
+        val lagProc = DspProcessor(maxBlockFrames = block)
+        val lagSettings = DspSettings(
+            processingMode = ProcessingMode.NEURAL_FOCUS,
+            fidelityMode = AudioFidelityMode.HIFI_STEREO,
+            vocalProfile = VocalProfile.FLAT,
+            eqGains = VocalProfile.FLAT.gainsDb,
+            noiseReductionPercent = 0,
+            compressorPercent = 0,
+            neuralVoiceLock = false,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            feedbackGuardOverride = true,
+        )
+        val impulseTotal = 1024
+        val impOut = FloatArray(impulseTotal)
+        var cursor = 0
+        for (b in 0 until impulseTotal / block) {
+            val inBuf = FloatArray(block) { i -> if (b == 0 && i == 20) 0.5f else 0f }
+            lagProc.processBlock(inBuf, block, outStereo, lagSettings, CaptureSource.PHONE_MIC, true, sr)
+            System.arraycopy(lagProc.processedMono, 0, impOut, cursor, block)
+            cursor += block
+        }
+        var peakIdx = 0
+        var peakVal = 0f
+        for (i in impOut.indices) {
+            if (abs(impOut[i]) > peakVal) {
+                peakVal = abs(impOut[i])
+                peakIdx = i
+            }
+        }
+        val lagSamples = peakIdx - 20
+        assertTrue("Expected NEURAL_FOCUS peak impulse lag in [128..480] samples, got $lagSamples", lagSamples in 128..480)
+
+        // 2. Verify F0* pitch lock boosts 135 Hz foreground talker vs 215 Hz competing talker by >= +6.0 dB SIR
+        val focusProc = DspProcessor(maxBlockFrames = block)
+        val focusSettings = DspSettings(
+            processingMode = ProcessingMode.NEURAL_FOCUS,
+            fidelityMode = AudioFidelityMode.HIFI_STEREO,
+            vocalProfile = VocalProfile.FLAT,
+            eqGains = VocalProfile.FLAT.gainsDb,
+            noiseReductionPercent = 85,
+            compressorPercent = 0,
+            neuralVoiceLock = true,
+            micGainDb = 0f,
+            voiceGainDb = 0f,
+            feedbackGuardOverride = true,
+        )
+
+        fun synthHarmonicTalker(t: Double, f0: Double, maxHarm: Int, env: Double): Double {
+            var s = 0.0
+            for (h in 1..maxHarm) {
+                s += (1.0 / (0.6 + 0.35 * h)) * sin(2.0 * PI * (f0 * h) * t)
+            }
+            return env * 0.055 * s
+        }
+
+        fun dftToneEnergy(buf: List<Double>, freqHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (i in buf.indices) {
+                val ph = 2.0 * PI * freqHz * i / sr.toDouble()
+                c += buf[i] * kotlin.math.cos(ph)
+                s += buf[i] * sin(ph)
+            }
+            return c * c + s * s
+        }
+
+        val targetHarmFreqs = doubleArrayOf(270.0, 405.0, 540.0, 810.0, 945.0, 1080.0, 1215.0)
+        val interfHarmFreqs = doubleArrayOf(215.0, 430.0, 645.0, 860.0, 1290.0, 1505.0, 1720.0)
+
+        val mixIn = ArrayList<Double>(24000)
+        val mixOut = ArrayList<Double>(24000)
+        val totalBlocks = (sr / block) // 1.0 second total: 0..0.35s foreground target alone, 0.35..1.0s both talkers
+        val lockBlocks = (0.35 * sr / block).toInt()
+        for (b in 0 until totalBlocks) {
+            val inBuf = FloatArray(block) { i ->
+                val idx = b * block + i
+                val t = idx / sr.toDouble()
+                val modT = 0.65 + 0.35 * sin(2.0 * PI * 3.5 * t)
+                val target = synthHarmonicTalker(t, 135.0, 10, modT)
+                val interf = if (b >= lockBlocks) synthHarmonicTalker(t, 215.0, 9, 0.70 + 0.30 * sin(2.0 * PI * 4.2 * t + 1.1)) else 0.0
+                (target + interf).toFloat()
+            }
+            focusProc.processBlock(inBuf, block, outStereo, focusSettings, CaptureSource.PHONE_MIC, true, sr)
+            if (b >= lockBlocks + 16) {
+                for (i in 0 until block) {
+                    mixIn.add(inBuf[i].toDouble())
+                    mixOut.add(focusProc.processedMono[i].toDouble())
+                }
+            }
+        }
+
+        val inTarget = targetHarmFreqs.sumOf { dftToneEnergy(mixIn, it) }
+        val inInterf = interfHarmFreqs.sumOf { dftToneEnergy(mixIn, it) }
+        val outTarget = targetHarmFreqs.sumOf { dftToneEnergy(mixOut, it) }
+        val outInterf = interfHarmFreqs.sumOf { dftToneEnergy(mixOut, it) }
+
+        val inSirDb = 10.0 * kotlin.math.log10(inTarget / kotlin.math.max(1e-12, inInterf))
+        val outSirDb = 10.0 * kotlin.math.log10(outTarget / kotlin.math.max(1e-12, outInterf))
+        val sirGainDb = outSirDb - inSirDb
+        assertTrue(
+            "Expected NEURAL_FOCUS + F0* pitch lock SIR gain >= +6.0 dB vs competing 215 Hz talker, got $sirGainDb dB (in=$inSirDb, out=$outSirDb)",
+            sirGainDb >= 6.0,
+        )
+    }
+
+    @Test
+    fun stereoBeamformer_preservesOnAxisSpeechAndNullsOffAxisInterferer() {
+        val sr = 48000
+        val frames = 16384
+        val proc = DspProcessor(maxBlockFrames = frames)
+
+        // 1. On-axis target speech (L == R) must pass within +-0.5 dB
+        val onAxis = FloatArray(frames) { i ->
+            val t = i / sr.toDouble()
+            (0.15 * sin(2.0 * PI * 650.0 * t) + 0.08 * sin(2.0 * PI * 1400.0 * t)).toFloat()
+        }
+        val monoOnAxis = FloatArray(frames)
+        proc.processStereoInputToMono(onAxis, onAxis, monoOnAxis, frames, beamformingEnabled = true)
+        var inOnSq = 0.0
+        var outOnSq = 0.0
+        for (i in 4096 until frames) {
+            inOnSq += onAxis[i] * onAxis[i]
+            outOnSq += monoOnAxis[i] * monoOnSqSafe(monoOnAxis[i])
+        }
+        val onDiffDb = abs(10.0 * kotlin.math.log10(inOnSq / kotlin.math.max(1e-12, outOnSq)))
+        assertTrue("Expected on-axis signal within +-0.5 dB, got $onDiffDb dB", onDiffDb <= 0.5)
+
+        // 2. Off-axis interferer (3-sample TDOA + head shadow between L and R)
+        val offSrc = FloatArray(frames) { i ->
+            val t = i / sr.toDouble()
+            (0.20 * sin(2.0 * PI * 900.0 * t) + 0.14 * sin(2.0 * PI * 1750.0 * t)).toFloat()
+        }
+        val offRight = FloatArray(frames) { i -> if (i >= 3) (0.85f * offSrc[i - 3]) else 0f }
+        val unbeamformed = FloatArray(frames)
+        val beamformed = FloatArray(frames)
+        proc.processStereoInputToMono(offSrc, offRight, unbeamformed, frames, beamformingEnabled = false)
+        proc.reset()
+        proc.processStereoInputToMono(offSrc, offRight, beamformed, frames, beamformingEnabled = true)
+
+        var unSq = 0.0
+        var bmSq = 0.0
+        for (i in 8192 until frames) {
+            unSq += unbeamformed[i] * unbeamformed[i]
+            bmSq += beamformed[i] * beamformed[i]
+        }
+        val offNullDb = 10.0 * kotlin.math.log10(unSq / kotlin.math.max(1e-12, bmSq))
+        assertTrue("Expected off-axis sidelobe cancellation >= 8.0 dB, got $offNullDb dB", offNullDb >= 8.0)
+    }
+
+    private fun monoOnSqSafe(v: Float): Double = v.toDouble()
 }

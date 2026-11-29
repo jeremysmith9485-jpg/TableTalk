@@ -36,7 +36,7 @@ struct AmplifierView: View {
         }
         .tint(.teal)
         .padding()
-        .background(isKaraoke ? Color.teal.opacity(0.12) : Color(.secondarySystemBackground))
+        .background(isKaraoke ? Color.teal.opacity(0.12) : Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -91,7 +91,7 @@ struct AmplifierView: View {
             .animation(.easeOut(duration: 0.08), value: viewModel.spectrumBins)
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -129,7 +129,7 @@ struct AmplifierView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -148,7 +148,7 @@ struct AmplifierView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -206,6 +206,50 @@ struct AmplifierView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+
+            let compEnabled = (s.processingMode != .unprocessed)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Spike Compressor")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    let grSuffix = (compEnabled && s.compressorPercent > 0 && t.compGainReductionDb >= 0.5)
+                        ? String(format: " (-%.1f dB)", t.compGainReductionDb)
+                        : ""
+                    Text(!compEnabled ? "Bypassed" : (s.compressorPercent == 0 ? "Off" : "\(s.compressorPercent)%\(grSuffix)"))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(!compEnabled ? .secondary : (t.compGainReductionDb >= 3.0 ? .orange : .teal))
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(s.compressorPercent) },
+                        set: { val in viewModel.updateSettings { $0.compressorPercent = Int(val) } }
+                    ),
+                    in: 0...100,
+                    step: 5
+                )
+                .tint(.teal)
+                .disabled(!compEnabled)
+                Text("0.05 ms 5-band zero-ducking peak tamer · clamps clanks without dipping speech")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            let wdrcAllowed = (s.processingMode != .unprocessed && s.processingMode != .karaoke)
+            Toggle(isOn: Binding(
+                get: { s.wdrcEnabled && wdrcAllowed },
+                set: { enabled in viewModel.updateSettings { $0.wdrcEnabled = enabled } }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Soft Speech Lift (5-Band WDRC)")
+                        .font(.caption.weight(.semibold))
+                    Text("0.0 ms lift on soft consonants without raising room rumble")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(.teal)
+            .disabled(!wdrcAllowed)
 
             let nrEnabled = (s.processingMode != .unprocessed && s.processingMode != .karaoke)
             VStack(alignment: .leading, spacing: 4) {
@@ -315,6 +359,11 @@ struct AmplifierView: View {
                             Text("Latency Match")
                                 .font(.caption.weight(.semibold))
                             Spacer()
+                            Button("Sync HW Delay") {
+                                viewModel.syncAncDelayToHardware()
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .buttonStyle(.borderless)
                             Text(String(format: "%.1f ms", s.ancDelayMs))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.teal)
@@ -380,7 +429,7 @@ struct AmplifierView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -403,6 +452,15 @@ struct AmplifierView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            if s.processingMode == .neuralFocus {
+                Toggle("Lock Primary Speaker Pitch (F0*)", isOn: Binding(
+                    get: { s.neuralVoiceLock },
+                    set: { locked in viewModel.updateSettings { $0.neuralVoiceLock = locked } }
+                ))
+                .font(.caption.weight(.semibold))
+                .tint(.teal)
+            }
+
             Picker("Fidelity Mode", selection: Binding(
                 get: { s.fidelityMode },
                 set: { mode in viewModel.updateSettings { $0.fidelityMode = mode } }
@@ -424,7 +482,7 @@ struct AmplifierView: View {
             .pickerStyle(.segmented)
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -438,7 +496,7 @@ struct AmplifierView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(Color(.tertiarySystemBackground))
+        .background(Color.ttTertiaryBackground)
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
@@ -464,7 +522,7 @@ struct AmplifierView: View {
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color(.tertiarySystemBackground))
+                    Capsule().fill(Color.ttTertiaryBackground)
                     Capsule()
                         .fill(accent)
                         .frame(width: geo.size.width * CGFloat(norm))

@@ -30,9 +30,10 @@ object OboeNativeBridge {
         val isSyncFullDuplex: Boolean = false,
         val unprocessedMicUsed: Boolean = false,
         val ancLockDb: Float = 0f,
+        val compGainReductionDb: Float = 0f,
     )
 
-    private val floatScratch = FloatArray(6)
+    private val floatScratch = FloatArray(7)
     private val intScratch = IntArray(15)
 
     fun start(
@@ -54,8 +55,12 @@ object OboeNativeBridge {
         micGainDb: Float,
         voiceGainDb: Float,
         noiseReductionPercent: Int,
+        compressorPercent: Int,
+        wdrcEnabled: Boolean = false,
         stereoBalancePercent: Int,
         eqGains: FloatArray,
+        perEarEqEnabled: Boolean = false,
+        rightEqGains: FloatArray = eqGains,
         btKeepAwakeCarrier: Boolean,
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
@@ -67,6 +72,10 @@ object OboeNativeBridge {
         ancPhaseDeg: Float,
         ancCutoffHz: Float,
         ancMuteVoice: Boolean,
+        ancCalibrated: Boolean = false,
+        ancSecondaryIr: FloatArray = FloatArray(32).apply { this[0] = 1.0f },
+        neuralVoiceLock: Boolean = true,
+        beamformingEnabled: Boolean = true,
     ): Boolean = nativeStart(
         sampleRateOverride,
         bufferProfile,
@@ -86,8 +95,12 @@ object OboeNativeBridge {
         micGainDb,
         voiceGainDb,
         noiseReductionPercent,
+        compressorPercent,
+        wdrcEnabled,
         stereoBalancePercent,
         eqGains,
+        perEarEqEnabled,
+        rightEqGains,
         btKeepAwakeCarrier,
         zeroBacklogDrain,
         feedbackGuardActive,
@@ -99,6 +112,10 @@ object OboeNativeBridge {
         ancPhaseDeg,
         ancCutoffHz,
         ancMuteVoice,
+        ancCalibrated,
+        ancSecondaryIr,
+        neuralVoiceLock,
+        beamformingEnabled,
     )
 
     fun stop() = nativeStop()
@@ -111,8 +128,12 @@ object OboeNativeBridge {
         micGainDb: Float,
         voiceGainDb: Float,
         noiseReductionPercent: Int,
+        compressorPercent: Int,
+        wdrcEnabled: Boolean = false,
         stereoBalancePercent: Int,
         eqGains: FloatArray,
+        perEarEqEnabled: Boolean = false,
+        rightEqGains: FloatArray = eqGains,
         btKeepAwakeCarrier: Boolean,
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
@@ -124,6 +145,10 @@ object OboeNativeBridge {
         ancPhaseDeg: Float,
         ancCutoffHz: Float,
         ancMuteVoice: Boolean,
+        ancCalibrated: Boolean = false,
+        ancSecondaryIr: FloatArray = FloatArray(32).apply { this[0] = 1.0f },
+        neuralVoiceLock: Boolean = true,
+        beamformingEnabled: Boolean = true,
     ) = nativeUpdateParams(
         captureSource,
         processingMode,
@@ -132,8 +157,12 @@ object OboeNativeBridge {
         micGainDb,
         voiceGainDb,
         noiseReductionPercent,
+        compressorPercent,
+        wdrcEnabled,
         stereoBalancePercent,
         eqGains,
+        perEarEqEnabled,
+        rightEqGains,
         btKeepAwakeCarrier,
         zeroBacklogDrain,
         feedbackGuardActive,
@@ -145,6 +174,10 @@ object OboeNativeBridge {
         ancPhaseDeg,
         ancCutoffHz,
         ancMuteVoice,
+        ancCalibrated,
+        ancSecondaryIr,
+        neuralVoiceLock,
+        beamformingEnabled,
     )
 
     fun setBufferConfig(
@@ -205,6 +238,7 @@ object OboeNativeBridge {
             isSyncFullDuplex = isSyncFullDuplex,
             unprocessedMicUsed = unprocessedMicUsed,
             ancLockDb = floatScratch[5],
+            compGainReductionDb = floatScratch[6],
         )
     }
 
@@ -227,8 +261,12 @@ object OboeNativeBridge {
         micGainDb: Float,
         voiceGainDb: Float,
         noiseReductionPercent: Int,
+        compressorPercent: Int,
+        wdrcEnabled: Boolean,
         stereoBalancePercent: Int,
         eqGains: FloatArray,
+        perEarEqEnabled: Boolean,
+        rightEqGains: FloatArray,
         btKeepAwakeCarrier: Boolean,
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
@@ -240,6 +278,10 @@ object OboeNativeBridge {
         ancPhaseDeg: Float,
         ancCutoffHz: Float,
         ancMuteVoice: Boolean,
+        ancCalibrated: Boolean,
+        ancSecondaryIr: FloatArray,
+        neuralVoiceLock: Boolean,
+        beamformingEnabled: Boolean,
     ): Boolean
 
     private external fun nativeStop()
@@ -252,8 +294,12 @@ object OboeNativeBridge {
         micGainDb: Float,
         voiceGainDb: Float,
         noiseReductionPercent: Int,
+        compressorPercent: Int,
+        wdrcEnabled: Boolean,
         stereoBalancePercent: Int,
         eqGains: FloatArray,
+        perEarEqEnabled: Boolean,
+        rightEqGains: FloatArray,
         btKeepAwakeCarrier: Boolean,
         zeroBacklogDrain: Boolean,
         feedbackGuardActive: Boolean,
@@ -265,6 +311,10 @@ object OboeNativeBridge {
         ancPhaseDeg: Float,
         ancCutoffHz: Float,
         ancMuteVoice: Boolean,
+        ancCalibrated: Boolean,
+        ancSecondaryIr: FloatArray,
+        neuralVoiceLock: Boolean,
+        beamformingEnabled: Boolean,
     )
 
     private external fun nativeSetBufferConfig(

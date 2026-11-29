@@ -11,6 +11,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.tabletalk.app.model.AncCalibrationResult
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.BtRouteProfile
@@ -179,6 +180,7 @@ class NativeAudioEngine(private val context: Context) {
                     outputDb = -85f,
                     gateAttenuationDb = 0f,
                     ancLockDb = 0f,
+                    compGainReductionDb = 0f,
                     isClipping = false,
                     spectrumBars = List(44) { 0f },
                 )
@@ -240,8 +242,12 @@ class NativeAudioEngine(private val context: Context) {
             micGainDb = settings.micGainDb,
             voiceGainDb = settings.voiceGainDb,
             noiseReductionPercent = settings.noiseReductionPercent,
+            compressorPercent = settings.compressorPercent,
+            wdrcEnabled = settings.wdrcEnabled,
             stereoBalancePercent = settings.stereoBalancePercent,
             eqGains = settings.eqGains.toFloatArray(),
+            perEarEqEnabled = settings.perEarEqEnabled,
+            rightEqGains = settings.rightEqGains.toFloatArray(),
             btKeepAwakeCarrier = settings.btKeepAwakeCarrier,
             zeroBacklogDrain = settings.zeroBacklogDrain,
             feedbackGuardActive = feedbackGuardActive,
@@ -253,6 +259,10 @@ class NativeAudioEngine(private val context: Context) {
             ancPhaseDeg = settings.ancPhaseDeg,
             ancCutoffHz = settings.ancCutoffHz,
             ancMuteVoice = settings.ancMuteVoice,
+            ancCalibrated = settings.ancCalibrated,
+            ancSecondaryIr = settings.ancSecondaryIr.toFloatArray(),
+            neuralVoiceLock = settings.neuralVoiceLock,
+            beamformingEnabled = settings.beamformingEnabled,
         )
 
         if (!started) {
@@ -296,8 +306,12 @@ class NativeAudioEngine(private val context: Context) {
             micGainDb = settings.micGainDb,
             voiceGainDb = settings.voiceGainDb,
             noiseReductionPercent = settings.noiseReductionPercent,
+            compressorPercent = settings.compressorPercent,
+            wdrcEnabled = settings.wdrcEnabled,
             stereoBalancePercent = settings.stereoBalancePercent,
             eqGains = settings.eqGains.toFloatArray(),
+            perEarEqEnabled = settings.perEarEqEnabled,
+            rightEqGains = settings.rightEqGains.toFloatArray(),
             btKeepAwakeCarrier = settings.btKeepAwakeCarrier,
             zeroBacklogDrain = settings.zeroBacklogDrain,
             feedbackGuardActive = feedbackGuardActive,
@@ -309,6 +323,10 @@ class NativeAudioEngine(private val context: Context) {
             ancPhaseDeg = settings.ancPhaseDeg,
             ancCutoffHz = settings.ancCutoffHz,
             ancMuteVoice = settings.ancMuteVoice,
+            ancCalibrated = settings.ancCalibrated,
+            ancSecondaryIr = settings.ancSecondaryIr.toFloatArray(),
+            neuralVoiceLock = settings.neuralVoiceLock,
+            beamformingEnabled = settings.beamformingEnabled,
         )
     }
 
@@ -403,6 +421,7 @@ class NativeAudioEngine(private val context: Context) {
                 gateAttenuationDb = nativeTel.gateAttenuationDb,
                 noiseFloorDb = nativeTel.noiseFloorDb,
                 ancLockDb = nativeTel.ancLockDb,
+                compGainReductionDb = nativeTel.compGainReductionDb,
                 totalLatencyMs = est.totalMs,
                 dspQuantumMs = est.dspQuantumMs,
                 outputBufferMs = est.outputBufferMs,
@@ -503,6 +522,37 @@ class NativeAudioEngine(private val context: Context) {
             _telemetry.value = _telemetry.value.copy(
                 loopbackRunning = false,
                 lastLoopbackResult = res.getOrNull() ?: _telemetry.value.lastLoopbackResult,
+                lastError = res.exceptionOrNull()?.message,
+            )
+            onResult(res)
+            if (wasRunning) startInternal(settingsRef.get())
+        }
+    }
+
+    fun startAncCalibration(onResult: (Result<AncCalibrationResult>) -> Unit) {
+        if (_telemetry.value.ancCalibrationRunning || _telemetry.value.loopbackRunning) return
+        val wasRunning = running.get()
+
+        _telemetry.value = _telemetry.value.copy(ancCalibrationRunning = true, lastError = null)
+        lifecycleExecutor.execute {
+            if (wasRunning) stopInternal()
+
+            val settings = settingsRef.get()
+            val outInfo = detectOutputDevice(settings)
+            val sr = resolveTargetSampleRate(settings, outInfo, false).takeIf { it > 0 } ?: 48000
+            val bufFrames = settings.manualBufferFrames.takeIf { it > 0 } ?: settings.bufferProfile.defaultFrames
+            val micDevice = findPreferredBuiltInMic()
+
+            val res = loopbackTester.calibrateAncOnce(
+                sampleRate = sr,
+                bufferFrames = bufFrames,
+                preferredMic = micDevice,
+                bypassSpatializer = settings.bypassSpatializer,
+                ancCutoffHz = settings.ancCutoffHz,
+            )
+            _telemetry.value = _telemetry.value.copy(
+                ancCalibrationRunning = false,
+                lastAncConfidence = res.getOrNull()?.confidence ?: _telemetry.value.lastAncConfidence,
                 lastError = res.exceptionOrNull()?.message,
             )
             onResult(res)
@@ -828,7 +878,8 @@ class NativeAudioEngine(private val context: Context) {
         outInfo: OutputRouteInfo,
     ): LatencyEstimate {
         val safeSr = max(8000, sampleRate).toFloat()
-        val quantumMs = (burstFrames.toFloat() / safeSr) * 1000f
+        val neuralLagMs = if (settings.processingMode == com.tabletalk.app.model.ProcessingMode.NEURAL_FOCUS) 5.33f else 0f
+        val quantumMs = (burstFrames.toFloat() / safeSr) * 1000f + neuralLagMs
         val bufMs = hwMeasuredMs ?: ((bufferFrames.toFloat() / safeSr) * 1000f)
         val airMs = OboeBackendFormatter.estimateWirelessAirMs(
             isWired = outInfo.isWired,
@@ -842,7 +893,7 @@ class NativeAudioEngine(private val context: Context) {
         val codecMs = settings.streamCodec.codecFrameMs
         val spatialMs = if (!settings.bypassSpatializer) 45f else 0f
         val total = if (hwMeasuredMs != null) {
-            hwMeasuredMs + airMs + codecMs + spatialMs
+            hwMeasuredMs + neuralLagMs + airMs + codecMs + spatialMs
         } else {
             quantumMs + bufMs + airMs + codecMs + spatialMs
         }

@@ -1,10 +1,13 @@
 package com.tabletalk.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -120,9 +123,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectVocalProfile = vm::selectVocalProfile,
                     onChangeBandGain = vm::changeEqBandGain,
+                    onChangeRightBandGain = vm::changeRightEqBandGain,
                     onPlayTestChime = vm::playTestChime,
                     onMeasureLoopback = {
                         runWithPermissions(needsMic = true) { vm.measureLoopback() }
+                    },
+                    onCalibrateAnc = {
+                        runWithPermissions(needsMic = true) { vm.calibrateAnc() }
                     },
                     onApplyPixel8aPreset = vm::applyPixel8aUltraLowPreset,
                     onApplyAlexaTab8Preset = vm::applyAlexaTab8Preset,
@@ -148,6 +155,36 @@ class MainActivity : ComponentActivity() {
                     onJoinTable = vm::joinSharedTable,
                     onLeaveTable = vm::leaveSharedTable,
                     onToggleListenerMute = vm::toggleListenerMute,
+                    appVersionName = BuildConfig.VERSION_NAME,
+                    appVersionCode = BuildConfig.VERSION_CODE,
+                    onShareInvite = { roomCode, inviteUrl ->
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Join my TableTalk room ($roomCode): $inviteUrl",
+                            )
+                        }
+                        startActivity(Intent.createChooser(shareIntent, "Share Table Invite"))
+                    },
+                    onOpenBluetoothSettings = {
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        }.onFailure {
+                            Toast.makeText(this@MainActivity, "Unable to open Bluetooth settings", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onOpenBluetoothDevSettings = {
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                        }.onFailure {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Enable Developer Options in Android Settings to view BT codecs.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
                 )
             }
         }

@@ -21,6 +21,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
     case lowLatency = 1
     case deepDenoise = 2
     case karaoke = 3
+    case neuralFocus = 4
 
     var id: Int { rawValue }
 
@@ -30,6 +31,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .lowLatency: return "low_latency"
         case .deepDenoise: return "deep_denoise"
         case .karaoke: return "karaoke"
+        case .neuralFocus: return "neural_focus"
         }
     }
 
@@ -39,6 +41,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .lowLatency: return "Ultra-Low Lag"
         case .deepDenoise: return "Deep Noise"
         case .karaoke: return "Karaoke"
+        case .neuralFocus: return "Voice Focus"
         }
     }
 
@@ -48,6 +51,7 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
         case .lowLatency: return "0 ms · 5-Band Crowd Wiener"
         case .deepDenoise: return "0 ms · Deep Crowd Wiener + TNR"
         case .karaoke: return "0 ms · Clean Vocal Monitor"
+        case .neuralFocus: return "5.3 ms · Neural + Pitch Lock"
         }
     }
 
@@ -61,6 +65,8 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
             return "Dual-stage HPF, 0-ms 5-band percentile crowd Wiener suppressor (-32 dB), TNR clatter guard, and limiter."
         case .karaoke:
             return "Clean full-range voice monitor for vocal practice: 0 dB close-mic headroom, 60 Hz pop filter, no noise gate, and backing-track mixing."
+        case .neuralFocus:
+            return "Streaming 5.3 ms STFT + 24-band ERB GRU-lite spectral mask & primary-speaker pitch lock for heavy cocktail-party babble."
         }
     }
 
@@ -291,11 +297,15 @@ struct DspSettings: Codable, Equatable {
     var micGainDb: Float = 12.0
     var voiceGainDb: Float = 10.0
     var noiseReductionPercent: Int = 65
+    var compressorPercent: Int = 40
+    var wdrcEnabled: Bool = false
     var stereoBalancePercent: Int = 0
     var processingMode: ProcessingMode = .lowLatency
     var fidelityMode: AudioFidelityMode = .speechFast
     var vocalProfile: VocalProfile = .conference
     var eqGains: [Float] = VocalProfile.conference.gainsDb
+    var perEarEqEnabled: Bool = false
+    var rightEqGains: [Float] = VocalProfile.conference.gainsDb
     var btRouteProfile: BtRouteProfile = .auto
     var streamCodec: StreamCodec = .autoOptimal
     var bufferProfile: BufferProfile = .ultra1x
@@ -310,6 +320,10 @@ struct DspSettings: Codable, Equatable {
     var ancPhaseDeg: Float = 0.0
     var ancCutoffHz: Float = 260.0
     var ancMuteVoice: Bool = false
+    var ancCalibrated: Bool = false
+    var ancSecondaryIr: [Float] = [1.0] + [Float](repeating: 0.0, count: 31)
+    var neuralVoiceLock: Bool = true
+    var beamformingEnabled: Bool = true
     var zeroBacklogDrain: Bool = true
     var btKeepAwakeCarrier: Bool = false
     var darkThemeMode: Bool = false
@@ -326,11 +340,15 @@ struct DspSettings: Codable, Equatable {
         micGainDb = try c.decodeIfPresent(Float.self, forKey: .micGainDb) ?? d.micGainDb
         voiceGainDb = try c.decodeIfPresent(Float.self, forKey: .voiceGainDb) ?? d.voiceGainDb
         noiseReductionPercent = try c.decodeIfPresent(Int.self, forKey: .noiseReductionPercent) ?? d.noiseReductionPercent
+        compressorPercent = try c.decodeIfPresent(Int.self, forKey: .compressorPercent) ?? d.compressorPercent
+        wdrcEnabled = try c.decodeIfPresent(Bool.self, forKey: .wdrcEnabled) ?? d.wdrcEnabled
         stereoBalancePercent = try c.decodeIfPresent(Int.self, forKey: .stereoBalancePercent) ?? d.stereoBalancePercent
         processingMode = try c.decodeIfPresent(ProcessingMode.self, forKey: .processingMode) ?? d.processingMode
         fidelityMode = try c.decodeIfPresent(AudioFidelityMode.self, forKey: .fidelityMode) ?? d.fidelityMode
         vocalProfile = try c.decodeIfPresent(VocalProfile.self, forKey: .vocalProfile) ?? d.vocalProfile
         eqGains = try c.decodeIfPresent([Float].self, forKey: .eqGains) ?? d.eqGains
+        perEarEqEnabled = try c.decodeIfPresent(Bool.self, forKey: .perEarEqEnabled) ?? d.perEarEqEnabled
+        rightEqGains = try c.decodeIfPresent([Float].self, forKey: .rightEqGains) ?? eqGains
         btRouteProfile = try c.decodeIfPresent(BtRouteProfile.self, forKey: .btRouteProfile) ?? d.btRouteProfile
         streamCodec = try c.decodeIfPresent(StreamCodec.self, forKey: .streamCodec) ?? d.streamCodec
         bufferProfile = try c.decodeIfPresent(BufferProfile.self, forKey: .bufferProfile) ?? d.bufferProfile
@@ -345,6 +363,10 @@ struct DspSettings: Codable, Equatable {
         ancPhaseDeg = try c.decodeIfPresent(Float.self, forKey: .ancPhaseDeg) ?? d.ancPhaseDeg
         ancCutoffHz = try c.decodeIfPresent(Float.self, forKey: .ancCutoffHz) ?? d.ancCutoffHz
         ancMuteVoice = try c.decodeIfPresent(Bool.self, forKey: .ancMuteVoice) ?? d.ancMuteVoice
+        ancCalibrated = try c.decodeIfPresent(Bool.self, forKey: .ancCalibrated) ?? d.ancCalibrated
+        ancSecondaryIr = try c.decodeIfPresent([Float].self, forKey: .ancSecondaryIr) ?? d.ancSecondaryIr
+        neuralVoiceLock = try c.decodeIfPresent(Bool.self, forKey: .neuralVoiceLock) ?? d.neuralVoiceLock
+        beamformingEnabled = try c.decodeIfPresent(Bool.self, forKey: .beamformingEnabled) ?? d.beamformingEnabled
         zeroBacklogDrain = try c.decodeIfPresent(Bool.self, forKey: .zeroBacklogDrain) ?? d.zeroBacklogDrain
         btKeepAwakeCarrier = try c.decodeIfPresent(Bool.self, forKey: .btKeepAwakeCarrier) ?? d.btKeepAwakeCarrier
         darkThemeMode = try c.decodeIfPresent(Bool.self, forKey: .darkThemeMode) ?? d.darkThemeMode
@@ -361,6 +383,7 @@ struct AudioTelemetry {
     var gateAttenuationDb: Float = 0
     var noiseFloorDb: Float = -62
     var ancLockDb: Float = 0
+    var compGainReductionDb: Float = 0
     var totalLatencyMs: Float = 0
     var ioBufferMs: Float = 2.7
     var inputLatencyMs: Float = 0

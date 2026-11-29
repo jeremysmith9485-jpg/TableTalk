@@ -4,8 +4,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "0.1.1"
-val appVersionCode = 11
+val appVersionName = "0.2.0"
+val appVersionCode = 12
 
 android {
     namespace = "com.tabletalk.app"
@@ -58,6 +58,12 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main") {
+            java.srcDir("../shared-ui/src/main/kotlin")
+        }
+    }
+
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -71,6 +77,7 @@ base {
 }
 
 dependencies {
+    implementation(project(":shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -87,6 +87,11 @@ struct TabletopGuideView: View {
                 set: { val in viewModel.updateSettings({ $0.lockBuiltInMic = val }, requiresRestart: true) }
             ))
 
+            Toggle("Multi-Mic Stereo Beamforming", isOn: Binding(
+                get: { s.beamformingEnabled },
+                set: { val in viewModel.updateSettings { $0.beamformingEnabled = val } }
+            ))
+
             Toggle("Force Feedback Howl Notch Guard", isOn: Binding(
                 get: { s.feedbackGuardOverride },
                 set: { val in viewModel.updateSettings { $0.feedbackGuardOverride = val } }
@@ -96,9 +101,35 @@ struct TabletopGuideView: View {
                 get: { s.keepScreenOn },
                 set: { val in viewModel.updateSettings { $0.keepScreenOn = val } }
             ))
+
+            #if os(macOS)
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("macOS CoreAudio Devices")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("Refresh") { viewModel.refreshMacDevices() }
+                        .font(.caption)
+                }
+                Picker("Input Mic", selection: $viewModel.selectedMacInputId) {
+                    Text("System Default").tag(UInt32(0))
+                    ForEach(viewModel.macInputDevices, id: \.deviceId) { d in
+                        Text(d.name).tag(d.deviceId)
+                    }
+                }
+                Picker("Output Headphones", selection: $viewModel.selectedMacOutputId) {
+                    Text("System Default").tag(UInt32(0))
+                    ForEach(viewModel.macOutputDevices, id: \.deviceId) { d in
+                        Text(d.name).tag(d.deviceId)
+                    }
+                }
+                Toggle("Exclusive CoreAudio Hog Mode (1.3 ms)", isOn: $viewModel.macHogMode)
+            }
+            #endif
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -114,7 +145,7 @@ struct TabletopGuideView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }

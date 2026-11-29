@@ -146,6 +146,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             _settings.value.copy(
                 vocalProfile = profile,
                 eqGains = profile.gainsDb,
+                rightEqGains = if (_settings.value.perEarEqEnabled) _settings.value.rightEqGains else profile.gainsDb,
             ),
         )
     }
@@ -158,6 +159,21 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                 _settings.value.copy(
                     vocalProfile = VocalProfile.CUSTOM,
                     eqGains = current,
+                    rightEqGains = if (_settings.value.perEarEqEnabled) _settings.value.rightEqGains else current,
+                ),
+            )
+        }
+    }
+
+    fun changeRightEqBandGain(bandIndex: Int, gainDb: Float) {
+        val base = if (_settings.value.rightEqGains.size == 6) _settings.value.rightEqGains else _settings.value.eqGains
+        val current = base.toMutableList()
+        if (bandIndex in current.indices) {
+            current[bandIndex] = gainDb.coerceIn(-12f, 12f)
+            updateSettings(
+                _settings.value.copy(
+                    perEarEqEnabled = true,
+                    rightEqGains = current,
                 ),
             )
         }
@@ -256,6 +272,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     eqGains = prev?.eqGains ?: VocalProfile.CONFERENCE.gainsDb,
                     micGainDb = prev?.micGainDb ?: 12.0f,
                     voiceGainDb = prev?.voiceGainDb ?: 10.0f,
+                    compressorPercent = prev?.compressorPercent ?: 40,
                 ),
             )
         } else {
@@ -273,6 +290,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     eqGains = VocalProfile.FLAT.gainsDb,
                     micGainDb = 0.0f,
                     voiceGainDb = 4.0f,
+                    compressorPercent = 0,
                     bufferProfile = BufferProfile.ULTRA_1X,
                 ),
             )
@@ -289,6 +307,23 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                 val updated = (listOf(measured) + _loopbackHistory.value).take(5)
                 _loopbackHistory.value = updated
                 prefs.saveLoopbackHistory(updated)
+            }
+        }
+    }
+
+    fun calibrateAnc() {
+        boundService?.audioEngine?.startAncCalibration { result ->
+            result.onSuccess { calibrated ->
+                val snappedDelay = ((calibrated.measuredDelayMs * 2f).toInt() / 2f).coerceIn(0f, 25f)
+                updateSettings(
+                    _settings.value.copy(
+                        ancEnabled = true,
+                        ancCalibrated = true,
+                        ancDelayMs = snappedDelay,
+                        ancPhaseDeg = 0f,
+                        ancSecondaryIr = calibrated.secondaryIr,
+                    ),
+                )
             }
         }
     }

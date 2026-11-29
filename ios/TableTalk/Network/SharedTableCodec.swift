@@ -6,6 +6,7 @@ import Foundation
 enum SharedTableCodec {
     static let magicPcm16: UInt8 = 0xA1
     static let magicAdpcm4: UInt8 = 0xA2
+    static let magicMultiSender: UInt8 = 0xA3
 
     private static let imaIndexTable: [Int] = [
         -1, -1, -1, -1, 2, 4, 6, 8,
@@ -29,6 +30,7 @@ enum SharedTableCodec {
         let sampleRate: Int
         let sequence: Int
         let lowLatencyFlag: Bool
+        let senderSlot: Int
     }
 
     final class EncoderState {
@@ -160,40 +162,49 @@ enum SharedTableCodec {
     }
 
     static func decode(_ data: Data) -> DecodedPacket? {
-        guard data.count >= 8 else { return nil }
-        let magic = data[0]
+        return decodeSlice(data, offset: 0, senderSlot: 0)
+    }
 
-        if magic == magicPcm16 {
-            let flags = Int(data[1])
-            let seq = Int(readUInt16LE(data, offset: 2))
-            let rawRate = Int(readInt32LE(data, offset: 4))
+    private static func decodeSlice(_ data: Data, offset: Int, senderSlot: Int) -> DecodedPacket? {
+        guard data.count - offset >= 8 else { return nil }
+        let magic = data[offset]
+
+        if magic == magicMultiSender {
+            guard data.count - offset >= 10 else { return nil }
+            let slot = Int(data[offset + 1] & 0x07)
+            return decodeSlice(data, offset: offset + 2, senderSlot: slot)
+        } else if magic == magicPcm16 {
+            let flags = Int(data[offset + 1])
+            let seq = Int(readUInt16LE(data, offset: offset + 2))
+            let rawRate = Int(readInt32LE(data, offset: offset + 4))
             let sampleRate = max(8000, min(96000, rawRate))
-            let count = (data.count - 8) / 2
+            let count = (data.count - offset - 8) / 2
             var out = [Float](repeating: 0, count: count)
             for i in 0..<count {
-                let s = readInt16LE(data, offset: 8 + i * 2)
+                let s = readInt16LE(data, offset: offset + 8 + i * 2)
                 out[i] = Float(s) / 32768.0
             }
             return DecodedPacket(
                 samples: out,
                 sampleRate: sampleRate,
                 sequence: seq,
-                lowLatencyFlag: (flags & 1) != 0
+                lowLatencyFlag: (flags & 1) != 0,
+                senderSlot: senderSlot
             )
         } else if magic == magicAdpcm4 {
-            guard data.count >= 12 else { return nil }
-            let flags = Int(data[1])
-            let seq = Int(readUInt16LE(data, offset: 2))
-            let rawRate = Int(readInt32LE(data, offset: 4))
+            guard data.count - offset >= 12 else { return nil }
+            let flags = Int(data[offset + 1])
+            let seq = Int(readUInt16LE(data, offset: offset + 2))
+            let rawRate = Int(readInt32LE(data, offset: offset + 4))
             let sampleRate = max(8000, min(96000, rawRate))
-            var pred = Int(readInt16LE(data, offset: 8))
-            let sampleCount = Int(readUInt16LE(data, offset: 10))
+            var pred = Int(readInt16LE(data, offset: offset + 8))
+            let sampleCount = Int(readUInt16LE(data, offset: offset + 10))
             var stepIdx = max(0, min(88, (flags >> 1) & 0x7F))
 
-            let maxAvailable = (data.count - 12) * 2
+            let maxAvailable = (data.count - offset - 12) * 2
             let count = min(sampleCount, maxAvailable)
             var out = [Float](repeating: 0, count: count)
-            var byteIndex = 12
+            var byteIndex = offset + 12
             var currentByte = 0
 
             for i in 0..<count {
@@ -220,7 +231,8 @@ enum SharedTableCodec {
                 samples: out,
                 sampleRate: sampleRate,
                 sequence: seq,
-                lowLatencyFlag: (flags & 1) != 0
+                lowLatencyFlag: (flags & 1) != 0,
+                senderSlot: senderSlot
             )
         }
         return nil

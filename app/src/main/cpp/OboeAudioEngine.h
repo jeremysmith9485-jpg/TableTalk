@@ -16,6 +16,7 @@ struct EngineTelemetry {
     float gateAttenuationDb = 0.0f;
     float noiseFloorDb = -62.0f;
     float ancLockDb = 0.0f;
+    float compGainReductionDb = 0.0f;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
     int32_t sampleRate = 48000;
@@ -113,14 +114,12 @@ private:
     int32_t readSyncInputChunk(float* dstMono, int32_t chunkFrames);
     static bool isSupportedPcmFormat(oboe::AudioFormat fmt);
     static int32_t formatToCode(oboe::AudioFormat fmt);
-    static void writeOutputStereo(
+    static void writeOutputStereoInterleaved(
         void* audioData,
         oboe::AudioFormat fmt,
         int32_t frameOffset,
-        const float* monoSrc,
-        int32_t frames,
-        float leftGain,
-        float rightGain
+        const float* stereoInterleavedSrc,
+        int32_t frames
     );
 
     std::mutex mStreamMutex;
@@ -160,6 +159,7 @@ private:
     std::atomic<float> mTelemetryGateAttenDb{0.0f};
     std::atomic<float> mTelemetryNoiseFloorDb{-62.0f};
     std::atomic<float> mTelemetryAncLockDb{0.0f};
+    std::atomic<float> mTelemetryCompRedDb{0.0f};
     std::atomic<bool> mTelemetryClipping{false};
     std::atomic<bool> mTelemetryFeedbackClamped{false};
 
@@ -170,6 +170,7 @@ private:
     float mInScratch[kMaxChunkFrames]{};
     float mMonoScratch[kMaxChunkFrames]{};
     float mStereoScratch[kMaxChunkFrames * 2]{};
+    float mChimeScratch[kMaxChunkFrames]{};
     int16_t mSyncInI16Scratch[kMaxChunkFrames]{};
     int32_t mSyncInI32Scratch[kMaxChunkFrames]{};
 

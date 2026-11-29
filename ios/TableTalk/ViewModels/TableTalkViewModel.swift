@@ -1,7 +1,11 @@
 import AVFoundation
 import Combine
 import Foundation
+#if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 @MainActor
 final class TableTalkViewModel: ObservableObject {
@@ -11,7 +15,16 @@ final class TableTalkViewModel: ObservableObject {
     @Published var joinRoomCode: String = ""
     @Published var errorBanner: String? = nil
 
+    #if os(macOS)
+    @Published var macInputDevices: [TableTalkMacDeviceObjC] = []
+    @Published var macOutputDevices: [TableTalkMacDeviceObjC] = []
+    @Published var selectedMacInputId: UInt32 = 0
+    @Published var selectedMacOutputId: UInt32 = 0
+    @Published var macHogMode: Bool = false
+    let bridge = TableTalkMacBridge()
+    #else
     let bridge = TableTalkEngineBridge()
+    #endif
     let jitterBuffer = RemoteJitterBuffer()
     let sharedTableClient: SharedTableClient
 
@@ -62,9 +75,20 @@ final class TableTalkViewModel: ObservableObject {
             }
         }
 
+        #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
+        #elseif os(macOS)
+        refreshMacDevices()
+        #endif
         startTelemetryTimer()
     }
+
+    #if os(macOS)
+    func refreshMacDevices() {
+        macInputDevices = bridge.availableDevices(forInput: true)
+        macOutputDevices = bridge.availableDevices(forInput: false)
+    }
+    #endif
 
     deinit {
         telemetryTimer?.invalidate()
@@ -82,6 +106,7 @@ final class TableTalkViewModel: ObservableObject {
     func startListening() {
         errorBanner = nil
         if settings.captureSource == .phoneMic {
+            #if os(iOS)
             let status = AVAudioSession.sharedInstance().recordPermission
             if status == .undetermined {
                 AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
@@ -99,6 +124,25 @@ final class TableTalkViewModel: ObservableObject {
                 errorBanner = "Microphone access denied. Enable TableTalk Microphone access in iOS Settings."
                 return
             }
+            #elseif os(macOS)
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            if status == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if granted {
+                            self.launchCoreAudio()
+                        } else {
+                            self.errorBanner = "Microphone permission is required for tabletop listening."
+                        }
+                    }
+                }
+                return
+            } else if status == .denied || status == .restricted {
+                errorBanner = "Microphone access denied. Enable TableTalk Microphone access in System Settings > Privacy & Security."
+                return
+            }
+            #endif
         }
         launchCoreAudio()
     }
@@ -113,16 +157,33 @@ final class TableTalkViewModel: ObservableObject {
         bridge.triggerChime()
     }
 
+    func syncAncDelayToHardware() {
+        let measuredMs = (telemetry.inputLatencyMs + telemetry.outputLatencyMs + telemetry.ioBufferMs)
+            .clamped(to: 0.0...25.0)
+        let snapped = (measuredMs * 2.0).rounded() / 2.0
+        updateSettings { s in
+            s.ancEnabled = true
+            s.ancDelayMs = snapped
+        }
+    }
+
     func updateSettings(_ mutate: (inout DspSettings) -> Void, requiresRestart: Bool = false) {
         let oldSource = settings.captureSource
         let oldKaraoke = (settings.processingMode == .karaoke)
         mutate(&settings)
         let karaokeChanged = oldKaraoke != (settings.processingMode == .karaoke)
         persistSettings()
+        #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn
+        #endif
 
         if telemetry.isRunning {
-            if requiresRestart || karaokeChanged || (oldSource != settings.captureSource && settings.captureSource == .phoneMic && AVAudioSession.sharedInstance().recordPermission != .granted) {
+            #if os(iOS)
+            let needPermissionFlow = (oldSource != settings.captureSource && settings.captureSource == .phoneMic && AVAudioSession.sharedInstance().recordPermission != .granted)
+            #else
+            let needPermissionFlow = (oldSource != settings.captureSource && settings.captureSource == .phoneMic && AVCaptureDevice.authorizationStatus(for: .audio) != .authorized)
+            #endif
+            if requiresRestart || karaokeChanged || needPermissionFlow {
                 if oldSource != settings.captureSource && settings.captureSource == .phoneMic {
                     startListening()
                 } else {
@@ -146,6 +207,7 @@ final class TableTalkViewModel: ObservableObject {
                 s.eqGains = prev?.eqGains ?? VocalProfile.conference.gainsDb
                 s.micGainDb = prev?.micGainDb ?? 12.0
                 s.voiceGainDb = prev?.voiceGainDb ?? 10.0
+                s.compressorPercent = prev?.compressorPercent ?? 40
             }
         } else {
             preKaraokeSnapshot = settings
@@ -159,6 +221,7 @@ final class TableTalkViewModel: ObservableObject {
                 s.eqGains = VocalProfile.flat.gainsDb
                 s.micGainDb = 0.0
                 s.voiceGainDb = 4.0
+                s.compressorPercent = 0
                 s.bufferProfile = .ultra1x
             }
         }
@@ -169,6 +232,9 @@ final class TableTalkViewModel: ObservableObject {
             s.vocalProfile = profile
             if profile != .custom {
                 s.eqGains = profile.gainsDb
+                if !s.perEarEqEnabled {
+                    s.rightEqGains = profile.gainsDb
+                }
             }
         }
     }
@@ -180,7 +246,21 @@ final class TableTalkViewModel: ObservableObject {
             if copy.count != 6 { copy = VocalProfile.conference.gainsDb }
             copy[index] = gainDb
             s.eqGains = copy
+            if !s.perEarEqEnabled {
+                s.rightEqGains = copy
+            }
             s.vocalProfile = .custom
+        }
+    }
+
+    func setRightEqBand(index: Int, gainDb: Float) {
+        guard index >= 0 && index < 6 else { return }
+        updateSettings { s in
+            var copy = s.rightEqGains
+            if copy.count != 6 { copy = s.eqGains }
+            copy[index] = gainDb
+            s.rightEqGains = copy
+            s.perEarEqEnabled = true
         }
     }
 
@@ -203,6 +283,9 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     private func launchCoreAudio() {
+        #if os(macOS)
+        bridge.setInputDeviceId(selectedMacInputId, outputDeviceId: selectedMacOutputId, hogMode: macHogMode)
+        #endif
         let cfg = TableTalkEngineConfigObjC()
         cfg.sampleRateOverride = Int32(settings.sampleRateOverride)
         cfg.bufferProfile = Int32(settings.bufferProfile.rawValue)
@@ -235,9 +318,14 @@ final class TableTalkViewModel: ObservableObject {
         p.micGainDb = settings.micGainDb
         p.voiceGainDb = settings.voiceGainDb
         p.noiseReductionPercent = Int32(settings.noiseReductionPercent)
+        p.compressorPercent = Int32(settings.compressorPercent)
+        p.wdrcEnabled = settings.wdrcEnabled
         p.stereoBalancePercent = Int32(settings.stereoBalancePercent)
         let gains = settings.eqGains.count == 6 ? settings.eqGains : VocalProfile.conference.gainsDb
         p.eqGains = gains.map { NSNumber(value: $0) }
+        p.perEarEqEnabled = settings.perEarEqEnabled
+        let rGains = settings.rightEqGains.count == 6 ? settings.rightEqGains : gains
+        p.rightEqGains = rGains.map { NSNumber(value: $0) }
         p.btKeepAwakeCarrier = settings.btKeepAwakeCarrier
         p.zeroBacklogDrain = settings.zeroBacklogDrain
         p.feedbackGuardActive = settings.feedbackGuardOverride || telemetry.isSpeaker
@@ -249,6 +337,13 @@ final class TableTalkViewModel: ObservableObject {
         p.ancPhaseDeg = settings.ancPhaseDeg
         p.ancCutoffHz = settings.ancCutoffHz
         p.ancMuteVoice = settings.ancMuteVoice
+        p.ancCalibrated = settings.ancCalibrated
+        let ir = settings.ancSecondaryIr.count == 32
+            ? settings.ancSecondaryIr
+            : [Float(1.0)] + [Float](repeating: 0.0, count: 31)
+        p.ancSecondaryIr = ir.map { NSNumber(value: $0) }
+        p.neuralVoiceLock = settings.neuralVoiceLock
+        p.beamformingEnabled = settings.beamformingEnabled
         return p
     }
 
@@ -263,7 +358,7 @@ final class TableTalkViewModel: ObservableObject {
 
     private func pollAudioLoop() {
         let raw = bridge.readTelemetry()
-        let lookaheadMs: Float = 0.0
+        let lookaheadMs: Float = (settings.processingMode == .neuralFocus) ? 5.33 : 0.0
         let airMs: Float = raw.isBluetooth
             ? (raw.isBtSco ? 32.0 : settings.btRouteProfile.estimatedAirMs)
             : 0.0
@@ -276,6 +371,7 @@ final class TableTalkViewModel: ObservableObject {
             gateAttenuationDb: raw.gateAttenuationDb,
             noiseFloorDb: raw.noiseFloorDb,
             ancLockDb: raw.ancLockDb,
+            compGainReductionDb: raw.compGainReductionDb,
             totalLatencyMs: totalMs,
             ioBufferMs: raw.ioBufferMs,
             inputLatencyMs: raw.inputLatencyMs,
@@ -353,5 +449,11 @@ final class TableTalkViewModel: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: settingsKey)
         }
+    }
+}
+
+private extension Float {
+    func clamped(to range: ClosedRange<Float>) -> Float {
+        Swift.min(range.upperBound, Swift.max(range.lowerBound, self))
     }
 }

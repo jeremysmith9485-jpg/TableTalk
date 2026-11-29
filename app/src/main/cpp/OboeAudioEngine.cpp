@@ -47,40 +47,29 @@ int32_t OboeAudioEngine::formatToCode(oboe::AudioFormat fmt) {
     }
 }
 
-void OboeAudioEngine::writeOutputStereo(
+void OboeAudioEngine::writeOutputStereoInterleaved(
     void* audioData,
     oboe::AudioFormat fmt,
     int32_t frameOffset,
-    const float* monoSrc,
-    int32_t frames,
-    float leftGain,
-    float rightGain
+    const float* stereoInterleavedSrc,
+    int32_t frames
 ) {
     const int32_t baseIdx = frameOffset * 2;
     if (fmt == oboe::AudioFormat::Float) {
         auto* dst = static_cast<float*>(audioData) + baseIdx;
-        for (int32_t i = 0; i < frames; ++i) {
-            const float m = monoSrc[i];
-            dst[i * 2] = m * leftGain;
-            dst[i * 2 + 1] = m * rightGain;
-        }
+        std::memcpy(dst, stereoInterleavedSrc, static_cast<size_t>(frames) * 2u * sizeof(float));
     } else if (fmt == oboe::AudioFormat::I16) {
         auto* dst = static_cast<int16_t*>(audioData) + baseIdx;
-        for (int32_t i = 0; i < frames; ++i) {
-            const float l = std::max(-1.0f, std::min(1.0f, monoSrc[i] * leftGain));
-            const float r = std::max(-1.0f, std::min(1.0f, monoSrc[i] * rightGain));
-            const long li = std::lrintf(l * 32767.0f);
-            const long ri = std::lrintf(r * 32767.0f);
-            dst[i * 2] = static_cast<int16_t>(std::max(-32768L, std::min(32767L, li)));
-            dst[i * 2 + 1] = static_cast<int16_t>(std::max(-32768L, std::min(32767L, ri)));
+        for (int32_t i = 0; i < frames * 2; ++i) {
+            const float s = std::max(-1.0f, std::min(1.0f, stereoInterleavedSrc[i]));
+            const long si = std::lrintf(s * 32767.0f);
+            dst[i] = static_cast<int16_t>(std::max(-32768L, std::min(32767L, si)));
         }
     } else if (fmt == oboe::AudioFormat::I32) {
         auto* dst = static_cast<int32_t*>(audioData) + baseIdx;
-        for (int32_t i = 0; i < frames; ++i) {
-            const double l = std::max(-1.0, std::min(1.0, static_cast<double>(monoSrc[i] * leftGain)));
-            const double r = std::max(-1.0, std::min(1.0, static_cast<double>(monoSrc[i] * rightGain)));
-            dst[i * 2] = static_cast<int32_t>(std::llrint(l * 2147483647.0));
-            dst[i * 2 + 1] = static_cast<int32_t>(std::llrint(r * 2147483647.0));
+        for (int32_t i = 0; i < frames * 2; ++i) {
+            const double s = std::max(-1.0, std::min(1.0, static_cast<double>(stereoInterleavedSrc[i])));
+            dst[i] = static_cast<int32_t>(std::llrint(s * 2147483647.0));
         }
     }
 }
@@ -393,6 +382,7 @@ bool OboeAudioEngine::start(
     mTelemetryInputDb.store(-85.0f, std::memory_order_relaxed);
     mTelemetryOutputDb.store(-85.0f, std::memory_order_relaxed);
     mTelemetryAncLockDb.store(0.0f, std::memory_order_relaxed);
+    mTelemetryCompRedDb.store(0.0f, std::memory_order_relaxed);
     mNeedsRestart.store(false, std::memory_order_relaxed);
     mLastXRunCount.store(0, std::memory_order_relaxed);
     mQuantumCounter.store(0, std::memory_order_relaxed);
@@ -680,12 +670,15 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(
         }
 
         mDsp.processBlock(mInScratch, mMonoScratch, mStereoScratch, chunk, params, sr, lastMetrics);
-        mChime.mixInto(mMonoScratch, chunk, sr);
-
-        const float bal = static_cast<float>(params.stereoBalancePercent) / 100.0f;
-        const float leftGain = (bal > 0.0f) ? (1.0f - bal) : 1.0f;
-        const float rightGain = (bal < 0.0f) ? (1.0f + bal) : 1.0f;
-        writeOutputStereo(audioData, mOutputFormat, offset, mMonoScratch, chunk, leftGain, rightGain);
+        std::memset(mChimeScratch, 0, static_cast<size_t>(chunk) * sizeof(float));
+        mChime.mixInto(mChimeScratch, chunk, sr);
+        for (int32_t i = 0; i < chunk; ++i) {
+            const float c = mChimeScratch[i];
+            mMonoScratch[i] = std::max(-1.0f, std::min(1.0f, mMonoScratch[i] + c));
+            mStereoScratch[i * 2] = std::max(-1.0f, std::min(1.0f, mStereoScratch[i * 2] + c));
+            mStereoScratch[i * 2 + 1] = std::max(-1.0f, std::min(1.0f, mStereoScratch[i * 2 + 1] + c));
+        }
+        writeOutputStereoInterleaved(audioData, mOutputFormat, offset, mStereoScratch, chunk);
 
         mOutputVisRing.push(mMonoScratch, static_cast<uint32_t>(chunk));
         offset += chunk;
@@ -702,6 +695,7 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(
         mTelemetryGateAttenDb.store(lastMetrics.gateAttenuationDb, std::memory_order_relaxed);
         mTelemetryNoiseFloorDb.store(lastMetrics.noiseFloorDb, std::memory_order_relaxed);
         mTelemetryAncLockDb.store(lastMetrics.ancLockDb, std::memory_order_relaxed);
+        mTelemetryCompRedDb.store(lastMetrics.compGainReductionDb, std::memory_order_relaxed);
         mTelemetryClipping.store(lastMetrics.isClipping, std::memory_order_relaxed);
         mTelemetryFeedbackClamped.store(lastMetrics.feedbackGuardClamped, std::memory_order_relaxed);
     }
@@ -726,6 +720,7 @@ EngineTelemetry OboeAudioEngine::readTelemetry() {
     t.gateAttenuationDb = mTelemetryGateAttenDb.load(std::memory_order_relaxed);
     t.noiseFloorDb = mTelemetryNoiseFloorDb.load(std::memory_order_relaxed);
     t.ancLockDb = mTelemetryAncLockDb.load(std::memory_order_relaxed);
+    t.compGainReductionDb = mTelemetryCompRedDb.load(std::memory_order_relaxed);
     t.isClipping = mTelemetryClipping.load(std::memory_order_relaxed);
     t.feedbackGuardClamped = mTelemetryFeedbackClamped.load(std::memory_order_relaxed);
     t.inputBurstFrames = mInputBurstFrames.load(std::memory_order_relaxed);

@@ -17,3 +17,11 @@ ios/TableTalk.xcodeproj/xcuserdata/
 ios/TableTalk.xcodeproj/project.xcworkspace/
 *.apk
 *.ipa
+/shared/build/
+/desktop/build/
+/build-dsp/
+*.msi
+*.deb
+*.rpm
+*.AppImage
+*.dmg

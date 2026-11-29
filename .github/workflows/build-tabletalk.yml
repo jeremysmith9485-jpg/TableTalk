@@ -1,4 +1,4 @@
-name: Build TableTalk (Android & iOS)
+name: Build TableTalk (All 5 OS Targets)
 
 on:
   push:
@@ -6,8 +6,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  dsp-core-ctest:
+    name: C++17 DSP Core & CTest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build & Run CTest
+        run: |
+          cmake -S core/dsp -B build-dsp -DCMAKE_BUILD_TYPE=Release -DTABLETALK_DSP_BUILD_TESTS=ON
+          cmake --build build-dsp
+          ctest --test-dir build-dsp --output-on-failure
+
   android:
-    name: Android APK & Unit Tests
+    name: Android APK & JVM Unit Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -26,7 +39,7 @@ jobs:
       - name: Run Unit Tests & Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug
+          ./gradlew :shared:test :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -34,12 +47,86 @@ jobs:
           name: TableTalk-Android-APK
           path: app/build/outputs/apk/debug/TableTalk-*-debug.apk
 
-  ios:
-    name: iOS Unsigned IPA (Sideloadable)
+  windows:
+    name: Windows Desktop MSI & WASAPI Engine
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup MSVC Developer Env
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ensure WiX Toolset v3 for MSI Packaging
+        shell: pwsh
+        run: |
+          if (-not (Get-Command light.exe -ErrorAction SilentlyContinue)) {
+            $wixDir = Join-Path $env:RUNNER_TEMP "wix314"
+            New-Item -ItemType Directory -Force -Path $wixDir | Out-Null
+            $zip = Join-Path $wixDir "wix314.zip"
+            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $wixDir -Force
+            Remove-Item $zip -Force
+            $wixDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Run Desktop Tests & Package Windows MSI
+        run: |
+          .\gradlew.bat :shared:test :desktop:test :desktop:packageMsi --no-daemon
+
+      - name: Upload Windows MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: TableTalk-Windows-MSI
+          path: desktop/build/compose/binaries/main/msi/*.msi
+
+  linux:
+    name: Linux Desktop DEB & PipeWire/ALSA Engine
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Native Audio & Packaging Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libdbus-1-dev fakeroot rpm cmake g++
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Run Desktop Tests & Package Linux DEB
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:test :desktop:test :desktop:packageDeb --no-daemon
+
+      - name: Upload Linux DEB
+        uses: actions/upload-artifact@v4
+        with:
+          name: TableTalk-Linux-DEB
+          path: desktop/build/compose/binaries/main/deb/*.deb
+
+  apple:
+    name: iOS IPA & macOS Universal DMG
     runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: cd ios && xcodegen generate
 
       - name: Build iOS App Bundle (Release, Unsigned)
         run: |
@@ -59,10 +146,37 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R build/ios/Build/Products/Release-iphoneos/TableTalk.app build/ipa/Payload/
           cd build/ipa
-          zip -r ../TableTalk-v0.1.1-ios-unsigned.ipa Payload
+          zip -r ../TableTalk-v0.2.0-ios-unsigned.ipa Payload
+
+      - name: Build macOS Universal2 App (arm64 + x86_64)
+        run: |
+          xcodebuild \
+            -project ios/TableTalk.xcodeproj \
+            -scheme TableTalkMac \
+            -configuration Release \
+            -derivedDataPath build/macos \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package macOS Universal DMG
+        run: |
+          mkdir -p build/dmg_stage
+          cp -R build/macos/Build/Products/Release/TableTalk.app build/dmg_stage/
+          ln -s /Applications build/dmg_stage/Applications
+          hdiutil create -volname "TableTalk" -srcfolder build/dmg_stage -ov -format UDZO build/TableTalk-v0.2.0-macOS-universal.dmg
 
       - name: Upload Unsigned iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-iOS-Unsigned-IPA
-          path: build/TableTalk-v0.1.1-ios-unsigned.ipa
+          path: build/TableTalk-v0.2.0-ios-unsigned.ipa
+
+      - name: Upload macOS Universal DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: TableTalk-macOS-Universal-DMG
+          path: build/TableTalk-v0.2.0-macOS-universal.dmg

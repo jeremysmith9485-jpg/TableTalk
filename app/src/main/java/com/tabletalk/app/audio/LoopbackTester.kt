@@ -9,8 +9,10 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.MicrophoneDirection
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.tabletalk.app.model.AncCalibrationResult
 import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.FilterType
 import com.tabletalk.app.model.LoopbackResult
@@ -133,6 +135,99 @@ class LoopbackTester(private val context: Context) {
         }
     }
 
+    /**
+     * Plays a 3-second 45–450 Hz log chirp through the headphones while recording through [preferredMic]
+     * to fit the 32-tap FxNLMS secondary path S_hat(z) + hardware delay.
+     */
+    @SuppressLint("MissingPermission")
+    fun calibrateAncOnce(
+        sampleRate: Int,
+        bufferFrames: Int,
+        preferredMic: AudioDeviceInfo?,
+        bypassSpatializer: Boolean,
+        ancCutoffHz: Float,
+    ): Result<AncCalibrationResult> {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            return Result.failure(IllegalStateException("Microphone permission is required for headphone ANC calibration."))
+        }
+
+        val chirpMono = AncCalibrator.generateLogChirp(sampleRate)
+        val totalSamples = chirpMono.size
+        val playbackStereo = ShortArray(totalSamples * 2)
+        for (i in 0 until totalSamples) {
+            val s = (chirpMono[i].coerceIn(-0.95f, 0.95f) * 32767.0f).toInt().coerceIn(-32767, 32767).toShort()
+            playbackStereo[i * 2] = s
+            playbackStereo[i * 2 + 1] = s
+        }
+
+        val minRecBytes = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val minPlayBytes = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        val recBufBytes = max(minRecBytes, bufferFrames * 8)
+        val playBufBytes = max(minPlayBytes, bufferFrames * 16)
+
+        val record = createAudioRecordWithFallback(sampleRate, recBufBytes, preferredMic)
+        val track = createAudioTrackWithFallback(sampleRate, playBufBytes, bypassSpatializer)
+
+        if (record == null || track == null) {
+            runCatching { record?.release() }
+            runCatching { track?.release() }
+            return Result.failure(IllegalStateException("Audio calibration stream initialization failed."))
+        }
+
+        val recorded = FloatArray(totalSamples)
+        return try {
+            record.startRecording()
+            track.play()
+
+            val chunk = max(256, bufferFrames * 2)
+            var playCursor = 0
+            var recCursor = 0
+            val tempRec = ShortArray(chunk)
+
+            while (recCursor < totalSamples) {
+                if (playCursor < playbackStereo.size) {
+                    val toWrite = min(chunk * 2, playbackStereo.size - playCursor)
+                    track.write(playbackStereo, playCursor, toWrite)
+                    playCursor += toWrite
+                }
+                val toRead = min(chunk, totalSamples - recCursor)
+                val readCount = record.read(tempRec, 0, toRead)
+                if (readCount > 0) {
+                    for (k in 0 until readCount) {
+                        recorded[recCursor + k] = tempRec[k] / 32768.0f
+                    }
+                    recCursor += readCount
+                } else {
+                    break
+                }
+            }
+
+            AncCalibrator.estimateSecondaryPath(
+                recordedMono = recorded,
+                referenceChirp = chirpMono,
+                sampleRate = sampleRate,
+                cutoffHz = ancCutoffHz,
+            )
+        } finally {
+            runCatching { record.stop() }
+            runCatching { record.release() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun createAudioRecordWithFallback(
         sampleRate: Int,
@@ -147,6 +242,9 @@ class LoopbackTester(private val context: Context) {
             if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
                 if (src == MediaRecorder.AudioSource.VOICE_RECOGNITION && preferredMic != null) {
                     rec.setPreferredDevice(preferredMic)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    rec.setPreferredMicrophoneDirection(MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER)
                 }
                 return rec
             }

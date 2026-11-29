@@ -214,6 +214,7 @@ class CrowdNoiseCancellationTest {
                             vocalProfile = VocalProfile.FLAT,
                             eqGains = VocalProfile.FLAT.gainsDb,
                             noiseReductionPercent = 0,
+                            compressorPercent = 0,
                             voiceGainDb = 0f,
                             feedbackGuardOverride = true,
                         )
@@ -290,6 +291,7 @@ class CrowdNoiseCancellationTest {
                         vocalProfile = VocalProfile.FLAT,
                         eqGains = VocalProfile.FLAT.gainsDb,
                         noiseReductionPercent = 0,
+                        compressorPercent = 0,
                         voiceGainDb = 0f,
                         feedbackGuardOverride = true,
                     )
@@ -391,6 +393,7 @@ class CrowdNoiseCancellationTest {
                 vocalProfile = VocalProfile.FLAT,
                 eqGains = VocalProfile.FLAT.gainsDb,
                 noiseReductionPercent = 0,
+                compressorPercent = 0,
                 voiceGainDb = 0f,
                 feedbackGuardOverride = true,
             )

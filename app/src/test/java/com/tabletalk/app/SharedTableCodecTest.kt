@@ -1,7 +1,9 @@
 package com.tabletalk.app
 
+import com.tabletalk.app.audio.DuganAutomixer
 import com.tabletalk.app.audio.RemoteJitterBuffer
 import com.tabletalk.app.audio.SharedTableCodec
+import com.tabletalk.app.model.StreamCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -91,5 +93,50 @@ class SharedTableCodecTest {
         assertEquals(128, read)
         assertEquals(128, jitter.available())
         assertEquals(0.25f, out[0], 1e-6f)
+    }
+
+    @Test
+    fun multiSender0xA3_preservesSlotAndBackwardCompatibility() {
+        val state = SharedTableCodec.EncoderState()
+        val samples = FloatArray(256) { i -> (sin(2.0 * PI * 520.0 * i / 48000.0) * 0.4).toFloat() }
+        val pkt = SharedTableCodec.encodeMultiSenderFrame(
+            senderSlot = 3,
+            codec = StreamCodec.PCM_16BIT,
+            samples = samples,
+            frameCount = 256,
+            sampleRate = 48000,
+            state = state,
+            lowLatencyFlag = true,
+        )
+        assertEquals(SharedTableCodec.MAGIC_MULTI_SENDER, pkt[0])
+        val dec = SharedTableCodec.decode(pkt)
+        assertNotNull(dec)
+        dec!!
+        assertEquals(3, dec.senderSlot)
+        assertEquals(256, dec.samples.size)
+
+        val legacy = SharedTableCodec.encodePcm16(samples, 256, 48000, 1, true)
+        assertEquals(0, SharedTableCodec.decode(legacy)!!.senderSlot)
+    }
+
+    @Test
+    fun duganAutomixer_keepsGainSumUnderUnityAndPrioritizesActiveTalker() {
+        val mixer = DuganAutomixer(maxSlots = 4)
+        val activeMask = booleanArrayOf(true, true, true, true)
+        val inputs = FloatArray(4)
+
+        for (i in 0 until 2000) {
+            val speech = (0.30 * sin(2.0 * PI * 320.0 * i / 48000.0)).toFloat()
+            inputs[0] = speech
+            inputs[1] = 0.005f * sin(2.0 * PI * 110.0 * i / 48000.0).toFloat()
+            inputs[2] = 0.005f * sin(2.0 * PI * 160.0 * i / 48000.0).toFloat()
+            inputs[3] = 0.005f * sin(2.0 * PI * 210.0 * i / 48000.0).toFloat()
+            mixer.mixSample(inputs, activeMask, 4)
+            val gains = mixer.currentGains()
+            val sumG = gains.sum()
+            assertTrue("Expected Dugan NOM gain sum <= 1.001, got $sumG", sumG <= 1.001f)
+        }
+        val finalGains = mixer.currentGains()
+        assertTrue("Expected active slot 0 gain (${finalGains[0]}) > idle slot 1 (${finalGains[1]})", finalGains[0] > 0.7f && finalGains[1] < 0.1f)
     }
 }

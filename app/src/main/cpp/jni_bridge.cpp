@@ -21,8 +21,12 @@ tabletalk::DspParams buildParams(
     jfloat micGainDb,
     jfloat voiceGainDb,
     jint noiseReductionPercent,
+    jint compressorPercent,
+    jboolean wdrcEnabled,
     jint stereoBalancePercent,
     jfloatArray eqGainsArr,
+    jboolean perEarEqEnabled,
+    jfloatArray rightEqGainsArr,
     jboolean btKeepAwakeCarrier,
     jboolean zeroBacklogDrain,
     jboolean feedbackGuardActive,
@@ -33,7 +37,11 @@ tabletalk::DspParams buildParams(
     jfloat ancDelayMs,
     jfloat ancPhaseDeg,
     jfloat ancCutoffHz,
-    jboolean ancMuteVoice
+    jboolean ancMuteVoice,
+    jboolean ancCalibrated,
+    jfloatArray ancSecondaryIrArr,
+    jboolean neuralVoiceLock,
+    jboolean beamformingEnabled
 ) {
     tabletalk::DspParams p{};
     p.captureSource = captureSource;
@@ -43,7 +51,10 @@ tabletalk::DspParams buildParams(
     p.micGainDb = micGainDb;
     p.voiceGainDb = voiceGainDb;
     p.noiseReductionPercent = noiseReductionPercent;
+    p.compressorPercent = compressorPercent;
+    p.wdrcEnabled = (wdrcEnabled == JNI_TRUE);
     p.stereoBalancePercent = stereoBalancePercent;
+    p.perEarEqEnabled = (perEarEqEnabled == JNI_TRUE);
     p.btKeepAwakeCarrier = (btKeepAwakeCarrier == JNI_TRUE);
     p.zeroBacklogDrain = (zeroBacklogDrain == JNI_TRUE);
     p.feedbackGuardActive = (feedbackGuardActive == JNI_TRUE);
@@ -55,6 +66,9 @@ tabletalk::DspParams buildParams(
     p.ancPhaseDeg = ancPhaseDeg;
     p.ancCutoffHz = ancCutoffHz;
     p.ancMuteVoice = (ancMuteVoice == JNI_TRUE);
+    p.ancCalibrated = (ancCalibrated == JNI_TRUE);
+    p.neuralVoiceLock = (neuralVoiceLock == JNI_TRUE);
+    p.beamformingEnabled = (beamformingEnabled == JNI_TRUE);
 
     if (eqGainsArr != nullptr && env->GetArrayLength(eqGainsArr) >= 6) {
         jfloat* elems = env->GetFloatArrayElements(eqGainsArr, nullptr);
@@ -64,6 +78,30 @@ tabletalk::DspParams buildParams(
             }
             env->ReleaseFloatArrayElements(eqGainsArr, elems, JNI_ABORT);
         }
+    }
+    if (rightEqGainsArr != nullptr && env->GetArrayLength(rightEqGainsArr) >= 6) {
+        jfloat* elems = env->GetFloatArrayElements(rightEqGainsArr, nullptr);
+        if (elems != nullptr) {
+            for (int i = 0; i < 6; ++i) {
+                p.rightEqGains[i] = elems[i];
+            }
+            env->ReleaseFloatArrayElements(rightEqGainsArr, elems, JNI_ABORT);
+        }
+    } else {
+        for (int i = 0; i < 6; ++i) {
+            p.rightEqGains[i] = p.eqGains[i];
+        }
+    }
+    if (ancSecondaryIrArr != nullptr && env->GetArrayLength(ancSecondaryIrArr) >= tabletalk::DspParams::kAncIrTaps) {
+        jfloat* elems = env->GetFloatArrayElements(ancSecondaryIrArr, nullptr);
+        if (elems != nullptr) {
+            for (int i = 0; i < tabletalk::DspParams::kAncIrTaps; ++i) {
+                p.ancSecondaryIr[i] = elems[i];
+            }
+            env->ReleaseFloatArrayElements(ancSecondaryIrArr, elems, JNI_ABORT);
+        }
+    } else {
+        p.ancSecondaryIr[0] = 1.0f;
     }
     return p;
 }
@@ -93,8 +131,12 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
     jfloat micGainDb,
     jfloat voiceGainDb,
     jint noiseReductionPercent,
+    jint compressorPercent,
+    jboolean wdrcEnabled,
     jint stereoBalancePercent,
     jfloatArray eqGains,
+    jboolean perEarEqEnabled,
+    jfloatArray rightEqGains,
     jboolean btKeepAwakeCarrier,
     jboolean zeroBacklogDrain,
     jboolean feedbackGuardActive,
@@ -105,7 +147,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
     jfloat ancDelayMs,
     jfloat ancPhaseDeg,
     jfloat ancCutoffHz,
-    jboolean ancMuteVoice
+    jboolean ancMuteVoice,
+    jboolean ancCalibrated,
+    jfloatArray ancSecondaryIr,
+    jboolean neuralVoiceLock,
+    jboolean beamformingEnabled
 ) {
     const auto params = buildParams(
         env,
@@ -116,8 +162,12 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
         micGainDb,
         voiceGainDb,
         noiseReductionPercent,
+        compressorPercent,
+        wdrcEnabled,
         stereoBalancePercent,
         eqGains,
+        perEarEqEnabled,
+        rightEqGains,
         btKeepAwakeCarrier,
         zeroBacklogDrain,
         feedbackGuardActive,
@@ -128,7 +178,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
         ancDelayMs,
         ancPhaseDeg,
         ancCutoffHz,
-        ancMuteVoice
+        ancMuteVoice,
+        ancCalibrated,
+        ancSecondaryIr,
+        neuralVoiceLock,
+        beamformingEnabled
     );
     const bool ok = getEngine()->start(
         sampleRateOverride,
@@ -165,8 +219,12 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
     jfloat micGainDb,
     jfloat voiceGainDb,
     jint noiseReductionPercent,
+    jint compressorPercent,
+    jboolean wdrcEnabled,
     jint stereoBalancePercent,
     jfloatArray eqGains,
+    jboolean perEarEqEnabled,
+    jfloatArray rightEqGains,
     jboolean btKeepAwakeCarrier,
     jboolean zeroBacklogDrain,
     jboolean feedbackGuardActive,
@@ -177,7 +235,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
     jfloat ancDelayMs,
     jfloat ancPhaseDeg,
     jfloat ancCutoffHz,
-    jboolean ancMuteVoice
+    jboolean ancMuteVoice,
+    jboolean ancCalibrated,
+    jfloatArray ancSecondaryIr,
+    jboolean neuralVoiceLock,
+    jboolean beamformingEnabled
 ) {
     if (!gEngine) return;
     const auto params = buildParams(
@@ -189,8 +251,12 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
         micGainDb,
         voiceGainDb,
         noiseReductionPercent,
+        compressorPercent,
+        wdrcEnabled,
         stereoBalancePercent,
         eqGains,
+        perEarEqEnabled,
+        rightEqGains,
         btKeepAwakeCarrier,
         zeroBacklogDrain,
         feedbackGuardActive,
@@ -201,7 +267,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
         ancDelayMs,
         ancPhaseDeg,
         ancCutoffHz,
-        ancMuteVoice
+        ancMuteVoice,
+        ancCalibrated,
+        ancSecondaryIr,
+        neuralVoiceLock,
+        beamformingEnabled
     );
     gEngine->updateParams(params);
 }
@@ -265,13 +335,14 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
     if (!gEngine || outFloats == nullptr || outInts == nullptr) return;
     const auto t = gEngine->readTelemetry();
 
-    jfloat floats[6] = {
+    jfloat floats[7] = {
         t.inputDb,
         t.outputDb,
         t.gateAttenuationDb,
         t.noiseFloorDb,
         t.measuredHwLatencyMs,
         t.ancLockDb,
+        t.compGainReductionDb,
     };
     jint ints[15] = {
         t.isRunning ? 1 : 0,
@@ -292,7 +363,7 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
     };
 
     const jsize floatLen = env->GetArrayLength(outFloats);
-    const jsize copyFloats = (floatLen < 6) ? floatLen : 6;
+    const jsize copyFloats = (floatLen < 7) ? floatLen : 7;
     if (copyFloats > 0) {
         env->SetFloatArrayRegion(outFloats, 0, copyFloats, floats);
     }

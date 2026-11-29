@@ -2,10 +2,11 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project("tabletalk_audio")
 
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../../core/dsp tabletalk_dsp_core_build)
+
 add_library(
     tabletalk_audio
     SHARED
-    TableTalkDsp.cpp
     OboeAudioEngine.cpp
     jni_bridge.cpp
 )
@@ -17,6 +18,7 @@ target_link_options(tabletalk_audio PRIVATE "-Wl,-z,max-page-size=16384")
 
 target_link_libraries(
     tabletalk_audio
+    tabletalk_dsp_core
     oboe::oboe
     ${log-lib}
 )

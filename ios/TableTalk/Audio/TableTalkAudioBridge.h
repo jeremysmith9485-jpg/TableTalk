@@ -10,8 +10,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) float micGainDb;
 @property (nonatomic, assign) float voiceGainDb;
 @property (nonatomic, assign) int32_t noiseReductionPercent;
+@property (nonatomic, assign) int32_t compressorPercent;
+@property (nonatomic, assign) BOOL wdrcEnabled;
 @property (nonatomic, assign) int32_t stereoBalancePercent;
 @property (nonatomic, copy) NSArray<NSNumber*>* eqGains;
+@property (nonatomic, assign) BOOL perEarEqEnabled;
+@property (nonatomic, copy) NSArray<NSNumber*>* rightEqGains;
 @property (nonatomic, assign) BOOL btKeepAwakeCarrier;
 @property (nonatomic, assign) BOOL zeroBacklogDrain;
 @property (nonatomic, assign) BOOL feedbackGuardActive;
@@ -23,6 +27,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) float ancPhaseDeg;
 @property (nonatomic, assign) float ancCutoffHz;
 @property (nonatomic, assign) BOOL ancMuteVoice;
+@property (nonatomic, assign) BOOL ancCalibrated;
+@property (nonatomic, copy) NSArray<NSNumber*>* ancSecondaryIr;
+@property (nonatomic, assign) BOOL neuralVoiceLock;
+@property (nonatomic, assign) BOOL beamformingEnabled;
 @end
 
 @interface TableTalkEngineConfigObjC : NSObject
@@ -42,6 +50,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) float gateAttenuationDb;
 @property (nonatomic, assign) float noiseFloorDb;
 @property (nonatomic, assign) float ancLockDb;
+@property (nonatomic, assign) float compGainReductionDb;
 @property (nonatomic, assign) BOOL isClipping;
 @property (nonatomic, assign) BOOL feedbackGuardClamped;
 

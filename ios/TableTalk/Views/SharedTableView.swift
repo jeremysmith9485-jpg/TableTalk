@@ -54,8 +54,7 @@ struct SharedTableView: View {
                 set: { val in viewModel.updateSettings { $0.serverOrigin = val } }
             ))
             .textFieldStyle(.roundedBorder)
-            .autocapitalization(.none)
-            .keyboardType(.URL)
+            .ttUrlInputStyle()
 
             Picker("Network Codec", selection: Binding(
                 get: { viewModel.settings.streamCodec },
@@ -82,7 +81,7 @@ struct SharedTableView: View {
             HStack(spacing: 10) {
                 TextField("4-Char Code", text: $viewModel.joinRoomCode)
                     .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.characters)
+                    .ttRoomCodeInputStyle()
 
                 Button("Join") {
                     viewModel.updateSettings { $0.captureSource = .remoteTable }
@@ -92,7 +91,7 @@ struct SharedTableView: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
@@ -121,7 +120,7 @@ struct SharedTableView: View {
             if let qr = QrCodeGenerator.generate(from: inviteUrl) {
                 HStack {
                     Spacer()
-                    Image(uiImage: qr)
+                    Image(platformImage: qr)
                         .interpolation(.none)
                         .resizable()
                         .frame(width: 150, height: 150)
@@ -166,7 +165,7 @@ struct SharedTableView: View {
                         }
                     }
                     .padding(8)
-                    .background(Color(.tertiarySystemBackground))
+                    .background(Color.ttTertiaryBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
@@ -181,7 +180,7 @@ struct SharedTableView: View {
             .tint(.red)
         }
         .padding()
-        .background(Color(.secondarySystemBackground))
+        .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }
