@@ -17,6 +17,8 @@ targets:
     platform: iOS
     sources:
       - path: TableTalk
+        excludes:
+          - Info.plist
       - path: ../core/dsp/TableTalkDsp.cpp
       - path: ../core/dsp/TableTalkDsp.h
         buildPhase: none
@@ -26,6 +28,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tabletalk.app
         TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: TableTalk/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: TableTalk/TableTalk-Bridging-Header.h
         HEADER_SEARCH_PATHS:
@@ -46,10 +49,14 @@ targets:
     platform: macOS
     sources:
       - path: TableTalkMac
+        excludes:
+          - Info.plist
+          - TableTalkMac.entitlements
       - path: TableTalk/Models
       - path: TableTalk/Network
       - path: TableTalk/ViewModels
       - path: TableTalk/Views
+      - path: TableTalk/Assets.xcassets
       - path: TableTalk/Audio/TableTalkAudioBridge.h
         buildPhase: none
       - path: ../core/dsp/TableTalkDsp.cpp
@@ -63,6 +70,7 @@ targets:
         PRODUCT_NAME: TableTalk
         ARCHS: "$(ARCHS_STANDARD)"
         ONLY_ACTIVE_ARCH: NO
+        GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: TableTalkMac/Info.plist
         CODE_SIGN_ENTITLEMENTS: TableTalkMac/TableTalkMac.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: TableTalkMac/TableTalkMac-Bridging-Header.h

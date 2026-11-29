@@ -130,6 +130,7 @@ jobs:
 
       - name: Build iOS App Bundle (Release, Unsigned)
         run: |
+          set -o pipefail
           xcodebuild \
             -project ios/TableTalk.xcodeproj \
             -scheme TableTalk \
@@ -139,7 +140,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee ios_xcodebuild.log || {
+              grep -E "error:|fatal error:" ios_xcodebuild.log | head -n 25 | while IFS= read -r line; do echo "::error::$line"; done
+              exit 1
+            }
 
       - name: Package Unsigned .ipa
         run: |
@@ -150,6 +154,7 @@ jobs:
 
       - name: Build macOS Universal2 App (arm64 + x86_64)
         run: |
+          set -o pipefail
           xcodebuild \
             -project ios/TableTalk.xcodeproj \
             -scheme TableTalkMac \
@@ -160,7 +165,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            build
+            CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee mac_xcodebuild.log || {
+              grep -E "error:|fatal error:" mac_xcodebuild.log | head -n 25 | while IFS= read -r line; do echo "::error::$line"; done
+              exit 1
+            }
 
       - name: Package macOS Universal DMG
         run: |

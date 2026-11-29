@@ -218,7 +218,7 @@ struct AmplifierView: View {
                         : ""
                     Text(!compEnabled ? "Bypassed" : (s.compressorPercent == 0 ? "Off" : "\(s.compressorPercent)%\(grSuffix)"))
                         .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(!compEnabled ? .secondary : (t.compGainReductionDb >= 3.0 ? .orange : .teal))
+                        .foregroundStyle(!compEnabled ? Color.secondary : (t.compGainReductionDb >= 3.0 ? Color.orange : Color.teal))
                 }
                 Slider(
                     value: Binding(
