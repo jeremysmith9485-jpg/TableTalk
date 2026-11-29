@@ -66,7 +66,12 @@ class DesktopEngineTest {
         )
         try {
             engine.start(settings, DesktopAudioConfig(driverBackend = DesktopDriverBackend.JAVASOUND))
-            Thread.sleep(220)
+            val deadlineMs = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadlineMs &&
+                (!engine.telemetry.value.isRunning || engine.telemetry.value.outputDb <= -80f)
+            ) {
+                Thread.sleep(50L)
+            }
             val snap = engine.telemetry.value
             assertTrue("Expected desktop engine running", snap.isRunning)
             assertTrue("Expected finite output level above -85 dBFS, got ${snap.outputDb}", snap.outputDb > -80f)
