@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -29,6 +30,7 @@ import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.TableToneViewModel
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.screens.SheetScannerActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 
 /**
@@ -51,7 +53,20 @@ class MainActivity : ComponentActivity() {
             val calibratingMapCam by vm.calibratingMapCam.collectAsState()
             val mapCanvasState by vm.mapCanvasState.collectAsState()
             val showQuickMapSetup by vm.showQuickMapSetup.collectAsState()
+            val sheetLibrary by vm.sheetLibrary.collectAsState()
+            val sheetScannerDraft by vm.sheetScannerDraft.collectAsState()
+            val sheetDraftPreviewFrame by vm.sheetDraftPreviewFrame.collectAsState()
+            val sheetScannerCameraOpen by vm.sheetScannerCameraOpen.collectAsState()
+            val sheetScannerProcessing by vm.sheetScannerProcessing.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
+
+            val sheetDocumentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenMultipleDocuments(),
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    vm.importSheetUris(uris)
+                }
+            }
 
             var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
             var pendingNeedsMic by remember { mutableStateOf(false) }
@@ -280,6 +295,45 @@ class MainActivity : ComponentActivity() {
                         if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                             Bitmap.createBitmap(snap.argbPixels, snap.width, snap.height, Bitmap.Config.ARGB_8888)
                                 .asImageBitmap()
+                        } else {
+                            null
+                        }
+                    },
+                    sheetLibrary = sheetLibrary,
+                    sheetScannerDraft = sheetScannerDraft,
+                    sheetDraftPreviewFrame = sheetDraftPreviewFrame,
+                    sheetScannerCameraOpen = sheetScannerCameraOpen,
+                    sheetScannerProcessing = sheetScannerProcessing,
+                    sheetScannerActions = SheetScannerActions(
+                        onCreateCharacter = vm::createCharacter,
+                        onRenameCharacter = vm::renameCharacter,
+                        onDeleteCharacter = vm::deleteCharacter,
+                        onSelectCharacter = vm::selectCharacter,
+                        onSelectPage = vm::selectSheetPage,
+                        onReorderPage = vm::reorderSheetPage,
+                        onDeletePage = vm::deleteSheetPage,
+                        onSetLiveCameraOpen = { open ->
+                            if (open) {
+                                runWithPermissions(needsMic = false, needsCamera = true) {
+                                    vm.setSheetScannerCameraOpen(true)
+                                }
+                            } else {
+                                vm.setSheetScannerCameraOpen(false)
+                            }
+                        },
+                        onCaptureLiveCameraFrame = vm::captureSheetFromLiveCamera,
+                        onRequestImportPhotoOrPdf = {
+                            sheetDocumentLauncher.launch(arrayOf("image/*", "application/pdf"))
+                        },
+                        onUpdateDraft = vm::updateSheetDraft,
+                        onCommitDraftPage = vm::commitSheetDraftPage,
+                        onSkipDraftPage = vm::skipSheetDraftPage,
+                        onCancelDraft = vm::cancelSheetDraft,
+                    ),
+                    loadSheetPageBitmap = { charId, page ->
+                        val file = vm.sheetPageFile(charId, page)
+                        if (file.exists()) {
+                            runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
                         } else {
                             null
                         }

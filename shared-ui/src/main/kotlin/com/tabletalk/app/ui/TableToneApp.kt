@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -54,6 +55,8 @@ import androidx.compose.ui.unit.sp
 import com.tabletalk.app.audio.OboeBackendFormatter
 import com.tabletalk.app.audio.TableLayoutClass
 import com.tabletalk.app.model.AudioTelemetry
+import com.tabletalk.app.model.CharacterSheetLibrary
+import com.tabletalk.app.model.CharacterSheetPage
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.GridCell
 import com.tabletalk.app.model.GridSpec
@@ -61,6 +64,7 @@ import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.SharedTableUiState
+import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.VideoFrameSnapshot
@@ -70,6 +74,8 @@ import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.app.ui.components.MapCanvasActions
 import com.tabletalk.app.ui.screens.EqualizerSection
 import com.tabletalk.app.ui.screens.SharedTableSection
+import com.tabletalk.app.ui.screens.SheetScannerActions
+import com.tabletalk.app.ui.screens.SheetScannerSection
 import com.tabletalk.app.ui.screens.TabletopGuideSection
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
 import com.tabletalk.app.ui.theme.TableTalkTheme
@@ -78,12 +84,20 @@ enum class TableToneTab(val label: String, val icon: ImageVector) {
     AMPLIFIER("Amplifier", Icons.Rounded.Hearing),
     EQUALIZER("Vocal EQ", Icons.Rounded.Tune),
     SHARED_TABLE("Shared Table", Icons.Rounded.Radio),
+    SHEETS("Sheets", Icons.Rounded.Description),
     TABLETOP_BT("Tabletop & BT", Icons.Rounded.Settings),
 }
 
 private enum class MediumTabletMode {
     CONSOLE,
     SHARED_TABLE,
+    SHEETS,
+    GUIDE,
+}
+
+private enum class WideTabletMode {
+    CONSOLE,
+    SHEETS,
     GUIDE,
 }
 
@@ -147,6 +161,13 @@ fun TableToneApp(
     onSelectMapCell: (GridCell?) -> Unit = {},
     mapCanvasActions: MapCanvasActions = MapCanvasActions(),
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
+    sheetLibrary: CharacterSheetLibrary = CharacterSheetLibrary(),
+    sheetScannerDraft: SheetScannerDraft? = null,
+    sheetDraftPreviewFrame: VideoFrameSnapshot? = null,
+    sheetScannerCameraOpen: Boolean = false,
+    sheetScannerProcessing: Boolean = false,
+    sheetScannerActions: SheetScannerActions = SheetScannerActions(),
+    loadSheetPageBitmap: (String, CharacterSheetPage) -> ImageBitmap? = { _, _ -> null },
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
     audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
@@ -159,7 +180,7 @@ fun TableToneApp(
     val palette = LocalTableTonePalette.current
     var selectedTab by rememberSaveable { mutableStateOf(TableToneTab.AMPLIFIER) }
     var mediumMode by rememberSaveable { mutableStateOf(MediumTabletMode.CONSOLE) }
-    var showWideGuide by rememberSaveable { mutableStateOf(false) }
+    var wideMode by rememberSaveable { mutableStateOf(WideTabletMode.CONSOLE) }
 
     val isRemoteListener = sharedTable.room != null && !sharedTable.isHost
 
@@ -233,7 +254,8 @@ fun TableToneApp(
                                     onClick = {
                                         mediumMode = when (mediumMode) {
                                             MediumTabletMode.CONSOLE -> MediumTabletMode.SHARED_TABLE
-                                            MediumTabletMode.SHARED_TABLE -> MediumTabletMode.GUIDE
+                                            MediumTabletMode.SHARED_TABLE -> MediumTabletMode.SHEETS
+                                            MediumTabletMode.SHEETS -> MediumTabletMode.GUIDE
                                             MediumTabletMode.GUIDE -> MediumTabletMode.CONSOLE
                                         }
                                     },
@@ -244,7 +266,8 @@ fun TableToneApp(
                                     Text(
                                         text = when (mediumMode) {
                                             MediumTabletMode.CONSOLE -> "Shared Table"
-                                            MediumTabletMode.SHARED_TABLE -> "Tabletop & BT"
+                                            MediumTabletMode.SHARED_TABLE -> "Sheets"
+                                            MediumTabletMode.SHEETS -> "Tabletop & BT"
                                             MediumTabletMode.GUIDE -> "Amp + EQ"
                                         },
                                         fontSize = 12.sp,
@@ -252,13 +275,28 @@ fun TableToneApp(
                                 }
                             } else if (isWideTablet) {
                                 OutlinedButton(
-                                    onClick = { showWideGuide = !showWideGuide },
+                                    onClick = {
+                                        wideMode = if (wideMode == WideTabletMode.SHEETS) WideTabletMode.CONSOLE else WideTabletMode.SHEETS
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(end = 6.dp),
+                                ) {
+                                    Text(
+                                        text = if (wideMode == WideTabletMode.SHEETS) "Console Grid" else "Sheets",
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        wideMode = if (wideMode == WideTabletMode.GUIDE) WideTabletMode.CONSOLE else WideTabletMode.GUIDE
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.padding(end = 8.dp),
                                 ) {
                                     Text(
-                                        text = if (showWideGuide) "Console Grid" else "Tabletop & BT",
+                                        text = if (wideMode == WideTabletMode.GUIDE) "Console Grid" else "Tabletop & BT",
                                         fontSize = 12.sp,
                                     )
                                 }
@@ -318,31 +356,54 @@ fun TableToneApp(
         ) { innerPadding ->
             when {
                 isWideTablet -> {
-                    if (showWideGuide) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
-                                .verticalScroll(rememberScrollState())
-                                .padding(20.dp),
-                        ) {
-                            TabletopGuideSection(
-                                settings = settings,
-                                telemetry = telemetry,
-                                onUpdateSettings = onUpdateSettings,
-                                onSetMediaVolumePercent = onSetMediaVolumePercent,
-                                onRaiseMediaVolumeTo65 = onRaiseMediaVolumeTo65,
-                                appVersionName = appVersionName,
-                                appVersionCode = appVersionCode,
-                                audioInspectorTitle = audioInspectorTitle,
-                                audioInspectorSubtitle = audioInspectorSubtitle,
-                                onOpenBluetoothSettings = onOpenBluetoothSettings,
-                                onOpenBluetoothDevSettings = onOpenBluetoothDevSettings,
-                                platformHardwareCard = platformHardwareCard,
-                            )
+                    when (wideMode) {
+                        WideTabletMode.GUIDE -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(20.dp),
+                            ) {
+                                TabletopGuideSection(
+                                    settings = settings,
+                                    telemetry = telemetry,
+                                    onUpdateSettings = onUpdateSettings,
+                                    onSetMediaVolumePercent = onSetMediaVolumePercent,
+                                    onRaiseMediaVolumeTo65 = onRaiseMediaVolumeTo65,
+                                    appVersionName = appVersionName,
+                                    appVersionCode = appVersionCode,
+                                    audioInspectorTitle = audioInspectorTitle,
+                                    audioInspectorSubtitle = audioInspectorSubtitle,
+                                    onOpenBluetoothSettings = onOpenBluetoothSettings,
+                                    onOpenBluetoothDevSettings = onOpenBluetoothDevSettings,
+                                    platformHardwareCard = platformHardwareCard,
+                                )
+                            }
                         }
-                    } else {
-                        Row(
+                        WideTabletMode.SHEETS -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(20.dp),
+                            ) {
+                                SheetScannerSection(
+                                    library = sheetLibrary,
+                                    scannerDraft = sheetScannerDraft,
+                                    draftPreviewFrame = sheetDraftPreviewFrame,
+                                    liveCameraOpen = sheetScannerCameraOpen,
+                                    liveCameraFrame = videoFrames["map_raw"] ?: videoFrames["local"],
+                                    isProcessing = sheetScannerProcessing,
+                                    actions = sheetScannerActions,
+                                    frameToImageBitmap = frameToImageBitmap,
+                                    loadPageImageBitmap = loadSheetPageBitmap,
+                                )
+                            }
+                        }
+                        WideTabletMode.CONSOLE -> {
+                            Row(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(innerPadding)
@@ -438,6 +499,7 @@ fun TableToneApp(
                                     onShareInvite = onShareInvite,
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -546,6 +608,27 @@ fun TableToneApp(
                                 )
                             }
                         }
+                        MediumTabletMode.SHEETS -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp),
+                            ) {
+                                SheetScannerSection(
+                                    library = sheetLibrary,
+                                    scannerDraft = sheetScannerDraft,
+                                    draftPreviewFrame = sheetDraftPreviewFrame,
+                                    liveCameraOpen = sheetScannerCameraOpen,
+                                    liveCameraFrame = videoFrames["map_raw"] ?: videoFrames["local"],
+                                    isProcessing = sheetScannerProcessing,
+                                    actions = sheetScannerActions,
+                                    frameToImageBitmap = frameToImageBitmap,
+                                    loadPageImageBitmap = loadSheetPageBitmap,
+                                )
+                            }
+                        }
                         MediumTabletMode.GUIDE -> {
                             Column(
                                 modifier = Modifier
@@ -651,6 +734,17 @@ fun TableToneApp(
                                 mapCanvasActions = mapCanvasActions,
                                 frameToImageBitmap = frameToImageBitmap,
                                 onShareInvite = onShareInvite,
+                            )
+                            TableToneTab.SHEETS -> SheetScannerSection(
+                                library = sheetLibrary,
+                                scannerDraft = sheetScannerDraft,
+                                draftPreviewFrame = sheetDraftPreviewFrame,
+                                liveCameraOpen = sheetScannerCameraOpen,
+                                liveCameraFrame = videoFrames["map_raw"] ?: videoFrames["local"],
+                                isProcessing = sheetScannerProcessing,
+                                actions = sheetScannerActions,
+                                frameToImageBitmap = frameToImageBitmap,
+                                loadPageImageBitmap = loadSheetPageBitmap,
                             )
                             TableToneTab.TABLETOP_BT -> TabletopGuideSection(
                                 settings = settings,

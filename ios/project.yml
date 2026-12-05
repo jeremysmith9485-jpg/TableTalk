@@ -50,6 +50,8 @@ targets:
       - sdk: CoreAudio.framework
       - sdk: Accelerate.framework
       - sdk: CoreImage.framework
+      - sdk: PDFKit.framework
+      - sdk: PhotosUI.framework
       - package: WebRTC
 
   TableTalkMac:
@@ -98,6 +100,7 @@ targets:
       - sdk: CoreAudio.framework
       - sdk: Accelerate.framework
       - sdk: CoreImage.framework
+      - sdk: PDFKit.framework
       - sdk: AppKit.framework
       - package: WebRTC
 

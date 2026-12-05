@@ -180,6 +180,7 @@ dependencies {
 
     val webrtcJavaVersion = "1.0.2"
     implementation("dev.onvoid.webrtc:webrtc-java:$webrtcJavaVersion")
+    implementation("org.apache.pdfbox:pdfbox:3.0.3")
     val hostOs = System.getProperty("os.name").lowercase()
     val hostArch = System.getProperty("os.arch").lowercase()
     val webrtcClassifier = when {
@@ -203,7 +204,7 @@ compose.desktop {
             packageVersion = "1.2.0"
             description = "TableTalk Real-Time Tabletop Voice Amplifier & Headphone ANC"
             vendor = "TableTalk"
-            modules("java.prefs", "java.desktop", "java.logging", "java.naming", "jdk.crypto.ec", "jdk.unsupported")
+            modules("java.prefs", "java.desktop", "java.logging", "java.naming", "java.xml", "jdk.crypto.ec", "jdk.unsupported")
             windows {
                 menuGroup = "TableTalk"
                 upgradeUuid = "8f4b2c19-6c4e-4b3a-9d21-77e81a402120"

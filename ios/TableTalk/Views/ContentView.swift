@@ -38,6 +38,11 @@ struct ContentView: View {
                         Label("Shared Table", systemImage: "person.2.wave.2")
                     }
 
+                SheetScannerView(viewModel: viewModel)
+                    .tabItem {
+                        Label("Sheets", systemImage: "doc.text.viewfinder")
+                    }
+
                 TabletopGuideView(viewModel: viewModel)
                     .tabItem {
                         Label("Tabletop", systemImage: "headphones")

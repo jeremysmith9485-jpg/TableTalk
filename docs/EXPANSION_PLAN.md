@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `9 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.3` complete**. **Next up:** Phase `4.1`.
+**Overall Progress:** `10 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.3` & `4.1` complete**. **Next up:** Phase `4.2`.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -20,7 +20,7 @@
 | **`3.1`** | Quick-Map & Pointers | **Done** | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
 | **`3.2`** | Quick-Map & Pointers | **Done** | Whiteboard toolkit (Pen, Line, Circle/AoE, Cone, Eraser, Undo/Redo) & GM draw lock |
 | **`3.3`** | Quick-Map & Pointers | **Done** | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
-| **`4.1`** | Sheets, Notes & Mini-Sheet | Pending | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
+| **`4.1`** | Sheets, Notes & Mini-Sheet | **Done** | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
 | **`4.2`** | Sheets, Notes & Mini-Sheet | Pending | Non-destructive vector ink markup layer (pencil/pen/highlighter/precision eraser) |
 | **`4.3`** | Sheets, Notes & Mini-Sheet | Pending | Tabbed Notes notebook (`+ Sketch Mode`), 1-tap `Sheet <-> Notes` / split view & Floating Mini-Sheet |
 | **`5.1`** | Polish & `v0.3.0` Release | Pending | 4-workspace adaptive console (`Audio`, `Call & Map`, `Sheet & Notes`, `Setup`) & desktop shortcuts |
@@ -161,11 +161,11 @@ flowchart TD
 ## Phase 4 — Scanned Character Sheets, Notes Notebook & Floating Mini-Sheet
 
 ### `4.1` — Multi-Page Character Sheet Scanner (Camera + Photo/PDF + Keystone + Cleanup)
-- [ ] Implement `CharacterSheetStore.kt` (local JSON metadata + flattened PNG pages under app storage / `%LOCALAPPDATA%\TableTalk\sheets\` / `Application Support/TableTalk/sheets/`) supporting multiple characters and multi-page sheets (add, reorder, delete pages).
-- [ ] Build `SheetScannerScreen.kt` & `SheetScannerView.swift` reusing Phase `2.1`'s `HomographySolver` + `PerspectiveWarp`:
+- [x] Implement `CharacterSheetStore.kt` (local JSON metadata + flattened PNG pages under app storage / `%LOCALAPPDATA%\TableTalk\sheets\` / `Application Support/TableTalk/sheets/`) supporting multiple characters and multi-page sheets (add, reorder, delete pages).
+- [x] Build `SheetScannerScreen.kt` & `SheetScannerView.swift` reusing Phase `2.1`'s `HomographySolver` + `PerspectiveWarp`:
   - Import from live camera, photo gallery, or multi-page PDF (`PdfRenderer` on Android, `PDFKit` on Apple, `PDFBox` on Desktop).
   - 4-corner keystone editor with corner loupes, rotation, and **Document Enhance Filter** (`Original Photo`, `Clean Paper` shadow removal, `High-Contrast B&W`).
-- [ ] Verify: Skewed photos of a 2-page character sheet flatten cleanly into crisp upright pages and survive app restarts.
+- [x] Verify: Skewed photos of a 2-page character sheet flatten cleanly into crisp upright pages and survive app restarts ([CharacterSheetScannerTest.kt](file:///c:/Users/Jerem/Documents/TableTalk/shared/src/test/kotlin/com/tabletalk/app/vision/CharacterSheetScannerTest.kt) `2/2`, `79/79` JVM/Android tests, `2/2` signaling).
 
 ### `4.2` — Non-Destructive Drawing-App Markup Layer for Character Sheets
 - [ ] Build `SheetCanvasView.kt` (`shared-ui/`) & `SheetCanvasView.swift` (`ios/`) rendering the flattened sheet image as a locked background under a separate persisted vector ink layer (`SheetInkPage` JSON).

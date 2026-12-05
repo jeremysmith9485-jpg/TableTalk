@@ -1,9 +1,11 @@
 import AVFoundation
 import Combine
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 #if os(iOS)
+import PhotosUI
 import UIKit
 #elseif os(macOS)
 import AppKit
@@ -41,6 +43,16 @@ final class TableTalkViewModel: ObservableObject {
     @Published var mapCanvasState = MapCanvasState()
     @Published var showQuickMapSetup: Bool = false
 
+    let characterSheetStore = CharacterSheetStore()
+    private let sheetWarper = ApplePerspectiveWarper()
+    @Published private(set) var sheetLibrary: CharacterSheetLibrary
+    @Published var sheetScannerDraft: AppleSheetScannerDraft? = nil
+    @Published private(set) var sheetDraftPreviewImage: CGImage? = nil
+    @Published var sheetScannerCameraOpen: Bool = false
+    @Published private(set) var sheetScannerProcessing: Bool = false
+    @Published private(set) var sheetStatusMessage: String? = nil
+    private var sheetPreviewTask: Task<Void, Never>? = nil
+
     #if os(iOS)
     private var previousBrightnessBeforeMapCam: CGFloat? = nil
     #endif
@@ -59,6 +71,7 @@ final class TableTalkViewModel: ObservableObject {
         } else {
             self.settings = DspSettings()
         }
+        self.sheetLibrary = characterSheetStore.loadLibrary()
 
         let engineBridge = bridge
         weak var weakBridge = bridge
@@ -1059,6 +1072,234 @@ final class TableTalkViewModel: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: settingsKey)
         }
+    }
+
+    // MARK: - Phase 4.1 Multi-Page Character Sheet Scanner
+
+    func loadSavedSheetPageCGImage(characterId: String, page: CharacterSheetPage) -> CGImage? {
+        characterSheetStore.loadPageCGImage(characterId: characterId, page: page)
+    }
+
+    func createCharacter(name: String, subtitle: String = "") {
+        let (lib, msg) = characterSheetStore.createCharacter(name: name, subtitle: subtitle)
+        sheetLibrary = lib
+        sheetStatusMessage = msg
+    }
+
+    func renameCharacter(characterId: String, newName: String) {
+        let (lib, msg) = characterSheetStore.renameCharacter(characterId: characterId, newName: newName)
+        sheetLibrary = lib
+        if !msg.isEmpty { sheetStatusMessage = msg }
+    }
+
+    func deleteCharacter(_ characterId: String) {
+        let (lib, msg) = characterSheetStore.deleteCharacter(characterId: characterId)
+        sheetLibrary = lib
+        sheetStatusMessage = msg
+    }
+
+    func selectCharacter(_ characterId: String) {
+        sheetLibrary = characterSheetStore.selectCharacter(characterId: characterId)
+        sheetStatusMessage = nil
+    }
+
+    func selectSheetPage(characterId: String, pageId: String) {
+        sheetLibrary = characterSheetStore.selectPage(characterId: characterId, pageId: pageId)
+        sheetStatusMessage = nil
+    }
+
+    func reorderSheetPage(characterId: String, fromIndex: Int, toIndex: Int) {
+        let (lib, msg) = characterSheetStore.reorderPage(characterId: characterId, fromIndex: fromIndex, toIndex: toIndex)
+        sheetLibrary = lib
+        if !msg.isEmpty { sheetStatusMessage = msg }
+    }
+
+    func deleteSheetPage(characterId: String, pageId: String) {
+        let (lib, msg) = characterSheetStore.deletePage(characterId: characterId, pageId: pageId)
+        sheetLibrary = lib
+        if !msg.isEmpty { sheetStatusMessage = msg }
+    }
+
+    func setSheetScannerCameraOpen(_ open: Bool) {
+        if open {
+            withCameraPermission { [weak self] in
+                guard let self else { return }
+                self.sheetScannerCameraOpen = true
+                self.refreshMapCamDevices()
+                self.appleWebRtcEngine.setMapCameraRunning(true)
+            }
+        } else {
+            sheetScannerCameraOpen = false
+            if !calibratingMapCam && !voipState.mapCamStreaming && voipState.localRole != .mapCam {
+                appleWebRtcEngine.setMapCameraRunning(false)
+            }
+        }
+    }
+
+    func captureSheetFromLiveCamera() {
+        guard let cg = videoFrames["map_raw"] ?? videoFrames["local"] else { return }
+        setSheetScannerCameraOpen(false)
+        openScannerQueue([
+            AppleScannerQueueItem(
+                label: "Camera Scan",
+                image: cg,
+                defaultCorners: AppleSheetQuadDefaults.insetSheet,
+                defaultEnhanceMode: .cleanPaper,
+                defaultAspectPreset: .letterPortrait
+            )
+        ])
+    }
+
+    func importSheetURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        sheetScannerProcessing = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let items = AppleSheetImporter.importURLs(urls)
+            await MainActor.run {
+                guard let self else { return }
+                self.sheetScannerProcessing = false
+                if items.isEmpty {
+                    self.sheetStatusMessage = "No readable image or PDF pages found."
+                } else {
+                    self.openScannerQueue(items)
+                }
+            }
+        }
+    }
+
+    #if os(iOS)
+    func importPhotosPickerItems(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        sheetScannerProcessing = true
+        Task { [weak self] in
+            var queue: [AppleScannerQueueItem] = []
+            for (idx, item) in items.enumerated() {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let imported = AppleSheetImporter.importImageData(data, label: "Photo \(idx + 1)") {
+                    queue.append(imported)
+                }
+            }
+            guard let self else { return }
+            self.sheetScannerProcessing = false
+            if queue.isEmpty {
+                self.sheetStatusMessage = "Unable to decode selected photos."
+            } else {
+                self.openScannerQueue(queue)
+            }
+        }
+    }
+    #endif
+
+    private func openScannerQueue(_ items: [AppleScannerQueueItem]) {
+        guard let first = items.first else { return }
+        sheetDraftPreviewImage = nil
+        sheetScannerDraft = AppleSheetScannerDraft(
+            sourceLabel: first.label,
+            sourceImage: first.image,
+            corners: first.defaultCorners,
+            aspectPreset: first.defaultAspectPreset,
+            quarterTurns: 0,
+            enhanceMode: first.defaultEnhanceMode,
+            previewFlattened: false,
+            pendingQueue: Array(items.dropFirst()),
+            totalBatchCount: items.count,
+            batchIndex: 1
+        )
+    }
+
+    func updateSheetDraft(_ draft: AppleSheetScannerDraft) {
+        sheetScannerDraft = draft
+        if draft.previewFlattened {
+            scheduleSheetPreview(draft)
+        }
+    }
+
+    private func scheduleSheetPreview(_ draft: AppleSheetScannerDraft) {
+        sheetPreviewTask?.cancel()
+        let warper = sheetWarper
+        sheetPreviewTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let inputCI = CIImage(cgImage: draft.sourceImage)
+            let preview = warper.renderCGImage(
+                inputCI,
+                cornersNormalized: draft.corners,
+                targetMaxDim: 900,
+                aspectPreset: draft.aspectPreset,
+                quarterTurns: draft.quarterTurns,
+                enhanceMode: draft.enhanceMode
+            )
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard let self, self.sheetScannerDraft?.previewFlattened == true else { return }
+                self.sheetDraftPreviewImage = preview
+            }
+        }
+    }
+
+    func commitSheetDraftPage() {
+        guard let draft = sheetScannerDraft else { return }
+        let activeCharId = sheetLibrary.activeCharacter?.id
+        sheetScannerProcessing = true
+        let store = characterSheetStore
+        let warper = sheetWarper
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let inputCI = CIImage(cgImage: draft.sourceImage)
+            let outputCG = warper.renderCGImage(
+                inputCI,
+                cornersNormalized: draft.corners,
+                targetMaxDim: 1600,
+                aspectPreset: draft.aspectPreset,
+                quarterTurns: draft.quarterTurns,
+                enhanceMode: draft.enhanceMode
+            ) ?? draft.sourceImage
+
+            let (nextLib, msg) = store.addFlattenedPage(
+                characterId: activeCharId,
+                cgImage: outputCG,
+                title: draft.sourceLabel,
+                enhanceMode: draft.enhanceMode,
+                aspectPreset: draft.aspectPreset,
+                quarterTurns: draft.quarterTurns
+            )
+            await MainActor.run {
+                guard let self else { return }
+                self.sheetLibrary = nextLib
+                self.sheetStatusMessage = msg
+                self.sheetScannerProcessing = false
+                self.advanceScannerQueue(from: draft)
+            }
+        }
+    }
+
+    func skipSheetDraftPage() {
+        guard let draft = sheetScannerDraft else { return }
+        advanceScannerQueue(from: draft)
+    }
+
+    func cancelSheetDraft() {
+        sheetPreviewTask?.cancel()
+        sheetDraftPreviewImage = nil
+        sheetScannerDraft = nil
+    }
+
+    private func advanceScannerQueue(from draft: AppleSheetScannerDraft) {
+        sheetPreviewTask?.cancel()
+        sheetDraftPreviewImage = nil
+        guard let next = draft.pendingQueue.first else {
+            sheetScannerDraft = nil
+            return
+        }
+        sheetScannerDraft = AppleSheetScannerDraft(
+            sourceLabel: next.label,
+            sourceImage: next.image,
+            corners: next.defaultCorners,
+            aspectPreset: next.defaultAspectPreset,
+            quarterTurns: 0,
+            enhanceMode: next.defaultEnhanceMode,
+            previewFlattened: false,
+            pendingQueue: Array(draft.pendingQueue.dropFirst()),
+            totalBatchCount: draft.totalBatchCount,
+            batchIndex: draft.batchIndex + 1
+        )
     }
 }
 

@@ -26,16 +26,21 @@ import androidx.compose.ui.window.rememberWindowState
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.screens.SheetScannerActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 import com.tabletalk.desktop.audio.DesktopNativeBridge
 import com.tabletalk.desktop.ui.DesktopHardwareCard
 import com.tabletalk.desktop.ui.DesktopViewModel
+import java.awt.FileDialog
+import java.awt.Frame
 import java.awt.SystemTray
 import java.awt.image.BufferedImage
 import java.io.File
+import java.io.FilenameFilter
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.time.Instant
+import javax.imageio.ImageIO
 import javax.swing.JOptionPane
 
 private object TableTalkTrayIcon : Painter() {
@@ -109,6 +114,11 @@ fun main() {
             val calibratingMapCam by vm.calibratingMapCam.collectAsState()
             val mapCanvasState by vm.mapCanvasState.collectAsState()
             val showQuickMapSetup by vm.showQuickMapSetup.collectAsState()
+            val sheetLibrary by vm.sheetLibrary.collectAsState()
+            val sheetScannerDraft by vm.sheetScannerDraft.collectAsState()
+            val sheetDraftPreviewFrame by vm.sheetDraftPreviewFrame.collectAsState()
+            val sheetScannerCameraOpen by vm.sheetScannerCameraOpen.collectAsState()
+            val sheetScannerProcessing by vm.sheetScannerProcessing.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -262,6 +272,52 @@ fun main() {
                                     BufferedImage(snap.width, snap.height, BufferedImage.TYPE_INT_ARGB).apply {
                                         setRGB(0, 0, snap.width, snap.height, snap.argbPixels, 0, snap.width)
                                     }.toComposeImageBitmap()
+                                } else {
+                                    null
+                                }
+                            },
+                            sheetLibrary = sheetLibrary,
+                            sheetScannerDraft = sheetScannerDraft,
+                            sheetDraftPreviewFrame = sheetDraftPreviewFrame,
+                            sheetScannerCameraOpen = sheetScannerCameraOpen,
+                            sheetScannerProcessing = sheetScannerProcessing,
+                            sheetScannerActions = SheetScannerActions(
+                                onCreateCharacter = vm::createCharacter,
+                                onRenameCharacter = vm::renameCharacter,
+                                onDeleteCharacter = vm::deleteCharacter,
+                                onSelectCharacter = vm::selectCharacter,
+                                onSelectPage = vm::selectSheetPage,
+                                onReorderPage = vm::reorderSheetPage,
+                                onDeletePage = vm::deleteSheetPage,
+                                onSetLiveCameraOpen = vm::setSheetScannerCameraOpen,
+                                onCaptureLiveCameraFrame = vm::captureSheetFromLiveCamera,
+                                onRequestImportPhotoOrPdf = {
+                                    val dialog = FileDialog(null as Frame?, "Import Character Sheet Photos or PDFs", FileDialog.LOAD).apply {
+                                        isMultipleMode = true
+                                        filenameFilter = FilenameFilter { _, name ->
+                                            val lower = name.lowercase()
+                                            lower.endsWith(".pdf") ||
+                                                lower.endsWith(".png") ||
+                                                lower.endsWith(".jpg") ||
+                                                lower.endsWith(".jpeg") ||
+                                                lower.endsWith(".bmp")
+                                        }
+                                        isVisible = true
+                                    }
+                                    val chosen = dialog.files?.toList().orEmpty()
+                                    if (chosen.isNotEmpty()) {
+                                        vm.importSheetFiles(chosen)
+                                    }
+                                },
+                                onUpdateDraft = vm::updateSheetDraft,
+                                onCommitDraftPage = vm::commitSheetDraftPage,
+                                onSkipDraftPage = vm::skipSheetDraftPage,
+                                onCancelDraft = vm::cancelSheetDraft,
+                            ),
+                            loadSheetPageBitmap = { charId, page ->
+                                val file = vm.sheetPageFile(charId, page)
+                                if (file.exists()) {
+                                    runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
                                 } else {
                                     null
                                 }

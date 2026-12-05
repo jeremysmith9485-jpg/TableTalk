@@ -5,11 +5,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Environment
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tabletalk.app.data.CharacterSheetStore
+import com.tabletalk.app.data.SheetImporter
 import com.tabletalk.app.data.TableTonePreferences
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.AudioTelemetry
@@ -17,6 +20,8 @@ import com.tabletalk.app.model.BtRouteProfile
 import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CanvasTheme
 import com.tabletalk.app.model.CaptureSource
+import com.tabletalk.app.model.CharacterSheetLibrary
+import com.tabletalk.app.model.CharacterSheetPage
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.GridCell
 import com.tabletalk.app.model.GridSpec
@@ -30,7 +35,10 @@ import com.tabletalk.app.model.NormalizedPoint
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.RoomPermissions
+import com.tabletalk.app.model.ScannerQueueItem
 import com.tabletalk.app.model.SharedTableUiState
+import com.tabletalk.app.model.SheetQuadDefaults
+import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
@@ -38,7 +46,9 @@ import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.MapSyncChannel
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.service.TableToneAudioService
+import com.tabletalk.app.vision.ArgbDocumentWarper
 import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.DocumentEnhanceMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +104,24 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _showQuickMapSetup = MutableStateFlow(false)
     val showQuickMapSetup: StateFlow<Boolean> = _showQuickMapSetup.asStateFlow()
+
+    val characterSheetStore = CharacterSheetStore(File(application.filesDir, "sheets"))
+    private val _sheetLibrary = MutableStateFlow(characterSheetStore.loadLibrary())
+    val sheetLibrary: StateFlow<CharacterSheetLibrary> = _sheetLibrary.asStateFlow()
+
+    private val _sheetScannerDraft = MutableStateFlow<SheetScannerDraft?>(null)
+    val sheetScannerDraft: StateFlow<SheetScannerDraft?> = _sheetScannerDraft.asStateFlow()
+
+    private val _sheetDraftPreviewFrame = MutableStateFlow<VideoFrameSnapshot?>(null)
+    val sheetDraftPreviewFrame: StateFlow<VideoFrameSnapshot?> = _sheetDraftPreviewFrame.asStateFlow()
+
+    private val _sheetScannerCameraOpen = MutableStateFlow(false)
+    val sheetScannerCameraOpen: StateFlow<Boolean> = _sheetScannerCameraOpen.asStateFlow()
+
+    private val _sheetScannerProcessing = MutableStateFlow(false)
+    val sheetScannerProcessing: StateFlow<Boolean> = _sheetScannerProcessing.asStateFlow()
+
+    private var sheetPreviewJob: Job? = null
 
     private var boundService: TableToneAudioService? = null
     private var isBound = false
@@ -179,6 +207,9 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             if (pendingJoinVoipAfterBind) {
                 pendingJoinVoipAfterBind = false
                 svc.voipCoordinator.joinVoiceCall()
+            }
+            if (_sheetScannerCameraOpen.value) {
+                svc.webRtcEngine.setMapCameraRunning(true)
             }
         }
 
@@ -750,5 +781,202 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             svc.webRtcEngine.updateMapCamConfig(current)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 4.1 — Multi-Page Character Sheet Scanner & Dossier Persistence
+    // -------------------------------------------------------------------------
+
+    fun sheetPageFile(characterId: String, page: CharacterSheetPage): File =
+        characterSheetStore.pageFile(characterId, page)
+
+    fun createCharacter(name: String, subtitle: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.createCharacter(name, subtitle)
+        }
+    }
+
+    fun renameCharacter(characterId: String, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.renameCharacter(characterId, newName)
+        }
+    }
+
+    fun deleteCharacter(characterId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.deleteCharacter(characterId)
+        }
+    }
+
+    fun selectCharacter(characterId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.selectCharacter(characterId)
+        }
+    }
+
+    fun selectSheetPage(characterId: String, pageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.selectPage(characterId, pageId)
+        }
+    }
+
+    fun reorderSheetPage(characterId: String, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.reorderPage(characterId, fromIndex, toIndex)
+        }
+    }
+
+    fun deleteSheetPage(characterId: String, pageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _sheetLibrary.value = characterSheetStore.deletePage(characterId, pageId)
+        }
+    }
+
+    fun setSheetScannerCameraOpen(open: Boolean) {
+        _sheetScannerCameraOpen.value = open
+        val svc = boundService ?: return
+        if (open) {
+            syncCameraListAndPreset(svc)
+            svc.webRtcEngine.setMapCameraRunning(true)
+        } else if (!_calibratingMapCam.value && !_voipState.value.mapCamStreaming && _voipState.value.localRole != PeerRole.MAP_CAM) {
+            svc.webRtcEngine.setMapCameraRunning(false)
+        }
+    }
+
+    fun captureSheetFromLiveCamera() {
+        val snap = _videoFrames.value["map_raw"] ?: _videoFrames.value["local"] ?: return
+        setSheetScannerCameraOpen(false)
+        openScannerQueue(
+            listOf(
+                ScannerQueueItem(
+                    label = "Camera Scan",
+                    frame = snap,
+                    defaultCorners = SheetQuadDefaults.INSET_SHEET,
+                    defaultEnhanceMode = DocumentEnhanceMode.CLEAN_PAPER,
+                ),
+            ),
+        )
+    }
+
+    fun importSheetUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val app = getApplication<Application>()
+        _sheetScannerProcessing.value = true
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                SheetImporter.importUris(app, uris)
+            }
+            _sheetScannerProcessing.value = false
+            if (items.isEmpty()) {
+                _sheetLibrary.value = _sheetLibrary.value.copy(
+                    statusMessage = "No readable image or PDF pages found in selection.",
+                )
+            } else {
+                openScannerQueue(items)
+            }
+        }
+    }
+
+    private fun openScannerQueue(items: List<ScannerQueueItem>) {
+        val first = items.firstOrNull() ?: return
+        val rest = items.drop(1)
+        _sheetDraftPreviewFrame.value = null
+        val draft = SheetScannerDraft(
+            sourceLabel = first.label,
+            sourceFrame = first.frame,
+            corners = first.defaultCorners,
+            aspectPreset = first.defaultAspectPreset,
+            quarterTurns = 0,
+            enhanceMode = first.defaultEnhanceMode,
+            previewFlattened = false,
+            pendingQueue = rest,
+            totalBatchCount = items.size,
+            batchIndex = 1,
+        )
+        _sheetScannerDraft.value = draft
+    }
+
+    fun updateSheetDraft(draft: SheetScannerDraft) {
+        _sheetScannerDraft.value = draft
+        if (draft.previewFlattened) {
+            scheduleSheetPreview(draft)
+        }
+    }
+
+    private fun scheduleSheetPreview(draft: SheetScannerDraft) {
+        sheetPreviewJob?.cancel()
+        sheetPreviewJob = viewModelScope.launch(Dispatchers.Default) {
+            val preview = ArgbDocumentWarper.warpPreviewSnapshot(draft, previewMaxDim = 900)
+            withContext(Dispatchers.Main) {
+                if (_sheetScannerDraft.value === draft || _sheetScannerDraft.value?.previewFlattened == true) {
+                    _sheetDraftPreviewFrame.value = preview
+                }
+            }
+        }
+    }
+
+    fun commitSheetDraftPage() {
+        val draft = _sheetScannerDraft.value ?: return
+        val activeCharId = _sheetLibrary.value.activeCharacter?.id
+        _sheetScannerProcessing.value = true
+        viewModelScope.launch {
+            val nextLib = withContext(Dispatchers.Default) {
+                val rendered = ArgbDocumentWarper.warpAndEnhance(
+                    source = draft.sourceFrame,
+                    cornersNormalized = draft.corners,
+                    targetMaxDim = 1600,
+                    aspectPreset = draft.aspectPreset,
+                    quarterTurns = draft.quarterTurns,
+                    enhanceMode = draft.enhanceMode,
+                )
+                withContext(Dispatchers.IO) {
+                    characterSheetStore.addFlattenedPage(
+                        characterId = activeCharId,
+                        rendered = rendered,
+                        title = draft.sourceLabel,
+                        enhanceMode = draft.enhanceMode,
+                        aspectPreset = draft.aspectPreset,
+                        quarterTurns = draft.quarterTurns,
+                    )
+                }
+            }
+            _sheetLibrary.value = nextLib
+            _sheetScannerProcessing.value = false
+            advanceScannerQueue(draft)
+        }
+    }
+
+    fun skipSheetDraftPage() {
+        val draft = _sheetScannerDraft.value ?: return
+        advanceScannerQueue(draft)
+    }
+
+    fun cancelSheetDraft() {
+        sheetPreviewJob?.cancel()
+        _sheetDraftPreviewFrame.value = null
+        _sheetScannerDraft.value = null
+    }
+
+    private fun advanceScannerQueue(draft: SheetScannerDraft) {
+        sheetPreviewJob?.cancel()
+        _sheetDraftPreviewFrame.value = null
+        val next = draft.pendingQueue.firstOrNull()
+        if (next == null) {
+            _sheetScannerDraft.value = null
+            return
+        }
+        val nextDraft = SheetScannerDraft(
+            sourceLabel = next.label,
+            sourceFrame = next.frame,
+            corners = next.defaultCorners,
+            aspectPreset = next.defaultAspectPreset,
+            quarterTurns = 0,
+            enhanceMode = next.defaultEnhanceMode,
+            previewFlattened = false,
+            pendingQueue = draft.pendingQueue.drop(1),
+            totalBatchCount = draft.totalBatchCount,
+            batchIndex = draft.batchIndex + 1,
+        )
+        _sheetScannerDraft.value = nextDraft
     }
 }
