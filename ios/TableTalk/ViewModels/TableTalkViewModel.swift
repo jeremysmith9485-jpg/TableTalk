@@ -5,7 +5,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 #if os(iOS)
-import PhotosUI
 import UIKit
 #elseif os(macOS)
 import AppKit
@@ -1153,32 +1152,29 @@ final class TableTalkViewModel: ObservableObject {
     func importSheetURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         sheetScannerProcessing = true
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let items = AppleSheetImporter.importURLs(urls)
-            await MainActor.run {
-                guard let self else { return }
-                self.sheetScannerProcessing = false
-                if items.isEmpty {
-                    self.sheetStatusMessage = "No readable image or PDF pages found."
-                } else {
-                    self.openScannerQueue(items)
-                }
+        Task { @MainActor [weak self] in
+            let items = await Task.detached(priority: .userInitiated) {
+                AppleSheetImporter.importURLs(urls)
+            }.value
+            guard let self else { return }
+            self.sheetScannerProcessing = false
+            if items.isEmpty {
+                self.sheetStatusMessage = "No readable image or PDF pages found."
+            } else {
+                self.openScannerQueue(items)
             }
         }
     }
 
-    #if os(iOS)
-    func importPhotosPickerItems(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
+    func importSheetImageDatas(_ entries: [(label: String, data: Data)]) {
+        guard !entries.isEmpty else { return }
         sheetScannerProcessing = true
-        Task { [weak self] in
-            var queue: [AppleScannerQueueItem] = []
-            for (idx, item) in items.enumerated() {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let imported = AppleSheetImporter.importImageData(data, label: "Photo \(idx + 1)") {
-                    queue.append(imported)
+        Task { @MainActor [weak self] in
+            let queue = await Task.detached(priority: .userInitiated) {
+                entries.compactMap { entry in
+                    AppleSheetImporter.importImageData(entry.data, label: entry.label)
                 }
-            }
+            }.value
             guard let self else { return }
             self.sheetScannerProcessing = false
             if queue.isEmpty {
@@ -1188,7 +1184,6 @@ final class TableTalkViewModel: ObservableObject {
             }
         }
     }
-    #endif
 
     private func openScannerQueue(_ items: [AppleScannerQueueItem]) {
         guard let first = items.first else { return }
@@ -1217,21 +1212,26 @@ final class TableTalkViewModel: ObservableObject {
     private func scheduleSheetPreview(_ draft: AppleSheetScannerDraft) {
         sheetPreviewTask?.cancel()
         let warper = sheetWarper
-        sheetPreviewTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let inputCI = CIImage(cgImage: draft.sourceImage)
-            let preview = warper.renderCGImage(
-                inputCI,
-                cornersNormalized: draft.corners,
-                targetMaxDim: 900,
-                aspectPreset: draft.aspectPreset,
-                quarterTurns: draft.quarterTurns,
-                enhanceMode: draft.enhanceMode
-            )
+        let sourceImg = draft.sourceImage
+        let corners = draft.corners
+        let aspect = draft.aspectPreset
+        let turns = draft.quarterTurns
+        let enhance = draft.enhanceMode
+        sheetPreviewTask = Task { @MainActor [weak self] in
+            let preview = await Task.detached(priority: .userInitiated) {
+                let inputCI = CIImage(cgImage: sourceImg)
+                return warper.renderCGImage(
+                    inputCI,
+                    cornersNormalized: corners,
+                    targetMaxDim: 900,
+                    aspectPreset: aspect,
+                    quarterTurns: turns,
+                    enhanceMode: enhance
+                )
+            }.value
             if Task.isCancelled { return }
-            await MainActor.run {
-                guard let self, self.sheetScannerDraft?.previewFlattened == true else { return }
-                self.sheetDraftPreviewImage = preview
-            }
+            guard let self, self.sheetScannerDraft?.previewFlattened == true else { return }
+            self.sheetDraftPreviewImage = preview
         }
     }
 
@@ -1241,32 +1241,38 @@ final class TableTalkViewModel: ObservableObject {
         sheetScannerProcessing = true
         let store = characterSheetStore
         let warper = sheetWarper
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let inputCI = CIImage(cgImage: draft.sourceImage)
-            let outputCG = warper.renderCGImage(
-                inputCI,
-                cornersNormalized: draft.corners,
-                targetMaxDim: 1600,
-                aspectPreset: draft.aspectPreset,
-                quarterTurns: draft.quarterTurns,
-                enhanceMode: draft.enhanceMode
-            ) ?? draft.sourceImage
+        let sourceImg = draft.sourceImage
+        let corners = draft.corners
+        let aspect = draft.aspectPreset
+        let turns = draft.quarterTurns
+        let enhance = draft.enhanceMode
+        let label = draft.sourceLabel
+        Task { @MainActor [weak self] in
+            let (nextLib, msg) = await Task.detached(priority: .userInitiated) {
+                let inputCI = CIImage(cgImage: sourceImg)
+                let outputCG = warper.renderCGImage(
+                    inputCI,
+                    cornersNormalized: corners,
+                    targetMaxDim: 1600,
+                    aspectPreset: aspect,
+                    quarterTurns: turns,
+                    enhanceMode: enhance
+                ) ?? sourceImg
 
-            let (nextLib, msg) = store.addFlattenedPage(
-                characterId: activeCharId,
-                cgImage: outputCG,
-                title: draft.sourceLabel,
-                enhanceMode: draft.enhanceMode,
-                aspectPreset: draft.aspectPreset,
-                quarterTurns: draft.quarterTurns
-            )
-            await MainActor.run {
-                guard let self else { return }
-                self.sheetLibrary = nextLib
-                self.sheetStatusMessage = msg
-                self.sheetScannerProcessing = false
-                self.advanceScannerQueue(from: draft)
-            }
+                return store.addFlattenedPage(
+                    characterId: activeCharId,
+                    cgImage: outputCG,
+                    title: label,
+                    enhanceMode: enhance,
+                    aspectPreset: aspect,
+                    quarterTurns: turns
+                )
+            }.value
+            guard let self else { return }
+            self.sheetLibrary = nextLib
+            self.sheetStatusMessage = msg
+            self.sheetScannerProcessing = false
+            self.advanceScannerQueue(from: draft)
         }
     }
 

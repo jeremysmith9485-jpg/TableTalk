@@ -49,12 +49,22 @@ struct SheetScannerView: View {
             }
         }
         #if os(iOS)
-        .onChange(of: selectedPhotoItems) { newItems in
+        .onChange(of: selectedPhotoItems, perform: { newItems in
             guard !newItems.isEmpty else { return }
             let picked = newItems
             selectedPhotoItems = []
-            viewModel.importPhotosPickerItems(picked)
-        }
+            Task { @MainActor in
+                var entries: [(label: String, data: Data)] = []
+                for (idx, item) in picked.enumerated() {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        entries.append((label: "Photo \(idx + 1)", data: data))
+                    }
+                }
+                if !entries.isEmpty {
+                    viewModel.importSheetImageDatas(entries)
+                }
+            }
+        })
         #endif
         .alert("New Character Sheet", isPresented: $showCreateCharacter) {
             TextField("Character Name (e.g., Lyra)", text: $newCharacterName)
