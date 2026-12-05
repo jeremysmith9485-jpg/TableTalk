@@ -24,6 +24,7 @@ import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.service.TableToneAudioService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,11 +55,15 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _voipState = MutableStateFlow(VoipMeshUiState())
     val voipState: StateFlow<VoipMeshUiState> = _voipState.asStateFlow()
 
+    private val _videoFrames = MutableStateFlow<Map<String, VideoFrameSnapshot>>(emptyMap())
+    val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = _videoFrames.asStateFlow()
+
     private var boundService: TableToneAudioService? = null
     private var isBound = false
     private var telemetryJob: Job? = null
     private var sharedTableJob: Job? = null
     private var voipJob: Job? = null
+    private var videoFramesJob: Job? = null
     private var pendingStartAfterBind = false
     private var pendingJoinVoipAfterBind = false
     private var preKaraokeSnapshot: DspSettings? = null
@@ -95,6 +100,11 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                 svc.voipCoordinator.state.collect { _voipState.value = it }
             }
 
+            videoFramesJob?.cancel()
+            videoFramesJob = viewModelScope.launch {
+                svc.webRtcEngine.videoFrames.collect { _videoFrames.value = it }
+            }
+
             if (pendingStartAfterBind) {
                 pendingStartAfterBind = false
                 svc.startAmplifier(_settings.value)
@@ -124,6 +134,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         telemetryJob?.cancel()
         sharedTableJob?.cancel()
         voipJob?.cancel()
+        videoFramesJob?.cancel()
         if (isBound) {
             runCatching { getApplication<Application>().unbindService(connection) }
             isBound = false
@@ -427,6 +438,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun leaveVoiceCall() {
         pendingJoinVoipAfterBind = false
+        boundService?.webRtcEngine?.setLocalCameraRunning(false)
+        boundService?.voipCoordinator?.setLocalCameraEnabled(false)
         boundService?.voipCoordinator?.leaveVoiceCall()
         if (_settings.value.voipActive) {
             updateSettings(_settings.value.copy(voipActive = false))
@@ -437,8 +450,19 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         boundService?.voipCoordinator?.setLocalMicMuted(!_voipState.value.localMicMuted)
     }
 
+    fun toggleLocalCamera() {
+        val next = !_voipState.value.localCameraEnabled
+        boundService?.voipCoordinator?.setLocalCameraEnabled(next)
+        boundService?.webRtcEngine?.setLocalCameraRunning(next && !_voipState.value.audioOnlySaver)
+    }
+
     fun setAudioOnlySaver(enabled: Boolean) {
         boundService?.voipCoordinator?.setAudioOnlySaver(enabled)
+        if (enabled) {
+            boundService?.webRtcEngine?.setLocalCameraRunning(false)
+        } else if (_voipState.value.localCameraEnabled) {
+            boundService?.webRtcEngine?.setLocalCameraRunning(true)
+        }
     }
 
     fun setPeerVolume(peerId: String, gain: Float) {

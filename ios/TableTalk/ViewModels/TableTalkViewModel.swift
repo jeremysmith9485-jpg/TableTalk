@@ -30,6 +30,7 @@ final class TableTalkViewModel: ObservableObject {
     let appleWebRtcEngine: AppleWebRtcEngine
     let voipCoordinator: VoipMeshCoordinator
     @Published private(set) var voipState = VoipMeshUiState()
+    @Published private(set) var videoFrames: [String: CGImage] = [:]
 
     private let settingsKey = "tabletalk_ios_dsp_settings_v1"
     private var telemetryTimer: Timer?
@@ -74,6 +75,24 @@ final class TableTalkViewModel: ObservableObject {
         self.sharedTableClient.voipSignalingListener = coordinator
         rtcEngine.onPeerAudioLevel = { [weak coordinator] peerId, db in
             coordinator?.updatePeerAudioLevel(peerId: peerId, rmsDb: db)
+        }
+        rtcEngine.onVideoFrame = { [weak self] peerId, cgImage in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let cgImage {
+                    self.videoFrames[peerId] = cgImage
+                } else {
+                    self.videoFrames.removeValue(forKey: peerId)
+                }
+            }
+        }
+        rtcEngine.onNetworkQualitySample = { [weak coordinator, weak rtcEngine] sample in
+            guard let coordinator else { return }
+            let dec = coordinator.reportNetworkQuality(sample)
+            let state = coordinator.state
+            if !dec.videoActive || state.audioOnlySaver || !state.localCameraEnabled {
+                rtcEngine?.setLocalCameraRunning(false)
+            }
         }
 
         coordinator.$state
@@ -352,7 +371,10 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func leaveVoiceCall() {
+        appleWebRtcEngine.setLocalCameraRunning(false)
+        voipCoordinator.setLocalCameraEnabled(false)
         voipCoordinator.leaveVoiceCall()
+        videoFrames.removeAll()
         if settings.voipActive {
             updateSettings { $0.voipActive = false }
         }
@@ -362,8 +384,39 @@ final class TableTalkViewModel: ObservableObject {
         voipCoordinator.setLocalMicMuted(!voipState.localMicMuted)
     }
 
+    func toggleLocalCamera() {
+        let next = !voipState.localCameraEnabled
+        if next {
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            if status == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if granted {
+                            self.voipCoordinator.setLocalCameraEnabled(true)
+                            self.appleWebRtcEngine.setLocalCameraRunning(!self.voipState.audioOnlySaver)
+                        } else {
+                            self.errorBanner = "Camera access denied."
+                        }
+                    }
+                }
+                return
+            } else if status == .denied || status == .restricted {
+                errorBanner = "Camera access denied. Enable TableTalk Camera permission in Settings."
+                return
+            }
+        }
+        voipCoordinator.setLocalCameraEnabled(next)
+        appleWebRtcEngine.setLocalCameraRunning(next && !voipState.audioOnlySaver)
+    }
+
     func setAudioOnlySaver(_ enabled: Bool) {
         voipCoordinator.setAudioOnlySaver(enabled)
+        if enabled {
+            appleWebRtcEngine.setLocalCameraRunning(false)
+        } else if voipState.localCameraEnabled {
+            appleWebRtcEngine.setLocalCameraRunning(true)
+        }
     }
 
     func setPeerVolume(peerId: String, gain: Float) {

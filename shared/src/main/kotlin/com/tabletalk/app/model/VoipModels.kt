@@ -1,5 +1,7 @@
 package com.tabletalk.app.model
 
+import com.tabletalk.app.network.VideoQualityTier
+
 enum class PeerRole(val wireValue: String, val label: String) {
     GM("gm", "GM / Host"),
     PLAYER("player", "Player"),
@@ -83,6 +85,10 @@ data class VoipMeshUiState(
     val localRole: PeerRole = PeerRole.PLAYER,
     val localMicMuted: Boolean = false,
     val audioOnlySaver: Boolean = false,
+    val localCameraEnabled: Boolean = false,
+    val localVideoActive: Boolean = false,
+    val videoTier: VideoQualityTier = VideoQualityTier.HD_720P,
+    val videoTierReason: String = "Nominal",
     val permissions: RoomPermissions = RoomPermissions(),
     val mapCamPeerId: String? = null,
     val activeSpeakerPeerId: String? = null,

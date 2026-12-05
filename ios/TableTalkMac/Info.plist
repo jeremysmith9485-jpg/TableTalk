@@ -24,5 +24,7 @@
 	<string>TableTalk</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>TableTalk captures room audio cleanly in real time for conversation clarity and headphone ANC.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>TableTalk uses your camera for adaptive player face cams and overhead battlemap feeds.</string>
 </dict>
 </plist>

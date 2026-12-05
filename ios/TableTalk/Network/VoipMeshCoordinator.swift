@@ -28,6 +28,7 @@ protocol RtcPeerSessionListener: AnyObject {
 
 protocol RtcPeerSession: AnyObject {
     func configureMedia(sendAudio: Bool, receiveAudio: Bool, sendVideo: Bool)
+    func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool)
     func createOffer() -> SessionDescription?
     func createAnswer() -> SessionDescription?
     func setLocalDescription(_ sdp: SessionDescription)
@@ -37,6 +38,10 @@ protocol RtcPeerSession: AnyObject {
     func setReceiveAudioGain(_ gain: Float)
     func restartIce()
     func close()
+}
+
+extension RtcPeerSession {
+    func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool) {}
 }
 
 protocol RtcPeerEngineFactory: AnyObject {
@@ -118,6 +123,8 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     private var localRole: PeerRole = .player
     private var localMicMuted = false
     private var audioOnlySaver = false
+    private var localCameraEnabled = false
+    private let adaptiveVideo = AdaptiveVideoController()
 
     init(signaling: VoipSignalingTransport, engineFactory: RtcPeerEngineFactory) {
         self.signaling = signaling
@@ -136,7 +143,7 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         let toNegotiate = reconcileSessionsLocked()
         let shouldPublish = currentRoom != nil
         let micMuted = localMicMuted
-        let videoOn = !audioOnlySaver
+        let videoOn = localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive
         emitStateLocked()
         lock.unlock()
 
@@ -174,7 +181,8 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         let effectiveMuted = localMicMuted
         let hasRoom = currentRoom != nil
         let joined = inVoiceCall && localRole != .mapCam
-        let videoOn = (localRole == .mapCam) || (inVoiceCall && !audioOnlySaver)
+        let videoOn = (localRole == .mapCam) ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
         emitStateLocked()
         lock.unlock()
 
@@ -186,17 +194,55 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     func setAudioOnlySaver(_ enabled: Bool) {
         lock.lock()
         audioOnlySaver = enabled
+        adaptiveVideo.setAudioOnlySaver(enabled)
         updateMediaConfigsLocked()
         let hasRoom = currentRoom != nil
         let joined = inVoiceCall && localRole != .mapCam
         let muted = localMicMuted || localRole == .mapCam
-        let videoOn = (localRole == .mapCam) || (inVoiceCall && !audioOnlySaver)
+        let videoOn = (localRole == .mapCam) ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
         emitStateLocked()
         lock.unlock()
 
         if hasRoom {
             signaling.sendParticipantVoiceState(voipJoined: joined, audioMuted: muted, videoEnabled: videoOn)
         }
+    }
+
+    func setLocalCameraEnabled(_ enabled: Bool) {
+        lock.lock()
+        localCameraEnabled = (localRole == .mapCam) ? false : enabled
+        updateMediaConfigsLocked()
+        let hasRoom = currentRoom != nil
+        let joined = inVoiceCall && localRole != .mapCam
+        let muted = localMicMuted || localRole == .mapCam
+        let videoOn = (localRole == .mapCam) ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
+        emitStateLocked()
+        lock.unlock()
+
+        if hasRoom {
+            signaling.sendParticipantVoiceState(voipJoined: joined, audioMuted: muted, videoEnabled: videoOn)
+        }
+    }
+
+    @discardableResult
+    func reportNetworkQuality(_ sample: NetworkQualitySample) -> AdaptiveVideoDecision {
+        lock.lock()
+        let decision = adaptiveVideo.evaluate(sample)
+        updateMediaConfigsLocked()
+        let hasRoom = currentRoom != nil
+        let joined = inVoiceCall && localRole != .mapCam
+        let muted = localMicMuted || localRole == .mapCam
+        let videoOn = (localRole == .mapCam) ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive)
+        emitStateLocked()
+        lock.unlock()
+
+        if hasRoom {
+            signaling.sendParticipantVoiceState(voipJoined: joined, audioMuted: muted, videoEnabled: videoOn)
+        }
+        return decision
     }
 
     func setPeerVolume(peerId: String, gain: Float) {
@@ -504,13 +550,15 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     private func applyMediaFlagsLocked(_ slot: PeerSlot) {
         let localMap = localRole == .mapCam
         let remoteMap = slot.role == .mapCam
+        let decision = adaptiveVideo.currentDecision()
         let sendAudio = !localMap && !remoteMap && inVoiceCall && !localMicMuted
         let receiveAudio = !localMap && !remoteMap && inVoiceCall
-        let sendVideo = localMap || (inVoiceCall && !audioOnlySaver)
+        let sendVideo = localMap || (inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive)
         slot.sendAudio = sendAudio
         slot.receiveAudio = receiveAudio
         slot.sendVideo = sendVideo
         slot.session.configureMedia(sendAudio: sendAudio, receiveAudio: receiveAudio, sendVideo: sendVideo)
+        slot.session.applyVideoEncodingProfile(tier: decision.tier, active: sendVideo)
         slot.session.setReceiveAudioGain((slot.localMuted || !receiveAudio) ? 0.0 : slot.volumeGain)
     }
 
@@ -549,12 +597,20 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
             )
         }
 
+        let decision = adaptiveVideo.currentDecision()
+        let effectiveVideoActive = (localRole == .mapCam) ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive)
+
         let next = VoipMeshUiState(
             inVoiceCall: inVoiceCall && localRole != .mapCam,
             localPeerId: localPeerId,
             localRole: localRole,
             localMicMuted: localMicMuted || localRole == .mapCam,
             audioOnlySaver: audioOnlySaver,
+            localCameraEnabled: localCameraEnabled && localRole != .mapCam,
+            localVideoActive: effectiveVideoActive,
+            videoTier: decision.tier,
+            videoTierReason: decision.reason,
             permissions: currentRoom?.permissions ?? RoomPermissions(),
             mapCamPeerId: currentRoom?.mapCamPeerId,
             activeSpeakerPeerId: loudestId,

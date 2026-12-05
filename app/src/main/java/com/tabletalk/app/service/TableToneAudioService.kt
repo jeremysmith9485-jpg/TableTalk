@@ -68,6 +68,13 @@ class TableToneAudioService : Service() {
         )
         sharedTableClient.voipSignalingListener = voipCoordinator
         webRtcEngine.onPeerAudioLevel = voipCoordinator::updatePeerAudioLevel
+        webRtcEngine.onNetworkQualitySample = { sample ->
+            val dec = voipCoordinator.reportNetworkQuality(sample)
+            val state = voipCoordinator.state.value
+            if (!dec.videoActive || state.audioOnlySaver || !state.localCameraEnabled) {
+                webRtcEngine.setLocalCameraRunning(false)
+            }
+        }
         audioEngine.onBroadcastMonoFrame = { samples, frameCount, sampleRate, lowLatency ->
             sharedTableClient.broadcastMonoSamples(
                 samples = samples,

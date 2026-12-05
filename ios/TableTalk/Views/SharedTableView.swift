@@ -144,6 +144,10 @@ struct SharedTableView: View {
 
             voipVoiceCallCard(room: room)
 
+            if viewModel.voipState.inVoiceCall {
+                CallVideoStrip(viewModel: viewModel)
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 Text("Table Participants (\(room.participants.count))")
                     .font(.subheadline.weight(.semibold))
@@ -282,6 +286,15 @@ struct SharedTableView: View {
                           systemImage: voip.localMicMuted ? "mic.slash.fill" : "mic.fill")
                 }
                 .buttonStyle(.bordered)
+                .disabled(!voip.inVoiceCall || voip.localRole == .mapCam)
+
+                Button {
+                    viewModel.toggleLocalCamera()
+                } label: {
+                    Image(systemName: voip.localCameraEnabled ? "video.fill" : "video.slash.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(voip.localCameraEnabled ? .teal : .secondary)
                 .disabled(!voip.inVoiceCall || voip.localRole == .mapCam)
             }
 

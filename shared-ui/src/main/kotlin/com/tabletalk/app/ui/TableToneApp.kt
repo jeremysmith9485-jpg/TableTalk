@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,7 @@ import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.screens.AmplifierSection
 import com.tabletalk.app.ui.screens.EqualizerSection
 import com.tabletalk.app.ui.screens.SharedTableSection
@@ -118,6 +120,9 @@ fun TableToneApp(
     onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
     onTogglePeerLocalMute: (String) -> Unit = {},
     onToggleMapCamRole: () -> Unit = {},
+    videoFrames: Map<String, VideoFrameSnapshot> = emptyMap(),
+    onToggleLocalCamera: () -> Unit = {},
+    frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
     audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
@@ -386,6 +391,9 @@ fun TableToneApp(
                                     onSetPeerVolume = onSetPeerVolume,
                                     onTogglePeerLocalMute = onTogglePeerLocalMute,
                                     onToggleMapCamRole = onToggleMapCamRole,
+                                    videoFrames = videoFrames,
+                                    onToggleLocalCamera = onToggleLocalCamera,
+                                    frameToImageBitmap = frameToImageBitmap,
                                     onShareInvite = onShareInvite,
                                 )
                             }
@@ -473,6 +481,9 @@ fun TableToneApp(
                                     onSetPeerVolume = onSetPeerVolume,
                                     onTogglePeerLocalMute = onTogglePeerLocalMute,
                                     onToggleMapCamRole = onToggleMapCamRole,
+                                    videoFrames = videoFrames,
+                                    onToggleLocalCamera = onToggleLocalCamera,
+                                    frameToImageBitmap = frameToImageBitmap,
                                     onShareInvite = onShareInvite,
                                 )
                             }
@@ -561,6 +572,9 @@ fun TableToneApp(
                                 onSetPeerVolume = onSetPeerVolume,
                                 onTogglePeerLocalMute = onTogglePeerLocalMute,
                                 onToggleMapCamRole = onToggleMapCamRole,
+                                videoFrames = videoFrames,
+                                onToggleLocalCamera = onToggleLocalCamera,
+                                frameToImageBitmap = frameToImageBitmap,
                                 onShareInvite = onShareInvite,
                             )
                             TableToneTab.TABLETOP_BT -> TabletopGuideSection(

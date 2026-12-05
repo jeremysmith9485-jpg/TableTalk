@@ -11,6 +11,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -29,6 +30,7 @@ import com.tabletalk.desktop.audio.DesktopNativeBridge
 import com.tabletalk.desktop.ui.DesktopHardwareCard
 import com.tabletalk.desktop.ui.DesktopViewModel
 import java.awt.SystemTray
+import java.awt.image.BufferedImage
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -99,6 +101,7 @@ fun main() {
             val telemetry by vm.telemetry.collectAsState()
             val sharedTable by vm.sharedTable.collectAsState()
             val voipState by vm.voipState.collectAsState()
+            val videoFrames by vm.videoFrames.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -213,6 +216,17 @@ fun main() {
                             onSetPeerVolume = vm::setPeerVolume,
                             onTogglePeerLocalMute = vm::togglePeerLocalMute,
                             onToggleMapCamRole = vm::toggleMapCamRole,
+                            videoFrames = videoFrames,
+                            onToggleLocalCamera = vm::toggleLocalCamera,
+                            frameToImageBitmap = { snap ->
+                                if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
+                                    BufferedImage(snap.width, snap.height, BufferedImage.TYPE_INT_ARGB).apply {
+                                        setRGB(0, 0, snap.width, snap.height, snap.argbPixels, 0, snap.width)
+                                    }.toComposeImageBitmap()
+                                } else {
+                                    null
+                                }
+                            },
                             appVersionName = "0.2.0",
                             appVersionCode = 12,
                             audioInspectorTitle = "Desktop Native Audio Engine",

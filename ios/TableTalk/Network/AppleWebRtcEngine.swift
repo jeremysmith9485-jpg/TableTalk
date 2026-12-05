@@ -1,21 +1,42 @@
+import AVFoundation
+import CoreGraphics
+import CoreImage
+import CoreMedia
+import CoreVideo
 import Foundation
 import WebRTC
 
-/// Full-duplex Apple (iOS & macOS) WebRTC Opus engine powered by `stasel/WebRTC` and
-/// [TableTalkRtcAudioDevice], keeping `CoreAudioEngine` / `MacCoreAudioEngine` in sole charge
-/// of hardware mic/speaker streams, route-aware `TableTalkAec`, and Headphone ANC.
-final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory {
+/// Full-duplex Apple (iOS & macOS) WebRTC Opus + adaptive `AVCaptureSession` face-cam engine.
+///
+/// - On iOS (`#if os(iOS)`), custom `TableTalkRtcAudioDevice` keeps `CoreAudioEngine` in full charge
+///   of hardware audio, route-aware `TableTalkAec`, and Headphone ANC.
+/// - On macOS (`#if os(macOS)`), WebRTC shares the CoreAudio HAL alongside `MacCoreAudioEngine`.
+/// - Opus audio senders keep `.high` network priority + `4.0x` bitrate weight while face-cam video
+///   scales `720p -> 360p -> 180p -> PAUSED` when bandwidth tightens.
+final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDataOutputSampleBufferDelegate {
     private static var sslInitialized = false
     private static let sslLock = NSLock()
+    private static let previewIntervalSec: CFTimeInterval = 0.066
 
     var onPeerAudioLevel: ((String, Float) -> Void)?
+    var onVideoFrame: ((String, CGImage?) -> Void)?
+    var onNetworkQualitySample: ((NetworkQualitySample) -> Void)?
 
     #if os(iOS)
     private let audioDevice: TableTalkRtcAudioDevice
     #endif
     private let factory: RTCPeerConnectionFactory
     private let sharedAudioSource: RTCAudioSource
+    private let sharedVideoSource: RTCVideoSource
+    private let dummyCapturer: RTCVideoCapturer
     private let signalQueue = DispatchQueue(label: "com.tabletalk.voip.signal")
+    private let cameraQueue = DispatchQueue(label: "com.tabletalk.voip.camera")
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    private let cameraLock = NSLock()
+    private var captureSession: AVCaptureSession?
+    private var cameraRunning = false
+    private var lastLocalPreviewTime: CFTimeInterval = 0
 
     init(
         popNearEndTx: @escaping (UnsafeMutablePointer<Float>, UInt32) -> UInt32,
@@ -57,6 +78,9 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory {
             optionalConstraints: nil
         )
         self.sharedAudioSource = pcFactory.audioSource(with: audioConstraints)
+        let vSource = pcFactory.videoSource()
+        self.sharedVideoSource = vSource
+        self.dummyCapturer = RTCVideoCapturer(delegate: vSource)
         super.init()
     }
 
@@ -71,17 +95,221 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory {
             listener: listener,
             factory: factory,
             sharedAudioSource: sharedAudioSource,
+            sharedVideoSource: sharedVideoSource,
             signalQueue: signalQueue,
+            ciContext: ciContext,
             onPeerAudioLevel: { [weak self] id, db in
                 self?.onPeerAudioLevel?(id, db)
+            },
+            onVideoFrame: { [weak self] id, img in
+                self?.onVideoFrame?(id, img)
+            },
+            onNetworkQualitySample: { [weak self] sample in
+                self?.onNetworkQualitySample?(sample)
             }
         )
     }
 
+    func setLocalCameraRunning(_ enabled: Bool) {
+        cameraQueue.async { [weak self] in
+            guard let self else { return }
+            self.cameraLock.lock()
+            let isRunning = self.cameraRunning
+            self.cameraLock.unlock()
+
+            if enabled && !isRunning {
+                self.startCameraLocked()
+            } else if !enabled && isRunning {
+                self.stopCameraLocked()
+            } else if !enabled {
+                self.onVideoFrame?("local", nil)
+            }
+        }
+    }
+
+    private func startCameraLocked() {
+        cameraLock.lock()
+        defer { cameraLock.unlock() }
+        if cameraRunning { return }
+
+        #if os(iOS)
+        let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            ?? AVCaptureDevice.default(for: .video)
+        #else
+        let device = AVCaptureDevice.default(for: .video)
+        #endif
+        guard let device, let input = try? AVCaptureDeviceInput(device: device) else {
+            return
+        }
+
+        let session = AVCaptureSession()
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.hd1280x720) {
+            session.sessionPreset = .hd1280x720
+        } else if session.canSetSessionPreset(.medium) {
+            session.sessionPreset = .medium
+        }
+        guard session.canAddInput(input) else {
+            session.commitConfiguration()
+            return
+        }
+        session.addInput(input)
+
+        let output = AVCaptureVideoDataOutput()
+        output.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        ]
+        output.alwaysDiscardsLateVideoFrames = true
+        output.setSampleBufferDelegate(self, queue: cameraQueue)
+        guard session.canAddOutput(output) else {
+            session.commitConfiguration()
+            return
+        }
+        session.addOutput(output)
+        session.commitConfiguration()
+
+        captureSession = session
+        cameraRunning = true
+        session.startRunning()
+    }
+
+    private func stopCameraLocked() {
+        cameraLock.lock()
+        let session = captureSession
+        captureSession = nil
+        cameraRunning = false
+        cameraLock.unlock()
+
+        session?.stopRunning()
+        onVideoFrame?("local", nil)
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let seconds = CMTimeGetSeconds(pts)
+        let tsNs = seconds.isFinite ? Int64(seconds * 1_000_000_000.0) : Int64(Date().timeIntervalSince1970 * 1_000_000_000.0)
+
+        let rtcBuf = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
+        let rtcFrame = RTCVideoFrame(buffer: rtcBuf, rotation: ._0, timeStampNs: tsNs)
+        sharedVideoSource.capturer(dummyCapturer, didCapture: rtcFrame)
+
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastLocalPreviewTime >= Self.previewIntervalSec {
+            lastLocalPreviewTime = now
+            if let cg = Self.renderThumbnail(pixelBuffer: pixelBuffer, ciContext: ciContext) {
+                onVideoFrame?("local", cg)
+            }
+        }
+    }
+
+    static func renderThumbnail(pixelBuffer: CVPixelBuffer, ciContext: CIContext) -> CGImage? {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let w = ciImage.extent.width
+        let h = ciImage.extent.height
+        guard w >= 2, h >= 2 else { return nil }
+        let scale = min(1.0, min(320.0 / w, 180.0 / h))
+        let scaled = scale < 0.99 ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciImage
+        return ciContext.createCGImage(scaled, from: scaled.extent)
+    }
+
+    static func renderThumbnail(i420: RTCI420Buffer) -> CGImage? {
+        let srcW = Int(i420.width)
+        let srcH = Int(i420.height)
+        guard srcW >= 2, srcH >= 2 else { return nil }
+        let scale = min(1.0, min(320.0 / Double(srcW), 180.0 / Double(srcH)))
+        let outW = max(16, Int((Double(srcW) * scale).rounded()))
+        let outH = max(16, Int((Double(srcH) * scale).rounded()))
+        var rgba = [UInt8](repeating: 255, count: outW * outH * 4)
+
+        let yPtr = i420.dataY
+        let uPtr = i420.dataU
+        let vPtr = i420.dataV
+        let strideY = Int(i420.strideY)
+        let strideU = Int(i420.strideU)
+        let strideV = Int(i420.strideV)
+
+        for dy in 0..<outH {
+            let sy = (dy * srcH) / outH
+            let yRow = sy * strideY
+            let uRow = (sy >> 1) * strideU
+            let vRow = (sy >> 1) * strideV
+            let outRow = dy * outW * 4
+            for dx in 0..<outW {
+                let sx = (dx * srcW) / outW
+                let yVal = Int(yPtr[yRow + sx]) - 16
+                let uVal = Int(uPtr[uRow + (sx >> 1)]) - 128
+                let vVal = Int(vPtr[vRow + (sx >> 1)]) - 128
+                let yScaled = 298 * max(0, yVal)
+                let r = max(0, min(255, (yScaled + 409 * vVal + 128) >> 8))
+                let g = max(0, min(255, (yScaled - 100 * uVal - 208 * vVal + 128) >> 8))
+                let b = max(0, min(255, (yScaled + 516 * uVal + 128) >> 8))
+                let p = outRow + dx * 4
+                rgba[p + 0] = UInt8(r)
+                rgba[p + 1] = UInt8(g)
+                rgba[p + 2] = UInt8(b)
+                rgba[p + 3] = 255
+            }
+        }
+
+        let data = Data(rgba)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: outW,
+            height: outH,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: outW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
     deinit {
+        stopCameraLocked()
         #if os(iOS)
         _ = audioDevice.terminateDevice()
         #endif
+    }
+}
+
+private final class AppleVideoFrameRenderer: NSObject, RTCVideoRenderer {
+    private let ciContext: CIContext
+    private let onImage: (CGImage) -> Void
+    private var lastRenderTime: CFTimeInterval = 0
+
+    init(ciContext: CIContext, onImage: @escaping (CGImage) -> Void) {
+        self.ciContext = ciContext
+        self.onImage = onImage
+        super.init()
+    }
+
+    func setSize(_ size: CGSize) {}
+
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastRenderTime < 0.066 { return }
+        lastRenderTime = now
+
+        if let cvBuf = frame.buffer as? RTCCVPixelBuffer {
+            if let cg = AppleWebRtcEngine.renderThumbnail(pixelBuffer: cvBuf.pixelBuffer, ciContext: ciContext) {
+                onImage(cg)
+            }
+        } else {
+            let i420 = frame.buffer.toI420()
+            if let cg = AppleWebRtcEngine.renderThumbnail(i420: i420) {
+                onImage(cg)
+            }
+        }
     }
 }
 
@@ -89,12 +317,20 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     private let peerId: String
     private weak var listener: RtcPeerSessionListener?
     private let signalQueue: DispatchQueue
+    private let ciContext: CIContext
     private let onPeerAudioLevel: (String, Float) -> Void
+    private let onVideoFrame: (String, CGImage?) -> Void
+    private let onNetworkQualitySample: (NetworkQualitySample) -> Void
 
     private var peerConnection: RTCPeerConnection?
     private let localAudioTrack: RTCAudioTrack
+    private let localVideoTrack: RTCVideoTrack
+    private var audioSender: RTCRtpSender?
+    private var videoSender: RTCRtpSender?
     private var remoteAudioTrack: RTCAudioTrack?
+    private var remoteVideoTrack: RTCAudioTrackOrVideoTrackHolder?
     private var remoteAudioReceiver: RTCRtpReceiver?
+    private var prevPacketsLost: Int64 = -1
 
     private let lock = NSLock()
     private var closed = false
@@ -104,20 +340,38 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     private var receiveGain: Float = 1.0
     private var statsTimer: DispatchSourceTimer?
 
+    private final class RTCAudioTrackOrVideoTrackHolder {
+        let track: RTCVideoTrack
+        let renderer: AppleVideoFrameRenderer
+        init(track: RTCVideoTrack, renderer: AppleVideoFrameRenderer) {
+            self.track = track
+            self.renderer = renderer
+        }
+    }
+
     init(
         peerId: String,
         iceServers: [IceServerSpec],
         listener: RtcPeerSessionListener,
         factory: RTCPeerConnectionFactory,
         sharedAudioSource: RTCAudioSource,
+        sharedVideoSource: RTCVideoSource,
         signalQueue: DispatchQueue,
-        onPeerAudioLevel: @escaping (String, Float) -> Void
+        ciContext: CIContext,
+        onPeerAudioLevel: @escaping (String, Float) -> Void,
+        onVideoFrame: @escaping (String, CGImage?) -> Void,
+        onNetworkQualitySample: @escaping (NetworkQualitySample) -> Void
     ) {
         self.peerId = peerId
         self.listener = listener
         self.signalQueue = signalQueue
+        self.ciContext = ciContext
         self.onPeerAudioLevel = onPeerAudioLevel
+        self.onVideoFrame = onVideoFrame
+        self.onNetworkQualitySample = onNetworkQualitySample
         self.localAudioTrack = factory.audioTrack(with: sharedAudioSource, trackId: "tabletalk-mic-\(peerId)")
+        self.localVideoTrack = factory.videoTrack(with: sharedVideoSource, trackId: "tabletalk-cam-\(peerId)")
+        self.localVideoTrack.isEnabled = false
         super.init()
 
         let rtcServers: [RTCIceServer] = iceServers.compactMap { spec in
@@ -132,7 +386,9 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let pc = factory.peerConnection(with: config, constraints: constraints, delegate: self)
         self.peerConnection = pc
-        _ = pc?.add(localAudioTrack, streamIds: ["tabletalk-voip"])
+        self.audioSender = pc?.add(localAudioTrack, streamIds: ["tabletalk-voip"])
+        applyAudioFirstPriority()
+        self.videoSender = pc?.add(localVideoTrack, streamIds: ["tabletalk-voip"])
 
         lock.lock()
         initialized = true
@@ -141,6 +397,17 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
 
     deinit {
         close()
+    }
+
+    private func applyAudioFirstPriority() {
+        guard let sender = audioSender else { return }
+        let params = sender.parameters
+        for enc in params.encodings {
+            enc.bitratePriority = 4.0
+            enc.networkPriority = .high
+            enc.maxBitrateBps = NSNumber(value: 96_000)
+        }
+        sender.parameters = params
     }
 
     func configureMedia(sendAudio: Bool, receiveAudio: Bool, sendVideo: Bool) {
@@ -153,8 +420,32 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         if isClosed { return }
 
         localAudioTrack.isEnabled = sendAudio
+        localVideoTrack.isEnabled = sendVideo
         remoteTrack?.isEnabled = receiveAudio
         remoteTrack?.source.volume = receiveAudio ? Double(gain) : 0.0
+    }
+
+    func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool) {
+        lock.lock()
+        let isClosed = closed
+        let sender = videoSender
+        lock.unlock()
+        if isClosed { return }
+
+        let videoOn = active && tier != .paused
+        localVideoTrack.isEnabled = videoOn
+        guard let sender else { return }
+
+        let params = sender.parameters
+        for enc in params.encodings {
+            enc.isActive = videoOn
+            enc.bitratePriority = 0.5
+            enc.networkPriority = .low
+            enc.maxBitrateBps = NSNumber(value: videoOn ? tier.maxBitrateBps : 0)
+            enc.maxFramerate = NSNumber(value: videoOn ? tier.maxFps : 0)
+            enc.scaleResolutionDownBy = NSNumber(value: tier.scaleDownBy)
+        }
+        sender.parameters = params
     }
 
     func createOffer() -> SessionDescription? {
@@ -166,7 +457,7 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
 
         var mandatory: [String: String] = [
             kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue,
-            kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueFalse
+            kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueTrue
         ]
         if restart {
             mandatory[kRTCMediaConstraintsIceRestart] = kRTCMediaConstraintsValueTrue
@@ -190,7 +481,7 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         let constraints = RTCMediaConstraints(
             mandatoryConstraints: [
                 kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue,
-                kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueFalse
+                kRTCMediaConstraintsOfferToReceiveVideo: kRTCMediaConstraintsValueTrue
             ],
             optionalConstraints: nil
         )
@@ -272,10 +563,16 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         statsTimer = nil
         let pc = peerConnection
         peerConnection = nil
+        let vHolder = remoteVideoTrack
+        remoteVideoTrack = nil
         remoteAudioTrack = nil
         remoteAudioReceiver = nil
         lock.unlock()
 
+        if let vHolder {
+            vHolder.track.remove(vHolder.renderer)
+        }
+        onVideoFrame(peerId, nil)
         timer?.cancel()
         pc?.close()
     }
@@ -287,6 +584,9 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         if let audio = stream.audioTracks.first {
             attachRemoteAudioTrack(audio, receiver: nil)
+        }
+        if let video = stream.videoTracks.first {
+            attachRemoteVideoTrack(video)
         }
     }
 
@@ -360,12 +660,16 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     func peerConnection(_ peerConnection: RTCPeerConnection, didStartReceivingOn transceiver: RTCRtpTransceiver) {
         if let audio = transceiver.receiver.track as? RTCAudioTrack {
             attachRemoteAudioTrack(audio, receiver: transceiver.receiver)
+        } else if let video = transceiver.receiver.track as? RTCVideoTrack {
+            attachRemoteVideoTrack(video)
         }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
         if let audio = rtpReceiver.track as? RTCAudioTrack {
             attachRemoteAudioTrack(audio, receiver: rtpReceiver)
+        } else if let video = rtpReceiver.track as? RTCVideoTrack {
+            attachRemoteVideoTrack(video)
         }
     }
 
@@ -387,6 +691,28 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         track.source.volume = allow ? Double(gain) : 0.0
     }
 
+    private func attachRemoteVideoTrack(_ track: RTCVideoTrack) {
+        lock.lock()
+        if closed || remoteVideoTrack?.track === track {
+            lock.unlock()
+            return
+        }
+        let oldHolder = remoteVideoTrack
+        let renderer = AppleVideoFrameRenderer(ciContext: ciContext) { [weak self] img in
+            guard let self else { return }
+            self.onVideoFrame(self.peerId, img)
+        }
+        let holder = RTCAudioTrackOrVideoTrackHolder(track: track, renderer: renderer)
+        remoteVideoTrack = holder
+        lock.unlock()
+
+        if let oldHolder {
+            oldHolder.track.remove(oldHolder.renderer)
+        }
+        track.isEnabled = true
+        track.add(renderer)
+    }
+
     private func startStatsMetering() {
         lock.lock()
         if closed || statsTimer != nil {
@@ -394,9 +720,9 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
             return
         }
         let timer = DispatchSource.makeTimerSource(queue: signalQueue)
-        timer.schedule(deadline: .now() + .milliseconds(120), repeating: .milliseconds(120))
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(500))
         timer.setEventHandler { [weak self] in
-            self?.pollAudioLevelStats()
+            self?.pollAudioAndNetworkStats()
         }
         statsTimer = timer
         lock.unlock()
@@ -411,24 +737,67 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         timer?.cancel()
     }
 
-    private func pollAudioLevelStats() {
+    private func pollAudioAndNetworkStats() {
         lock.lock()
         let pc = peerConnection
         let recv = remoteAudioReceiver
         let isClosed = closed
         lock.unlock()
-        guard !isClosed, let pc, let recv else { return }
+        guard !isClosed, let pc else { return }
 
-        pc.statistics(for: recv) { [weak self] report in
+        if let recv {
+            pc.statistics(for: recv) { [weak self] report in
+                guard let self else { return }
+                var bestLevel = 0.0
+                for stat in report.statistics.values where stat.type == "inbound-rtp" || stat.type == "media-source" {
+                    if let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue {
+                        bestLevel = max(bestLevel, level)
+                    }
+                }
+                let db = Float(max(-85.0, min(0.0, 20.0 * log10(bestLevel + 1e-5))))
+                self.onPeerAudioLevel(self.peerId, db)
+            }
+        }
+
+        pc.statistics { [weak self] report in
             guard let self else { return }
-            var bestLevel: Double = 0.0
-            for stat in report.statistics.values where stat.type == "inbound-rtp" || stat.type == "media-source" {
-                if let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue {
-                    bestLevel = max(bestLevel, level)
+            var outBps = 950_000
+            var rttMs = 40
+            var lossPct: Float = 0.0
+            for stat in report.statistics.values {
+                if stat.type == "candidate-pair" {
+                    let stateStr = stat.values["state"] as? String
+                    let nominated = (stat.values["nominated"] as? NSNumber)?.boolValue ?? false
+                    if stateStr == "succeeded" || nominated {
+                        if let br = (stat.values["availableOutgoingBitrate"] as? NSNumber)?.intValue {
+                            outBps = br
+                        }
+                        if let rtt = (stat.values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
+                            rttMs = Int((rtt * 1000.0).rounded())
+                        }
+                    }
+                } else if stat.type == "remote-inbound-rtp" {
+                    let lost = (stat.values["packetsLost"] as? NSNumber)?.int64Value ?? -1
+                    let recvPkts = (stat.values["packetsReceived"] as? NSNumber)?.int64Value ?? 0
+                    if lost >= 0, self.prevPacketsLost >= 0, recvPkts > 0 {
+                        let deltaLost = max(Int64(0), lost - self.prevPacketsLost)
+                        lossPct = (Float(deltaLost) / Float(max(Int64(1), recvPkts + deltaLost))) * 100.0
+                    }
+                    if lost >= 0 { self.prevPacketsLost = lost }
+                    if let rtt = (stat.values["roundTripTime"] as? NSNumber)?.doubleValue {
+                        rttMs = Int((rtt * 1000.0).rounded())
+                    }
                 }
             }
-            let db = Float(max(-85.0, min(0.0, 20.0 * log10(bestLevel + 1e-5))))
-            self.onPeerAudioLevel(self.peerId, db)
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            self.onNetworkQualitySample(
+                NetworkQualitySample(
+                    availableOutgoingBitrateBps: outBps,
+                    packetLossPercent: lossPct,
+                    rttMs: rttMs,
+                    timestampMs: nowMs
+                )
+            )
         }
     }
 

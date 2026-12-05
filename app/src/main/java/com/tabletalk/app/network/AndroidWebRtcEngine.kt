@@ -1,33 +1,52 @@
 package com.tabletalk.app.network
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaRecorder
+import androidx.core.content.ContextCompat
 import com.tabletalk.app.audio.VoipPeerAudioMixer
 import com.tabletalk.app.model.IceCandidateSpec
 import com.tabletalk.app.model.IceServerSpec
 import com.tabletalk.app.model.PeerConnectionState
 import com.tabletalk.app.model.SdpType
 import com.tabletalk.app.model.SessionDescription
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.AudioTrackSink
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
 import org.webrtc.ExternalAudioProcessingFactory
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.Priority
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription as WebRtcSdp
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -36,16 +55,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Full-duplex Android WebRTC Opus engine backed by `stream-webrtc-android`.
+ * Full-duplex Android WebRTC Opus + adaptive Camera2 face-cam engine backed by `stream-webrtc-android`.
  *
- * `OboeAudioEngine` retains hardware capture & playout ownership:
- * - WebRTC's `JavaAudioDeviceModule` is muted on both speaker & mic (`setSpeakerMute(true)` /
- *   `setMicrophoneMute(true)`) so it provides the 10 ms native clock without double-capturing
- *   the mic or competing with Oboe output.
- * - `ExternalAudioProcessingFactory.setCapturePostProcessing` injects `popNearEndTx` (post-AEC,
- *   post-TableTalkDsp) directly into the 10 ms encoder frame.
- * - Remote `AudioTrackSink` instances feed [VoipPeerAudioMixer], whose 48 kHz mono output is
- *   pushed into `OboeAudioEngine.pushVoipFarEndBlock` via a dedicated 10 ms RX thread.
+ * - `OboeAudioEngine` retains hardware audio ownership (`JavaAudioDeviceModule` muted,
+ *   `ExternalAudioProcessingFactory` capture injection, remote `AudioTrackSink` -> `VoipPeerAudioMixer`).
+ * - Opus VoIP senders keep `Priority.HIGH` and `4.0x` bitrate weight while adaptive Camera2 tracks
+ *   run at `Priority.LOW` and scale `720p -> 360p -> 180p -> PAUSED`.
  */
 class AndroidWebRtcEngine(
     private val context: Context,
@@ -55,12 +70,19 @@ class AndroidWebRtcEngine(
 
     companion object {
         private const val SAMPLE_RATE = 48000
-        private const val RX_CHUNK_FRAMES = 480 // 10 ms @ 48 kHz
+        private const val RX_CHUNK_FRAMES = 480
         private const val SDP_TIMEOUT_MS = 3000L
+        private const val LOCAL_PREVIEW_INTERVAL_MS = 66L
     }
 
     @Volatile
     var onPeerAudioLevel: ((peerId: String, rmsDb: Float) -> Unit)? = null
+
+    @Volatile
+    var onNetworkQualitySample: ((NetworkQualitySample) -> Unit)? = null
+
+    private val _videoFrames = MutableStateFlow<Map<String, VideoFrameSnapshot>>(emptyMap())
+    val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = _videoFrames.asStateFlow()
 
     private val mixer = VoipPeerAudioMixer(outputSampleRate = SAMPLE_RATE) { peerId, rmsDb ->
         onPeerAudioLevel?.invoke(peerId, rmsDb)
@@ -69,12 +91,22 @@ class AndroidWebRtcEngine(
     private val signalExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "TableTalk-Android-VoIP-Signal").apply { isDaemon = true }
     }
+    private val statsScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "TableTalk-Android-VoIP-Stats").apply { isDaemon = true }
+    }
 
     private val initLock = Any()
+    private var eglBase: EglBase? = null
     private var adm: JavaAudioDeviceModule? = null
     private var externalApm: ExternalAudioProcessingFactory? = null
     private var factory: PeerConnectionFactory? = null
     private var sharedAudioSource: AudioSource? = null
+    private var sharedVideoSource: VideoSource? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var cameraCapturer: CameraVideoCapturer? = null
+    private var localPreviewTrack: VideoTrack? = null
+    private var localPreviewSink: VideoSink? = null
+    private var cameraRunning = false
     private var initAttempted = false
 
     @Volatile
@@ -92,7 +124,7 @@ class AndroidWebRtcEngine(
         iceServers: List<IceServerSpec>,
         listener: RtcPeerSessionListener,
     ): RtcPeerSession {
-        val (pcFactory, audioSource) = ensureFactoryInitialized()
+        val (pcFactory, audioSource, videoSource) = ensureFactoryInitialized()
         if (pcFactory == null || audioSource == null) {
             return NoOpPeerSession(peerId, mixer)
         }
@@ -102,7 +134,8 @@ class AndroidWebRtcEngine(
                 iceServers = iceServers,
                 listener = listener,
                 factory = pcFactory,
-                sharedSource = audioSource,
+                sharedAudioSource = audioSource,
+                sharedVideoSource = videoSource,
             )
             activeSessions[peerId] = session
             mixer.registerPeer(peerId)
@@ -113,7 +146,40 @@ class AndroidWebRtcEngine(
         }
     }
 
+    fun setLocalCameraRunning(enabled: Boolean) {
+        synchronized(initLock) {
+            if (enabled) {
+                val hasCamera = ContextCompat.checkSelfPermission(
+                    context.applicationContext,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasCamera) return
+                ensureFactoryInitialized()
+                ensureCameraInitializedLocked()
+                val cap = cameraCapturer ?: return
+                if (!cameraRunning) {
+                    val ok = runCatching {
+                        cap.startCapture(1280, 720, 24)
+                        true
+                    }.getOrDefault(false)
+                    cameraRunning = ok
+                    if (ok) {
+                        localPreviewTrack?.let { tr -> runCatching { tr.setEnabled(true) } }
+                    }
+                }
+            } else {
+                if (cameraRunning) {
+                    runCatching { cameraCapturer?.stopCapture() }
+                    cameraRunning = false
+                }
+                localPreviewTrack?.let { tr -> runCatching { tr.setEnabled(false) } }
+                removeVideoFrame("local")
+            }
+        }
+    }
+
     fun release() {
+        setLocalCameraRunning(false)
         val snapshot = activeSessions.values.toList()
         for (session in snapshot) {
             runCatching { session.close() }
@@ -121,7 +187,22 @@ class AndroidWebRtcEngine(
         activeSessions.clear()
         stopRxPump()
         mixer.clear()
+        _videoFrames.value = emptyMap()
         synchronized(initLock) {
+            val prevTrack = localPreviewTrack
+            val prevSink = localPreviewSink
+            if (prevTrack != null && prevSink != null) {
+                runCatching { prevTrack.removeSink(prevSink) }
+            }
+            runCatching { localPreviewTrack?.dispose() }
+            localPreviewTrack = null
+            localPreviewSink = null
+            runCatching { cameraCapturer?.dispose() }
+            cameraCapturer = null
+            runCatching { surfaceTextureHelper?.dispose() }
+            surfaceTextureHelper = null
+            runCatching { sharedVideoSource?.dispose() }
+            sharedVideoSource = null
             runCatching { sharedAudioSource?.dispose() }
             sharedAudioSource = null
             runCatching { factory?.dispose() }
@@ -130,15 +211,54 @@ class AndroidWebRtcEngine(
             externalApm = null
             runCatching { adm?.release() }
             adm = null
+            runCatching { eglBase?.release() }
+            eglBase = null
             initAttempted = false
         }
+        runCatching { statsScheduler.shutdownNow() }
         runCatching { signalExecutor.shutdownNow() }
     }
 
-    private fun ensureFactoryInitialized(): Pair<PeerConnectionFactory?, AudioSource?> {
+    private fun ensureCameraInitializedLocked() {
+        if (cameraCapturer != null) return
+        val pcFactory = factory ?: return
+        val videoSrc = sharedVideoSource ?: return
+        val egl = eglBase ?: return
+
+        runCatching {
+            val enumerator = Camera2Enumerator(context.applicationContext)
+            val names = enumerator.deviceNames
+            val chosen = names.firstOrNull { enumerator.isFrontFacing(it) } ?: names.firstOrNull()
+            if (chosen != null) {
+                val capturer = enumerator.createCapturer(chosen, null)
+                val helper = SurfaceTextureHelper.create("TableTalk-Cam", egl.eglBaseContext)
+                if (capturer != null && helper != null) {
+                    capturer.initialize(helper, context.applicationContext, videoSrc.capturerObserver)
+                    val previewTrack = pcFactory.createVideoTrack("tabletalk-local-preview", videoSrc)
+                    previewTrack.setEnabled(false)
+                    var lastCaptureMs = 0L
+                    val previewSink = VideoSink { frame ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastCaptureMs < LOCAL_PREVIEW_INTERVAL_MS) return@VideoSink
+                        lastCaptureMs = now
+                        publishVideoFrame("local", frame, now)
+                    }
+                    previewTrack.addSink(previewSink)
+                    cameraCapturer = capturer
+                    surfaceTextureHelper = helper
+                    localPreviewTrack = previewTrack
+                    localPreviewSink = previewSink
+                } else {
+                    runCatching { helper?.dispose() }
+                }
+            }
+        }
+    }
+
+    private fun ensureFactoryInitialized(): Triple<PeerConnectionFactory?, AudioSource?, VideoSource?> {
         synchronized(initLock) {
             if (initAttempted) {
-                return factory to sharedAudioSource
+                return Triple(factory, sharedAudioSource, sharedVideoSource)
             }
             initAttempted = true
             runCatching {
@@ -146,6 +266,7 @@ class AndroidWebRtcEngine(
                     PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                         .createInitializationOptions(),
                 )
+                val egl = EglBase.create()
                 val audioModule = JavaAudioDeviceModule.builder(context.applicationContext)
                     .setSampleRate(SAMPLE_RATE)
                     .setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -211,6 +332,8 @@ class AndroidWebRtcEngine(
                 val pcFactory = PeerConnectionFactory.builder()
                     .setAudioDeviceModule(audioModule)
                     .setAudioProcessingFactory(apm)
+                    .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                     .createPeerConnectionFactory()
 
                 val audioConstraints = MediaConstraints().apply {
@@ -221,22 +344,64 @@ class AndroidWebRtcEngine(
                     mandatory.add(MediaConstraints.KeyValuePair("googTypingNoiseDetection", "false"))
                     mandatory.add(MediaConstraints.KeyValuePair("googAudioMirroring", "false"))
                 }
-                val source = pcFactory.createAudioSource(audioConstraints)
+                val aSource = pcFactory.createAudioSource(audioConstraints)
+                val vSource = pcFactory.createVideoSource(false)
+                eglBase = egl
                 adm = audioModule
                 externalApm = apm
                 factory = pcFactory
-                sharedAudioSource = source
+                sharedAudioSource = aSource
+                sharedVideoSource = vSource
             }.onFailure {
+                runCatching { sharedVideoSource?.dispose() }
                 runCatching { sharedAudioSource?.dispose() }
                 runCatching { factory?.dispose() }
                 runCatching { externalApm?.destroy() }
                 runCatching { adm?.release() }
+                runCatching { eglBase?.release() }
+                sharedVideoSource = null
                 sharedAudioSource = null
                 factory = null
                 externalApm = null
                 adm = null
+                eglBase = null
             }
-            return factory to sharedAudioSource
+            return Triple(factory, sharedAudioSource, sharedVideoSource)
+        }
+    }
+
+    private fun publishVideoFrame(peerId: String, frame: VideoFrame, nowMs: Long) {
+        val i420 = runCatching { frame.buffer.toI420() }.getOrNull() ?: return
+        try {
+            val snap = i420ToSnapshot(
+                peerId = peerId,
+                srcWidth = i420.width,
+                srcHeight = i420.height,
+                yBuf = i420.dataY,
+                strideY = i420.strideY,
+                uBuf = i420.dataU,
+                strideU = i420.strideU,
+                vBuf = i420.dataV,
+                strideV = i420.strideV,
+                timestampMs = nowMs,
+            ) ?: return
+            synchronized(_videoFrames) {
+                val next = HashMap(_videoFrames.value)
+                next[peerId] = snap
+                _videoFrames.value = next
+            }
+        } finally {
+            runCatching { i420.release() }
+        }
+    }
+
+    private fun removeVideoFrame(peerId: String) {
+        synchronized(_videoFrames) {
+            if (_videoFrames.value.containsKey(peerId)) {
+                val next = HashMap(_videoFrames.value)
+                next.remove(peerId)
+                _videoFrames.value = next
+            }
         }
     }
 
@@ -277,6 +442,7 @@ class AndroidWebRtcEngine(
     private fun onSessionClosed(peerId: String, session: AndroidRtcPeerSession) {
         activeSessions.remove(peerId, session)
         mixer.unregisterPeer(peerId)
+        removeVideoFrame(peerId)
         if (activeSessions.isEmpty()) {
             stopRxPump()
         }
@@ -287,7 +453,8 @@ class AndroidWebRtcEngine(
         iceServers: List<IceServerSpec>,
         private val listener: RtcPeerSessionListener,
         factory: PeerConnectionFactory,
-        sharedSource: AudioSource,
+        sharedAudioSource: AudioSource,
+        sharedVideoSource: VideoSource?,
     ) : RtcPeerSession {
 
         private val closed = AtomicBoolean(false)
@@ -295,15 +462,25 @@ class AndroidWebRtcEngine(
         private val pendingIceRestart = AtomicBoolean(false)
         private val remoteTrackLock = Any()
         private var remoteAudioTrack: AudioTrack? = null
-        private var remoteSink: AudioTrackSink? = null
+        private var remoteAudioSink: AudioTrackSink? = null
+        private var remoteVideoTrack: VideoTrack? = null
+        private var remoteVideoSink: VideoSink? = null
         private var receiveGain = 1.0f
         private var allowSendAudio = true
         private var allowReceiveAudio = true
         private var pcmScratch = ByteArray(1920)
         private val nativeLittleEndian = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN
+        private var statsFuture: ScheduledFuture<*>? = null
+        private var prevPacketsLost = -1L
 
         private val localAudioTrack: AudioTrack =
-            factory.createAudioTrack("tabletalk-mic-$peerId", sharedSource)
+            factory.createAudioTrack("tabletalk-mic-$peerId", sharedAudioSource)
+        private val localVideoTrack: VideoTrack? = sharedVideoSource?.let { src ->
+            runCatching { factory.createVideoTrack("tabletalk-cam-$peerId", src) }.getOrNull()
+        }
+
+        private val audioSender: RtpSender?
+        private val videoSender: RtpSender?
 
         private val observer = object : PeerConnection.Observer {
             override fun onSignalingChange(newState: PeerConnection.SignalingState) {}
@@ -325,6 +502,11 @@ class AndroidWebRtcEngine(
                     PeerConnection.PeerConnectionState.FAILED -> PeerConnectionState.FAILED
                     PeerConnection.PeerConnectionState.CLOSED -> PeerConnectionState.CLOSED
                 }
+                if (mapped == PeerConnectionState.CONNECTED) {
+                    startStatsSampling()
+                } else if (mapped == PeerConnectionState.CLOSED || mapped == PeerConnectionState.FAILED) {
+                    stopStatsSampling()
+                }
                 dispatchSignal { listener.onConnectionStateChanged(peerId, mapped) }
             }
 
@@ -344,11 +526,11 @@ class AndroidWebRtcEngine(
             }
 
             override fun onTrack(transceiver: RtpTransceiver) {
-                attachRemoteTrackIfAudio(transceiver.receiver?.track())
+                attachRemoteTrack(transceiver.receiver?.track())
             }
 
             override fun onAddTrack(receiver: RtpReceiver, mediaStreams: Array<out MediaStream>) {
-                attachRemoteTrackIfAudio(receiver.track())
+                attachRemoteTrack(receiver.track())
             }
         }
 
@@ -368,8 +550,27 @@ class AndroidWebRtcEngine(
             }
             peerConnection = factory.createPeerConnection(rtcConfig, observer)
                 ?: error("createPeerConnection returned null for peer $peerId")
-            peerConnection.addTrack(localAudioTrack, listOf("tabletalk-voip"))
+            audioSender = peerConnection.addTrack(localAudioTrack, listOf("tabletalk-voip"))
+            applyAudioFirstPriority()
+
+            videoSender = localVideoTrack?.let { vt ->
+                vt.setEnabled(false)
+                peerConnection.addTrack(vt, listOf("tabletalk-voip"))
+            }
             initialized.set(true)
+        }
+
+        private fun applyAudioFirstPriority() {
+            val sender = audioSender ?: return
+            runCatching {
+                val params = sender.parameters
+                for (enc in params.encodings) {
+                    enc.bitratePriority = 4.0
+                    enc.networkPriority = Priority.HIGH
+                    enc.maxBitrateBps = 96_000
+                }
+                sender.setParameters(params)
+            }
         }
 
         override fun configureMedia(sendAudio: Boolean, receiveAudio: Boolean, sendVideo: Boolean) {
@@ -377,17 +578,37 @@ class AndroidWebRtcEngine(
             allowSendAudio = sendAudio
             allowReceiveAudio = receiveAudio
             runCatching { localAudioTrack.setEnabled(sendAudio) }
+            runCatching { localVideoTrack?.setEnabled(sendVideo) }
             synchronized(remoteTrackLock) {
                 runCatching { remoteAudioTrack?.setEnabled(receiveAudio) }
             }
             mixer.setPeerGain(peerId, if (receiveAudio) receiveGain else 0f)
         }
 
+        override fun applyVideoEncodingProfile(tier: VideoQualityTier, active: Boolean) {
+            if (closed.get()) return
+            val videoOn = active && tier != VideoQualityTier.PAUSED
+            runCatching { localVideoTrack?.setEnabled(videoOn) }
+            val sender = videoSender ?: return
+            runCatching {
+                val params = sender.parameters
+                for (enc in params.encodings) {
+                    enc.active = videoOn
+                    enc.bitratePriority = 0.5
+                    enc.networkPriority = Priority.LOW
+                    enc.maxBitrateBps = if (videoOn) tier.maxBitrateBps else 0
+                    enc.maxFramerate = if (videoOn) tier.maxFps else 0
+                    enc.scaleResolutionDownBy = tier.scaleDownBy
+                }
+                sender.setParameters(params)
+            }
+        }
+
         override fun createOffer(): SessionDescription? {
             if (closed.get()) return null
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
                 if (pendingIceRestart.getAndSet(false)) {
                     mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
                 }
@@ -399,7 +620,7 @@ class AndroidWebRtcEngine(
             if (closed.get()) return null
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
             }
             return awaitCreateSdp { cb -> peerConnection.createAnswer(cb, constraints) }
         }
@@ -446,15 +667,24 @@ class AndroidWebRtcEngine(
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
+            stopStatsSampling()
             synchronized(remoteTrackLock) {
                 val track = remoteAudioTrack
-                val sink = remoteSink
+                val sink = remoteAudioSink
                 if (track != null && sink != null) {
                     runCatching { track.removeSink(sink) }
                 }
+                val vTrack = remoteVideoTrack
+                val vSink = remoteVideoSink
+                if (vTrack != null && vSink != null) {
+                    runCatching { vTrack.removeSink(vSink) }
+                }
                 remoteAudioTrack = null
-                remoteSink = null
+                remoteAudioSink = null
+                remoteVideoTrack = null
+                remoteVideoSink = null
             }
+            runCatching { localVideoTrack?.dispose() }
             runCatching { localAudioTrack.dispose() }
             runCatching {
                 peerConnection.close()
@@ -463,41 +693,128 @@ class AndroidWebRtcEngine(
             onSessionClosed(peerId, this)
         }
 
-        private fun attachRemoteTrackIfAudio(track: Any?) {
-            val audioTrack = track as? AudioTrack ?: return
-            synchronized(remoteTrackLock) {
-                if (closed.get() || remoteAudioTrack === audioTrack) return
-                val prevTrack = remoteAudioTrack
-                val prevSink = remoteSink
-                if (prevTrack != null && prevSink != null) {
-                    runCatching { prevTrack.removeSink(prevSink) }
-                }
-                val sink = AudioTrackSink { audioData, bitsPerSample, sampleRate, numberOfChannels, numberOfFrames, _ ->
-                    if (closed.get() || bitsPerSample != 16 || numberOfFrames <= 0) return@AudioTrackSink
-                    val byteLen = numberOfFrames * numberOfChannels.coerceAtLeast(1) * 2
-                    val dup = audioData.duplicate().order(ByteOrder.nativeOrder())
-                    val available = min(byteLen, dup.remaining())
-                    if (available <= 0) return@AudioTrackSink
-                    if (pcmScratch.size < available) {
-                        pcmScratch = ByteArray(available)
+        private fun startStatsSampling() {
+            if (statsFuture != null || statsScheduler.isShutdown) return
+            statsFuture = runCatching {
+                statsScheduler.scheduleAtFixedRate(
+                    {
+                        if (closed.get()) return@scheduleAtFixedRate
+                        runCatching {
+                            peerConnection.getStats { report ->
+                                var outBps = 950_000
+                                var rttMs = 40
+                                var lossPct = 0f
+                                for (stat in report.statsMap.values) {
+                                    when (stat.type) {
+                                        "candidate-pair" -> {
+                                            val members = stat.members
+                                            val stateStr = members["state"]?.toString()
+                                            if (stateStr == "succeeded" || members["nominated"] == true) {
+                                                (members["availableOutgoingBitrate"] as? Number)?.let {
+                                                    outBps = it.toInt()
+                                                }
+                                                (members["currentRoundTripTime"] as? Number)?.let {
+                                                    rttMs = (it.toDouble() * 1000.0).roundToInt()
+                                                }
+                                            }
+                                        }
+                                        "remote-inbound-rtp" -> {
+                                            val members = stat.members
+                                            val lost = (members["packetsLost"] as? Number)?.toLong() ?: -1L
+                                            val recv = (members["packetsReceived"] as? Number)?.toLong() ?: 0L
+                                            if (lost >= 0 && prevPacketsLost >= 0 && recv > 0) {
+                                                val deltaLost = (lost - prevPacketsLost).coerceAtLeast(0L)
+                                                lossPct = ((deltaLost.toFloat() / maxOf(1L, recv + deltaLost)) * 100f)
+                                            }
+                                            if (lost >= 0) prevPacketsLost = lost
+                                            (members["roundTripTime"] as? Number)?.let {
+                                                rttMs = (it.toDouble() * 1000.0).roundToInt()
+                                            }
+                                        }
+                                    }
+                                }
+                                onNetworkQualitySample?.invoke(
+                                    NetworkQualitySample(
+                                        availableOutgoingBitrateBps = outBps,
+                                        packetLossPercent = lossPct,
+                                        rttMs = rttMs,
+                                        timestampMs = System.currentTimeMillis(),
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                    2000L,
+                    2000L,
+                    TimeUnit.MILLISECONDS,
+                )
+            }.getOrNull()
+        }
+
+        private fun stopStatsSampling() {
+            statsFuture?.cancel(false)
+            statsFuture = null
+        }
+
+        private fun attachRemoteTrack(track: Any?) {
+            if (track is AudioTrack) {
+                synchronized(remoteTrackLock) {
+                    if (closed.get() || remoteAudioTrack === track) return
+                    val prevTrack = remoteAudioTrack
+                    val prevSink = remoteAudioSink
+                    if (prevTrack != null && prevSink != null) {
+                        runCatching { prevTrack.removeSink(prevSink) }
                     }
-                    dup.get(pcmScratch, 0, available)
-                    mixer.pushPeerPcm16(
-                        peerId = peerId,
-                        data = pcmScratch,
-                        byteOffset = 0,
-                        byteLength = available,
-                        sampleRate = sampleRate,
-                        channels = numberOfChannels,
-                        littleEndian = nativeLittleEndian,
-                    )
+                    val sink = AudioTrackSink { audioData, bitsPerSample, sampleRate, numberOfChannels, numberOfFrames, _ ->
+                        if (closed.get() || bitsPerSample != 16 || numberOfFrames <= 0) return@AudioTrackSink
+                        val byteLen = numberOfFrames * numberOfChannels.coerceAtLeast(1) * 2
+                        val dup = audioData.duplicate().order(ByteOrder.nativeOrder())
+                        val available = min(byteLen, dup.remaining())
+                        if (available <= 0) return@AudioTrackSink
+                        if (pcmScratch.size < available) {
+                            pcmScratch = ByteArray(available)
+                        }
+                        dup.get(pcmScratch, 0, available)
+                        mixer.pushPeerPcm16(
+                            peerId = peerId,
+                            data = pcmScratch,
+                            byteOffset = 0,
+                            byteLength = available,
+                            sampleRate = sampleRate,
+                            channels = numberOfChannels,
+                            littleEndian = nativeLittleEndian,
+                        )
+                    }
+                    remoteAudioTrack = track
+                    remoteAudioSink = sink
+                    runCatching {
+                        track.setEnabled(allowReceiveAudio)
+                        track.setVolume(0.0)
+                        track.addSink(sink)
+                    }
                 }
-                remoteAudioTrack = audioTrack
-                remoteSink = sink
-                runCatching {
-                    audioTrack.setEnabled(allowReceiveAudio)
-                    audioTrack.setVolume(0.0) // OboeAudioEngine plays the mixed far-end stream.
-                    audioTrack.addSink(sink)
+            } else if (track is VideoTrack) {
+                synchronized(remoteTrackLock) {
+                    if (closed.get() || remoteVideoTrack === track) return
+                    val prevTrack = remoteVideoTrack
+                    val prevSink = remoteVideoSink
+                    if (prevTrack != null && prevSink != null) {
+                        runCatching { prevTrack.removeSink(prevSink) }
+                    }
+                    var lastFrameMs = 0L
+                    val sink = VideoSink { frame ->
+                        if (closed.get()) return@VideoSink
+                        val now = System.currentTimeMillis()
+                        if (now - lastFrameMs < LOCAL_PREVIEW_INTERVAL_MS) return@VideoSink
+                        lastFrameMs = now
+                        publishVideoFrame(peerId, frame, now)
+                    }
+                    remoteVideoTrack = track
+                    remoteVideoSink = sink
+                    runCatching {
+                        track.setEnabled(true)
+                        track.addSink(sink)
+                    }
                 }
             }
         }

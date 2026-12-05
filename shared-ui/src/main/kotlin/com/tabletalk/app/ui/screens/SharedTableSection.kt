@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -72,6 +73,8 @@ import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VoipAecMode
 import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.QrCodeGenerator
+import com.tabletalk.app.network.VideoFrameSnapshot
+import com.tabletalk.app.ui.components.CallVideoStrip
 import com.tabletalk.app.ui.components.SegmentedSelector
 import com.tabletalk.app.ui.components.TableToneCard
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
@@ -107,6 +110,9 @@ fun SharedTableSection(
     onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
     onTogglePeerLocalMute: (String) -> Unit = {},
     onToggleMapCamRole: () -> Unit = {},
+    videoFrames: Map<String, VideoFrameSnapshot> = emptyMap(),
+    onToggleLocalCamera: () -> Unit = {},
+    frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -686,6 +692,17 @@ fun SharedTableSection(
                         }
                     }
                 }
+            }
+
+            if (voipState.inVoiceCall) {
+                CallVideoStrip(
+                    userName = settings.userName,
+                    voipState = voipState,
+                    videoFrames = videoFrames,
+                    frameToImageBitmap = frameToImageBitmap,
+                    onToggleLocalCamera = onToggleLocalCamera,
+                    onToggleAudioOnlySaver = onToggleAudioOnlySaver,
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

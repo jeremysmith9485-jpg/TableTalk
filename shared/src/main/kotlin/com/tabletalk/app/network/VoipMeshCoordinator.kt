@@ -42,6 +42,7 @@ interface RtcPeerSessionListener {
 
 interface RtcPeerSession {
     fun configureMedia(sendAudio: Boolean, receiveAudio: Boolean, sendVideo: Boolean)
+    fun applyVideoEncodingProfile(tier: VideoQualityTier, active: Boolean) {}
     fun createOffer(): SessionDescription?
     fun createAnswer(): SessionDescription?
     fun setLocalDescription(sdp: SessionDescription)
@@ -111,6 +112,8 @@ class VoipMeshCoordinator(
     private var localRole: PeerRole = PeerRole.PLAYER
     private var localMicMuted: Boolean = false
     private var audioOnlySaver: Boolean = false
+    private var localCameraEnabled: Boolean = false
+    private val adaptiveVideo = AdaptiveVideoController()
 
     private val _state = MutableStateFlow(VoipMeshUiState())
     val state: StateFlow<VoipMeshUiState> = _state.asStateFlow()
@@ -128,10 +131,11 @@ class VoipMeshCoordinator(
             Pair(currentRoom != null, list)
         }
         if (shouldPublish) {
+            val videoOn = localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive
             signaling.sendParticipantVoiceState(
                 voipJoined = true,
                 audioMuted = localMicMuted,
-                videoEnabled = !audioOnlySaver,
+                videoEnabled = videoOn,
             )
         }
         for (peerId in toNegotiate) {
@@ -161,34 +165,75 @@ class VoipMeshCoordinator(
     }
 
     fun setLocalMicMuted(muted: Boolean) {
-        val effectiveMuted = synchronized(lock) {
+        val (effectiveMuted, videoOn) = synchronized(lock) {
             localMicMuted = if (localRole == PeerRole.MAP_CAM) true else muted
             updateMediaConfigsLocked()
             emitStateLocked()
-            localMicMuted
+            val vOn = (localRole == PeerRole.MAP_CAM) ||
+                (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
+            localMicMuted to vOn
         }
         if (currentRoom != null) {
             signaling.sendParticipantVoiceState(
                 voipJoined = inVoiceCall && localRole != PeerRole.MAP_CAM,
                 audioMuted = effectiveMuted,
-                videoEnabled = (localRole == PeerRole.MAP_CAM) || (inVoiceCall && !audioOnlySaver),
+                videoEnabled = videoOn,
             )
         }
     }
 
     fun setAudioOnlySaver(enabled: Boolean) {
-        synchronized(lock) {
+        val videoOn = synchronized(lock) {
             audioOnlySaver = enabled
+            adaptiveVideo.setAudioOnlySaver(enabled)
             updateMediaConfigsLocked()
             emitStateLocked()
+            (localRole == PeerRole.MAP_CAM) ||
+                (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
         }
         if (currentRoom != null) {
             signaling.sendParticipantVoiceState(
                 voipJoined = inVoiceCall && localRole != PeerRole.MAP_CAM,
                 audioMuted = localMicMuted || localRole == PeerRole.MAP_CAM,
-                videoEnabled = (localRole == PeerRole.MAP_CAM) || (inVoiceCall && !audioOnlySaver),
+                videoEnabled = videoOn,
             )
         }
+    }
+
+    fun setLocalCameraEnabled(enabled: Boolean) {
+        val videoOn = synchronized(lock) {
+            localCameraEnabled = if (localRole == PeerRole.MAP_CAM) false else enabled
+            updateMediaConfigsLocked()
+            emitStateLocked()
+            (localRole == PeerRole.MAP_CAM) ||
+                (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
+        }
+        if (currentRoom != null) {
+            signaling.sendParticipantVoiceState(
+                voipJoined = inVoiceCall && localRole != PeerRole.MAP_CAM,
+                audioMuted = localMicMuted || localRole == PeerRole.MAP_CAM,
+                videoEnabled = videoOn,
+            )
+        }
+    }
+
+    fun reportNetworkQuality(sample: NetworkQualitySample): AdaptiveVideoDecision {
+        val (decision, shouldPublish, videoOn) = synchronized(lock) {
+            val dec = adaptiveVideo.evaluate(sample)
+            updateMediaConfigsLocked()
+            emitStateLocked()
+            val vOn = (localRole == PeerRole.MAP_CAM) ||
+                (inVoiceCall && localCameraEnabled && !audioOnlySaver && dec.videoActive)
+            Triple(dec, currentRoom != null, vOn)
+        }
+        if (shouldPublish) {
+            signaling.sendParticipantVoiceState(
+                voipJoined = inVoiceCall && localRole != PeerRole.MAP_CAM,
+                audioMuted = localMicMuted || localRole == PeerRole.MAP_CAM,
+                videoEnabled = videoOn,
+            )
+        }
+        return decision
     }
 
     fun setPeerVolume(peerId: String, gain: Float) {
@@ -508,13 +553,15 @@ class VoipMeshCoordinator(
     private fun applyMediaFlagsLocked(slot: PeerSlot) {
         val localIsMapCam = localRole == PeerRole.MAP_CAM
         val remoteIsMapCam = slot.role == PeerRole.MAP_CAM
+        val decision = adaptiveVideo.currentDecision()
         val sendAudio = !localIsMapCam && !remoteIsMapCam && inVoiceCall && !localMicMuted
         val receiveAudio = !localIsMapCam && !remoteIsMapCam && inVoiceCall
-        val sendVideo = localIsMapCam || (inVoiceCall && !audioOnlySaver)
+        val sendVideo = localIsMapCam || (inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive)
         slot.sendAudio = sendAudio
         slot.receiveAudio = receiveAudio
         slot.sendVideo = sendVideo
         slot.session.configureMedia(sendAudio, receiveAudio, sendVideo)
+        slot.session.applyVideoEncodingProfile(decision.tier, sendVideo)
         slot.session.setReceiveAudioGain(if (slot.localMuted || !receiveAudio) 0f else slot.volumeGain)
     }
 
@@ -553,12 +600,20 @@ class VoipMeshCoordinator(
             )
         }
 
+        val decision = adaptiveVideo.currentDecision()
+        val effectiveVideoActive = localRole == PeerRole.MAP_CAM ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive)
+
         _state.value = VoipMeshUiState(
             inVoiceCall = inVoiceCall && localRole != PeerRole.MAP_CAM,
             localPeerId = localPeerId,
             localRole = localRole,
             localMicMuted = localMicMuted || localRole == PeerRole.MAP_CAM,
             audioOnlySaver = audioOnlySaver,
+            localCameraEnabled = localCameraEnabled && localRole != PeerRole.MAP_CAM,
+            localVideoActive = effectiveVideoActive,
+            videoTier = decision.tier,
+            videoTierReason = decision.reason,
             permissions = currentRoom?.permissions ?: RoomPermissions(),
             mapCamPeerId = currentRoom?.mapCamPeerId,
             activeSpeakerPeerId = loudestId,

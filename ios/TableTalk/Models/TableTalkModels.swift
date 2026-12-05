@@ -538,6 +538,10 @@ struct VoipMeshUiState: Equatable {
     var localRole: PeerRole = .player
     var localMicMuted: Bool = false
     var audioOnlySaver: Bool = false
+    var localCameraEnabled: Bool = false
+    var localVideoActive: Bool = false
+    var videoTier: VideoQualityTier = .hd720p
+    var videoTierReason: String = "Nominal"
     var permissions: RoomPermissions = RoomPermissions()
     var mapCamPeerId: String? = nil
     var activeSpeakerPeerId: String? = nil

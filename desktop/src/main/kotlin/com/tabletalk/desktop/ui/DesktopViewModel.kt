@@ -9,6 +9,7 @@ import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.desktop.audio.AudioEndpointEntry
 import com.tabletalk.desktop.audio.DesktopAudioConfig
@@ -60,9 +61,16 @@ class DesktopViewModel(
     init {
         engine.sharedTableClient.voipSignalingListener = voipCoordinator
         desktopWebRtcEngine.onPeerAudioLevel = voipCoordinator::updatePeerAudioLevel
+        desktopWebRtcEngine.onNetworkQualitySample = { sample ->
+            val dec = voipCoordinator.reportNetworkQuality(sample)
+            if (!dec.videoActive || voipState.value.audioOnlySaver || !voipState.value.localCameraEnabled) {
+                desktopWebRtcEngine.setLocalCameraRunning(false)
+            }
+        }
     }
 
     val voipState: StateFlow<VoipMeshUiState> = voipCoordinator.state
+    val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = desktopWebRtcEngine.videoFrames
 
     private val _loopbackHistory = MutableStateFlow<List<LoopbackResult>>(emptyList())
     val loopbackHistory: StateFlow<List<LoopbackResult>> = _loopbackHistory.asStateFlow()
@@ -326,6 +334,8 @@ class DesktopViewModel(
     }
 
     fun leaveVoiceCall() {
+        desktopWebRtcEngine.setLocalCameraRunning(false)
+        voipCoordinator.setLocalCameraEnabled(false)
         voipCoordinator.leaveVoiceCall()
         if (_settings.value.voipActive) {
             updateSettings(_settings.value.copy(voipActive = false))
@@ -336,8 +346,19 @@ class DesktopViewModel(
         voipCoordinator.setLocalMicMuted(!voipState.value.localMicMuted)
     }
 
+    fun toggleLocalCamera() {
+        val next = !voipState.value.localCameraEnabled
+        voipCoordinator.setLocalCameraEnabled(next)
+        desktopWebRtcEngine.setLocalCameraRunning(next && !voipState.value.audioOnlySaver)
+    }
+
     fun setAudioOnlySaver(enabled: Boolean) {
         voipCoordinator.setAudioOnlySaver(enabled)
+        if (enabled) {
+            desktopWebRtcEngine.setLocalCameraRunning(false)
+        } else if (voipState.value.localCameraEnabled) {
+            desktopWebRtcEngine.setLocalCameraRunning(true)
+        }
     }
 
     fun setPeerVolume(peerId: String, gain: Float) {

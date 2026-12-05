@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>TableTalk uses your iPhone microphone for real-time tabletop voice amplification and background noise cancellation.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>TableTalk uses your camera for adaptive player face cams and top-down battlemap / character sheet scanning.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -3,6 +3,7 @@ package com.tabletalk.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -19,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tabletalk.app.model.CaptureSource
@@ -39,9 +41,11 @@ class MainActivity : ComponentActivity() {
             val telemetry by vm.telemetry.collectAsState()
             val sharedTable by vm.sharedTable.collectAsState()
             val voipState by vm.voipState.collectAsState()
+            val videoFrames by vm.videoFrames.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+            var pendingNeedsMic by remember { mutableStateOf(false) }
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -49,14 +53,16 @@ class MainActivity : ComponentActivity() {
                 val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
                     ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                     PackageManager.PERMISSION_GRANTED
+                val needsMic = pendingNeedsMic
                 val action = pendingAction
                 pendingAction = null
-                if (action != null && (micGranted || settings.captureSource != CaptureSource.PHONE_MIC)) {
+                pendingNeedsMic = false
+                if (action != null && (!needsMic || micGranted || settings.captureSource != CaptureSource.PHONE_MIC)) {
                     action()
                 }
             }
 
-            fun runWithPermissions(needsMic: Boolean, action: () -> Unit) {
+            fun runWithPermissions(needsMic: Boolean, needsCamera: Boolean = false, action: () -> Unit) {
                 val needed = buildList {
                     if (needsMic &&
                         ContextCompat.checkSelfPermission(
@@ -65,6 +71,14 @@ class MainActivity : ComponentActivity() {
                         ) != PackageManager.PERMISSION_GRANTED
                     ) {
                         add(Manifest.permission.RECORD_AUDIO)
+                    }
+                    if (needsCamera &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.CAMERA,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        add(Manifest.permission.CAMERA)
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         ContextCompat.checkSelfPermission(
@@ -86,6 +100,7 @@ class MainActivity : ComponentActivity() {
                 if (needed.isEmpty()) {
                     action()
                 } else {
+                    pendingNeedsMic = needsMic
                     pendingAction = action
                     permissionLauncher.launch(needed.toTypedArray())
                 }
@@ -166,6 +181,23 @@ class MainActivity : ComponentActivity() {
                     onSetPeerVolume = vm::setPeerVolume,
                     onTogglePeerLocalMute = vm::togglePeerLocalMute,
                     onToggleMapCamRole = vm::toggleMapCamRole,
+                    videoFrames = videoFrames,
+                    onToggleLocalCamera = {
+                        val turningOn = !voipState.localCameraEnabled
+                        if (turningOn) {
+                            runWithPermissions(needsMic = false, needsCamera = true) { vm.toggleLocalCamera() }
+                        } else {
+                            vm.toggleLocalCamera()
+                        }
+                    },
+                    frameToImageBitmap = { snap ->
+                        if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
+                            Bitmap.createBitmap(snap.argbPixels, snap.width, snap.height, Bitmap.Config.ARGB_8888)
+                                .asImageBitmap()
+                        } else {
+                            null
+                        }
+                    },
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
                     onShareInvite = { roomCode, inviteUrl ->
