@@ -98,6 +98,7 @@ fun main() {
             val settings by vm.settings.collectAsState()
             val telemetry by vm.telemetry.collectAsState()
             val sharedTable by vm.sharedTable.collectAsState()
+            val voipState by vm.voipState.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -204,6 +205,14 @@ fun main() {
                             onJoinTable = vm::joinSharedTable,
                             onLeaveTable = vm::leaveSharedTable,
                             onToggleListenerMute = vm::toggleListenerMute,
+                            voipState = voipState,
+                            onJoinVoiceCall = vm::joinVoiceCall,
+                            onLeaveVoiceCall = vm::leaveVoiceCall,
+                            onToggleLocalMicMute = vm::toggleLocalMicMute,
+                            onToggleAudioOnlySaver = vm::setAudioOnlySaver,
+                            onSetPeerVolume = vm::setPeerVolume,
+                            onTogglePeerLocalMute = vm::togglePeerLocalMute,
+                            onToggleMapCamRole = vm::toggleMapCamRole,
                             appVersionName = "0.2.0",
                             appVersionCode = 12,
                             audioInspectorTitle = "Desktop Native Audio Engine",

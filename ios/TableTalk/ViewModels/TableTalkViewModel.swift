@@ -27,6 +27,9 @@ final class TableTalkViewModel: ObservableObject {
     #endif
     let jitterBuffer = RemoteJitterBuffer()
     let sharedTableClient: SharedTableClient
+    let appleWebRtcEngine: AppleWebRtcEngine
+    let voipCoordinator: VoipMeshCoordinator
+    @Published private(set) var voipState = VoipMeshUiState()
 
     private let settingsKey = "tabletalk_ios_dsp_settings_v1"
     private var telemetryTimer: Timer?
@@ -43,6 +46,7 @@ final class TableTalkViewModel: ObservableObject {
             self.settings = DspSettings()
         }
 
+        let engineBridge = bridge
         weak var weakBridge = bridge
         self.sharedTableClient = SharedTableClient(
             jitterBuffer: jitterBuffer,
@@ -51,6 +55,33 @@ final class TableTalkViewModel: ObservableObject {
                 return sr > 0 ? sr : 48000
             }
         )
+
+        let rtcEngine = AppleWebRtcEngine(
+            popNearEndTx: { dst, maxCount in
+                engineBridge.popVoipNearEndTx(dst, maxCount: maxCount)
+            },
+            pushFarEndRx: { src, count in
+                engineBridge.pushVoipFarEndSamples(src, count: count)
+            }
+        )
+        self.appleWebRtcEngine = rtcEngine
+
+        let coordinator = VoipMeshCoordinator(
+            signaling: self.sharedTableClient,
+            engineFactory: rtcEngine
+        )
+        self.voipCoordinator = coordinator
+        self.sharedTableClient.voipSignalingListener = coordinator
+        rtcEngine.onPeerAudioLevel = { [weak coordinator] peerId, db in
+            coordinator?.updatePeerAudioLevel(peerId: peerId, rmsDb: db)
+        }
+
+        coordinator.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] next in
+                self?.voipState = next
+            }
+            .store(in: &cancellables)
 
         self.sharedTableClient.$uiState
             .receive(on: DispatchQueue.main)
@@ -299,6 +330,58 @@ final class TableTalkViewModel: ObservableObject {
             guestName: settings.userName,
             headphoneLabel: telemetry.activeOutputRouteLabel
         )
+    }
+
+    func leaveSharedTable() {
+        leaveVoiceCall()
+        sharedTableClient.leaveRoom()
+        if settings.captureSource == .remoteTable {
+            updateSettings { $0.captureSource = .phoneMic }
+        }
+    }
+
+    func joinVoiceCall() {
+        updateSettings { s in
+            s.captureSource = .phoneMic
+            s.voipActive = true
+        }
+        if !telemetry.isRunning {
+            startListening()
+        }
+        voipCoordinator.joinVoiceCall()
+    }
+
+    func leaveVoiceCall() {
+        voipCoordinator.leaveVoiceCall()
+        if settings.voipActive {
+            updateSettings { $0.voipActive = false }
+        }
+    }
+
+    func toggleLocalMicMute() {
+        voipCoordinator.setLocalMicMuted(!voipState.localMicMuted)
+    }
+
+    func setAudioOnlySaver(_ enabled: Bool) {
+        voipCoordinator.setAudioOnlySaver(enabled)
+    }
+
+    func setPeerVolume(peerId: String, gain: Float) {
+        voipCoordinator.setPeerVolume(peerId: peerId, gain: gain)
+    }
+
+    func togglePeerLocalMute(peerId: String) {
+        let muted = voipState.peers[peerId]?.localMuted ?? false
+        voipCoordinator.setPeerLocalMuted(peerId: peerId, muted: !muted)
+    }
+
+    func toggleMapCamRole() {
+        if voipState.localRole == .mapCam {
+            voipCoordinator.requestPeerRole(.player)
+        } else {
+            leaveVoiceCall()
+            voipCoordinator.requestPeerRole(.mapCam)
+        }
     }
 
     private func launchCoreAudio() {

@@ -91,6 +91,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.zxing.core)
     implementation(libs.oboe)
+    implementation(libs.stream.webrtc.android)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

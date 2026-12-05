@@ -120,6 +120,7 @@ class NativeAudioEngine(private val context: Context) {
             previous.captureSource != newSettings.captureSource ||
                 previous.sampleRateOverride != newSettings.sampleRateOverride ||
                 previous.micCaptureProfile != newSettings.micCaptureProfile ||
+                previous.voipActive != newSettings.voipActive ||
                 scoChanged ||
                 karaokeChanged ||
                 spatializerChanged

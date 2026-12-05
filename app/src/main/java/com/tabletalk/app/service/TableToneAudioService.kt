@@ -22,7 +22,9 @@ import com.tabletalk.app.R
 import com.tabletalk.app.audio.NativeAudioEngine
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.network.AndroidWebRtcEngine
 import com.tabletalk.app.network.SharedTableClient
+import com.tabletalk.app.network.VoipMeshCoordinator
 
 /**
  * Foreground Service keeping real-time Oboe voice amplification and Shared Table audio running
@@ -39,6 +41,10 @@ class TableToneAudioService : Service() {
         private set
     lateinit var sharedTableClient: SharedTableClient
         private set
+    lateinit var webRtcEngine: AndroidWebRtcEngine
+        private set
+    lateinit var voipCoordinator: VoipMeshCoordinator
+        private set
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentSettings: DspSettings = DspSettings()
@@ -51,6 +57,17 @@ class TableToneAudioService : Service() {
             jitterBuffer = audioEngine.remoteJitterBuffer,
             localSampleRateProvider = { audioEngine.telemetry.value.sampleRate },
         )
+        webRtcEngine = AndroidWebRtcEngine(
+            context = applicationContext,
+            popNearEndTx = audioEngine::popVoipNearEndTx,
+            pushFarEndRx = audioEngine::pushVoipFarEndBlock,
+        )
+        voipCoordinator = VoipMeshCoordinator(
+            signaling = sharedTableClient,
+            engineFactory = webRtcEngine,
+        )
+        sharedTableClient.voipSignalingListener = voipCoordinator
+        webRtcEngine.onPeerAudioLevel = voipCoordinator::updatePeerAudioLevel
         audioEngine.onBroadcastMonoFrame = { samples, frameCount, sampleRate, lowLatency ->
             sharedTableClient.broadcastMonoSamples(
                 samples = samples,
@@ -130,6 +147,8 @@ class TableToneAudioService : Service() {
 
     override fun onDestroy() {
         releaseWakeLock()
+        voipCoordinator.leaveVoiceCall()
+        webRtcEngine.release()
         sharedTableClient.release()
         audioEngine.release()
         super.onDestroy()

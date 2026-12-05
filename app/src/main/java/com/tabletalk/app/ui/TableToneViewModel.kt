@@ -18,10 +18,12 @@ import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MicCaptureProfile
+import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.service.TableToneAudioService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,11 +51,16 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _sharedTable = MutableStateFlow(SharedTableUiState())
     val sharedTable: StateFlow<SharedTableUiState> = _sharedTable.asStateFlow()
 
+    private val _voipState = MutableStateFlow(VoipMeshUiState())
+    val voipState: StateFlow<VoipMeshUiState> = _voipState.asStateFlow()
+
     private var boundService: TableToneAudioService? = null
     private var isBound = false
     private var telemetryJob: Job? = null
     private var sharedTableJob: Job? = null
+    private var voipJob: Job? = null
     private var pendingStartAfterBind = false
+    private var pendingJoinVoipAfterBind = false
     private var preKaraokeSnapshot: DspSettings? = null
 
     private val connection = object : ServiceConnection {
@@ -72,19 +79,29 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             sharedTableJob = viewModelScope.launch {
                 svc.sharedTableClient.uiState.collect { tableState ->
                     _sharedTable.value = tableState
-                    if (tableState.room != null && !tableState.isHost) {
+                    val voipOn = _settings.value.voipActive || _voipState.value.inVoiceCall
+                    if (tableState.room != null && !tableState.isHost && !voipOn) {
                         if (_settings.value.captureSource != CaptureSource.REMOTE_TABLE) {
                             updateSettings(_settings.value.copy(captureSource = CaptureSource.REMOTE_TABLE))
                         }
-                    } else if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
+                    } else if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE && (voipOn || tableState.room == null || tableState.isHost)) {
                         updateSettings(_settings.value.copy(captureSource = CaptureSource.PHONE_MIC))
                     }
                 }
             }
 
+            voipJob?.cancel()
+            voipJob = viewModelScope.launch {
+                svc.voipCoordinator.state.collect { _voipState.value = it }
+            }
+
             if (pendingStartAfterBind) {
                 pendingStartAfterBind = false
                 svc.startAmplifier(_settings.value)
+            }
+            if (pendingJoinVoipAfterBind) {
+                pendingJoinVoipAfterBind = false
+                svc.voipCoordinator.joinVoiceCall()
             }
         }
 
@@ -106,6 +123,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         telemetryJob?.cancel()
         sharedTableJob?.cancel()
+        voipJob?.cancel()
         if (isBound) {
             runCatching { getApplication<Application>().unbindService(connection) }
             isBound = false
@@ -378,6 +396,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun leaveSharedTable() {
+        leaveVoiceCall()
         boundService?.sharedTableClient?.leaveRoom()
         if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
             updateSettings(_settings.value.copy(captureSource = CaptureSource.PHONE_MIC))
@@ -387,5 +406,57 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleListenerMute() {
         val muted = _sharedTable.value.isListenerMuted
         boundService?.sharedTableClient?.setListenerMuted(!muted)
+    }
+
+    fun joinVoiceCall() {
+        val next = _settings.value.copy(
+            captureSource = CaptureSource.PHONE_MIC,
+            voipActive = true,
+        )
+        updateSettings(next)
+        if (!_telemetry.value.isRunning) {
+            startAmplifier()
+        }
+        val svc = boundService
+        if (svc != null) {
+            svc.voipCoordinator.joinVoiceCall()
+        } else {
+            pendingJoinVoipAfterBind = true
+        }
+    }
+
+    fun leaveVoiceCall() {
+        pendingJoinVoipAfterBind = false
+        boundService?.voipCoordinator?.leaveVoiceCall()
+        if (_settings.value.voipActive) {
+            updateSettings(_settings.value.copy(voipActive = false))
+        }
+    }
+
+    fun toggleLocalMicMute() {
+        boundService?.voipCoordinator?.setLocalMicMuted(!_voipState.value.localMicMuted)
+    }
+
+    fun setAudioOnlySaver(enabled: Boolean) {
+        boundService?.voipCoordinator?.setAudioOnlySaver(enabled)
+    }
+
+    fun setPeerVolume(peerId: String, gain: Float) {
+        boundService?.voipCoordinator?.setPeerVolume(peerId, gain)
+    }
+
+    fun togglePeerLocalMute(peerId: String) {
+        val curMuted = _voipState.value.peers[peerId]?.localMuted ?: false
+        boundService?.voipCoordinator?.setPeerLocalMuted(peerId, !curMuted)
+    }
+
+    fun toggleMapCamRole() {
+        val svc = boundService ?: return
+        if (_voipState.value.localRole == PeerRole.MAP_CAM) {
+            svc.voipCoordinator.requestPeerRole(PeerRole.PLAYER)
+        } else {
+            leaveVoiceCall()
+            svc.voipCoordinator.requestPeerRole(PeerRole.MAP_CAM)
+        }
     }
 }

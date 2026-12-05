@@ -102,6 +102,7 @@ private:
         bool useVoiceCommUsage,
         bool isUsbOutput,
         bool isKaraoke,
+        bool isVoipActive,
         int32_t preferredOutDeviceId
     );
     bool openInputStreamLocked(
@@ -110,6 +111,7 @@ private:
         int32_t micCaptureProfile,
         bool preferUnprocessedMic,
         bool useCallbackMode,
+        bool isVoipActive,
         int32_t preferredMicDeviceId
     );
     int32_t applyBufferSizeLocked(int32_t bufferProfile, int32_t manualBufferFrames);

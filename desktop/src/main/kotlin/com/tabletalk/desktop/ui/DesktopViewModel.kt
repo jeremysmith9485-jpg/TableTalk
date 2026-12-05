@@ -5,12 +5,16 @@ import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.desktop.audio.AudioEndpointEntry
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.audio.DesktopAudioEngine
 import com.tabletalk.desktop.data.DesktopPreferences
+import com.tabletalk.desktop.network.DesktopWebRtcEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +46,23 @@ class DesktopViewModel(
         initialSettings = _settings.value,
         initialConfig = _desktopConfig.value,
     )
+
+    private val desktopWebRtcEngine = DesktopWebRtcEngine(
+        popNearEndTx = engine::popVoipNearEndTx,
+        pushFarEndRx = engine::pushVoipFarEndBlock,
+    )
+
+    val voipCoordinator = VoipMeshCoordinator(
+        signaling = engine.sharedTableClient,
+        engineFactory = desktopWebRtcEngine,
+    )
+
+    init {
+        engine.sharedTableClient.voipSignalingListener = voipCoordinator
+        desktopWebRtcEngine.onPeerAudioLevel = voipCoordinator::updatePeerAudioLevel
+    }
+
+    val voipState: StateFlow<VoipMeshUiState> = voipCoordinator.state
 
     private val _loopbackHistory = MutableStateFlow<List<LoopbackResult>>(emptyList())
     val loopbackHistory: StateFlow<List<LoopbackResult>> = _loopbackHistory.asStateFlow()
@@ -280,6 +301,7 @@ class DesktopViewModel(
     }
 
     fun leaveSharedTable() {
+        leaveVoiceCall()
         engine.sharedTableClient.leaveRoom()
         if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
             updateSettings(_settings.value.copy(captureSource = CaptureSource.PHONE_MIC))
@@ -290,7 +312,56 @@ class DesktopViewModel(
         engine.sharedTableClient.setListenerMuted(!sharedTable.value.isListenerMuted)
     }
 
+    fun joinVoiceCall() {
+        val cur = _settings.value
+        val next = cur.copy(
+            captureSource = CaptureSource.PHONE_MIC,
+            voipActive = true,
+        )
+        updateSettings(next)
+        if (!telemetry.value.isRunning) {
+            startAmplifier()
+        }
+        voipCoordinator.joinVoiceCall()
+    }
+
+    fun leaveVoiceCall() {
+        voipCoordinator.leaveVoiceCall()
+        if (_settings.value.voipActive) {
+            updateSettings(_settings.value.copy(voipActive = false))
+        }
+    }
+
+    fun toggleLocalMicMute() {
+        voipCoordinator.setLocalMicMuted(!voipState.value.localMicMuted)
+    }
+
+    fun setAudioOnlySaver(enabled: Boolean) {
+        voipCoordinator.setAudioOnlySaver(enabled)
+    }
+
+    fun setPeerVolume(peerId: String, gain: Float) {
+        voipCoordinator.setPeerVolume(peerId, gain)
+    }
+
+    fun togglePeerLocalMute(peerId: String) {
+        val curMuted = voipState.value.peers[peerId]?.localMuted ?: false
+        voipCoordinator.setPeerLocalMuted(peerId, !curMuted)
+    }
+
+    fun toggleMapCamRole() {
+        val currentRole = voipState.value.localRole
+        if (currentRole == PeerRole.MAP_CAM) {
+            voipCoordinator.requestPeerRole(PeerRole.PLAYER)
+        } else {
+            leaveVoiceCall()
+            voipCoordinator.requestPeerRole(PeerRole.MAP_CAM)
+        }
+    }
+
     fun dispose() {
+        voipCoordinator.leaveVoiceCall()
+        desktopWebRtcEngine.release()
         engine.release()
         scope.cancel()
     }

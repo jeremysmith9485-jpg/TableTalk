@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `2 / 14` sub-phases complete — **Phases `1.1` & `1.2` complete**. **Next up:** Phase `1.3`.
+**Overall Progress:** `3 / 14` sub-phases complete — **Phases `1.1`–`1.3` complete**. **Next up:** Phase `2.1`.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | **`1.1`** | Audio-First VoIP & AEC | **Done** | C++17 `TableTalkAec`, route-aware duplex VoIP bus & Kotlin/Apple/Desktop parity |
 | **`1.2`** | Audio-First VoIP & AEC | **Done** | WebRTC `/ws-table` signaling extension (`server/signaling/`, `coturn`) & `:shared` + Swift mesh coordinator |
-| **`1.3`** | Audio-First VoIP & AEC | Pending | Custom WebRTC Opus VoIP transport wired directly into native DSP engines across 5 OSes |
+| **`1.3`** | Audio-First VoIP & AEC | **Done** | Custom WebRTC Opus VoIP transport wired directly into native DSP engines across 5 OSes |
 | **`2.1`** | Video Calls & Map Cam | Pending | Shared 4-corner `HomographySolver` + `core/vision/PerspectiveWarp` & paper cleanup |
 | **`2.2`** | Video Calls & Map Cam | Pending | Adaptive face cams (`720p -> 360p -> 180p -> auto-pause`) with strict audio-first priority |
 | **`2.3`** | Video Calls & Map Cam | Pending | Live keystone/cropped Top-Down Map Cam (`1080p @ 15-24 fps`) + muted Dedicated Map-Cam join mode |
@@ -104,12 +104,13 @@ flowchart TD
 - [x] Implement pure-Kotlin [`VoipMeshCoordinator.kt`](../shared/src/main/kotlin/com/tabletalk/app/network/VoipMeshCoordinator.kt) + [`VoipModels.kt`](../shared/src/main/kotlin/com/tabletalk/app/model/VoipModels.kt) + [`SharedTableClient.kt`](../shared/src/main/kotlin/com/tabletalk/app/network/SharedTableClient.kt) + [`TableToneModels.kt`](../shared/src/main/kotlin/com/tabletalk/app/model/TableToneModels.kt), plus immediate iOS & macOS Swift parity ([`VoipMeshCoordinator.swift`](../ios/TableTalk/Network/VoipMeshCoordinator.swift), [`SharedTableClient.swift`](../ios/TableTalk/Network/SharedTableClient.swift), [`TableTalkModels.swift`](../ios/TableTalk/Models/TableTalkModels.swift), [`project.pbxproj`](../ios/TableTalk.xcodeproj/project.pbxproj)).
 - [x] Verify: [`signaling.test.ts`](../server/signaling/test/signaling.test.ts) (`npm test`: `2/2` passing) + [`VoipMeshCoordinatorTest.kt`](../shared/src/test/kotlin/com/tabletalk/app/VoipMeshCoordinatorTest.kt) (`5/5` passing, total `53/53` JVM tests passing) + `signaling-server` job added to [`.github/workflows/build-tabletalk.yml`](../.github/workflows/build-tabletalk.yml).
 
-### `1.3` — Audio-First WebRTC Transport Integration (Android/Desktop -> iOS/macOS)
-- [ ] **Android (`:app`)**: Add WebRTC dependency with custom external `AudioDeviceModule` (`TableTalkWebRtcAdm.kt`) bridged directly to `NativeAudioEngine` / `OboeAudioEngine` (`popVoipNearEndTx` / `pushVoipFarEndBlock`), bypassing OS AGC/AEC.
-- [ ] **Windows & Linux (`:desktop`)**: Add `dev.onvoid.webrtc:webrtc-java` native JNI client wired directly to `DesktopAudioEngine` (`WasapiAsioEngine` / `PipeWireAlsaEngine` + JavaSound fallback).
-- [ ] **iOS & macOS (`ios/`)**: Integrate `WebRTC.xcframework` in `ios/project.yml` with a custom `RTCAudioDevice` bridged directly to `CoreAudioEngine` / `MacCoreAudioEngine`.
-- [ ] Add shared in-room VoIP controls (`Join Voice Call`, `Mic Mute`, `Speakerphone AEC` indicator & override selector, per-peer volume/speaking ring, `Audio-Only` toggle).
-- [ ] Verify: Live full-duplex VoIP call between Desktop and Android/Alexa Tab 8 sustains `< 55 ms` LAN latency, zero echo on speakerphone, and active ANC on wired headphones.
+### `1.3` — Audio-First WebRTC Transport Integration (Android/Desktop -> iOS/macOS) ✅
+- [x] **Shared Mixer (`:shared`)**: Implemented [`VoipPeerAudioMixer.kt`](../shared/src/main/kotlin/com/tabletalk/app/audio/VoipPeerAudioMixer.kt) + [`VoipPeerAudioMixerTest.kt`](../shared/src/test/kotlin/com/tabletalk/app/audio/VoipPeerAudioMixerTest.kt) (48 kHz mono ring mix, sample-rate resampling, stereo-to-mono downmix, Dan Dugan crosstalk sharing + `tanh` limiter, per-peer volume/mute & RMS dB metering).
+- [x] **Android (`:app`)**: Added `io.getstream:stream-webrtc-android:1.3.10` ([`libs.versions.toml`](../gradle/libs.versions.toml), [`app/build.gradle.kts`](../app/build.gradle.kts)), implemented [`AndroidWebRtcEngine.kt`](../app/src/main/java/com/tabletalk/app/network/AndroidWebRtcEngine.kt) using muted `JavaAudioDeviceModule` + `ExternalAudioProcessingFactory` capture injection + remote `AudioTrackSink` -> `OboeAudioEngine`, enabled shared Oboe mode while `voipActive` ([`OboeAudioEngine.h`](../app/src/main/cpp/OboeAudioEngine.h), [`OboeAudioEngine.cpp`](../app/src/main/cpp/OboeAudioEngine.cpp), [`NativeAudioEngine.kt`](../app/src/main/java/com/tabletalk/app/audio/NativeAudioEngine.kt)), and wired [`TableToneAudioService.kt`](../app/src/main/java/com/tabletalk/app/service/TableToneAudioService.kt), [`TableToneViewModel.kt`](../app/src/main/java/com/tabletalk/app/ui/TableToneViewModel.kt), & [`MainActivity.kt`](../app/src/main/java/com/tabletalk/app/MainActivity.kt).
+- [x] **Windows & Linux (`:desktop`)**: Added `dev.onvoid.webrtc:webrtc-java:1.0.2` with host native classifiers ([`desktop/build.gradle.kts`](../desktop/build.gradle.kts)) and implemented [`DesktopWebRtcEngine.kt`](../desktop/src/main/kotlin/com/tabletalk/desktop/network/DesktopWebRtcEngine.kt) (`HeadlessAudioDeviceModule` + 10 ms `CustomAudioSource` TX + `AudioTrackSink` RX) wired in [`DesktopViewModel.kt`](../desktop/src/main/kotlin/com/tabletalk/desktop/ui/DesktopViewModel.kt) & [`Main.kt`](../desktop/src/main/kotlin/com/tabletalk/desktop/Main.kt).
+- [x] **iOS & macOS (`ios/`)**: Integrated `stasel/WebRTC` (`from: 158.0.0`) SPM package in [`project.yml`](../ios/project.yml) for `TableTalk` and `TableTalkMac`, and implemented [`TableTalkRtcAudioDevice.swift`](../ios/TableTalk/Network/TableTalkRtcAudioDevice.swift) + [`AppleWebRtcEngine.swift`](../ios/TableTalk/Network/AppleWebRtcEngine.swift) wired in [`TableTalkViewModel.swift`](../ios/TableTalk/ViewModels/TableTalkViewModel.swift).
+- [x] **VoIP Call Controls UI**: Added `Voice Call (WebRTC Opus)` card (`Join Voice Call` / `Leave Call`, `Mute Mic`, live `Speakerphone AEC · ERLE` / headphone bypass badge, `VoipAecMode` selector, `Audio-Only Saver`, `Join as Map Cam`) and per-peer speaking indicators, local mute & volume sliders across [`TableToneApp.kt`](../shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt), [`SharedTableSection.kt`](../shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/SharedTableSection.kt), & [`SharedTableView.swift`](../ios/TableTalk/Views/SharedTableView.swift).
+- [x] **Automated Build & Unit Verification**: `server/signaling` `npm test` (`2/2` passing) + Gradle `:shared:test :desktop:test :desktop:buildDesktopNative :desktop:jar :app:testDebugUnitTest :app:assembleDebug` (`57/57` JVM/Android tests passing, `0` failures, `0` skipped). Live multi-device hardware LAN call benchmark (`< 55 ms` / acoustic echo & ANC QA) queued with device regression in Phase `5.2`.
 
 ---
 

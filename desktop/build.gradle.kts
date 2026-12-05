@@ -177,6 +177,20 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
     implementation(libs.kotlinx.coroutines.swing)
+
+    val webrtcJavaVersion = "1.0.2"
+    implementation("dev.onvoid.webrtc:webrtc-java:$webrtcJavaVersion")
+    val hostOs = System.getProperty("os.name").lowercase()
+    val hostArch = System.getProperty("os.arch").lowercase()
+    val webrtcClassifier = when {
+        hostOs.contains("win") -> "windows-x86_64"
+        hostOs.contains("mac") && (hostArch.contains("aarch64") || hostArch.contains("arm")) -> "macos-aarch64"
+        hostOs.contains("mac") -> "macos-x86_64"
+        hostOs.contains("linux") && (hostArch.contains("aarch64") || hostArch.contains("arm")) -> "linux-aarch64"
+        else -> "linux-x86_64"
+    }
+    runtimeOnly("dev.onvoid.webrtc:webrtc-java:$webrtcJavaVersion:$webrtcClassifier")
+
     testImplementation(libs.junit)
 }
 

@@ -171,6 +171,7 @@ bool OboeAudioEngine::openOutputStreamLocked(
     bool useVoiceCommUsage,
     bool isUsbOutput,
     bool isKaraoke,
+    bool isVoipActive,
     int32_t preferredOutDeviceId
 ) {
     struct OutAttempt {
@@ -182,7 +183,7 @@ bool OboeAudioEngine::openOutputStreamLocked(
         bool bypassSpat;
     };
 
-    const bool forceSharedTier1 = useVoiceCommUsage || isUsbOutput || isKaraoke;
+    const bool forceSharedTier1 = useVoiceCommUsage || isUsbOutput || isKaraoke || isVoipActive;
     const OutAttempt attempts[3] = {
         {
             oboe::PerformanceMode::LowLatency,
@@ -275,6 +276,7 @@ bool OboeAudioEngine::openInputStreamLocked(
     int32_t micCaptureProfile,
     bool preferUnprocessedMic,
     bool useCallbackMode,
+    bool isVoipActive,
     int32_t preferredMicDeviceId
 ) {
     struct InAttempt {
@@ -288,8 +290,9 @@ bool OboeAudioEngine::openInputStreamLocked(
         ? oboe::InputPreset::VoiceCommunication
         : (preferUnprocessedMic ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceRecognition);
 
+    const oboe::SharingMode tier1Sharing = isVoipActive ? oboe::SharingMode::Shared : oboe::SharingMode::Exclusive;
     const InAttempt attempts[4] = {
-        {oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, primaryPreset, preferredMicDeviceId},
+        {oboe::PerformanceMode::LowLatency, tier1Sharing, primaryPreset, preferredMicDeviceId},
         {oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, primaryPreset, preferredMicDeviceId},
         {oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::VoiceRecognition, preferredMicDeviceId},
         {oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboe::InputPreset::Generic, 0},
@@ -399,7 +402,8 @@ bool OboeAudioEngine::start(
     mInputCallbackCount.store(0, std::memory_order_relaxed);
 
     const bool isKaraoke = (initialParams.processingMode == 3);
-    if (!openOutputStreamLocked(sampleRateOverride, bypassSpatializer, useVoiceCommUsage, isUsbOutput, isKaraoke, preferredOutDeviceId)) {
+    const bool isVoipActive = initialParams.voipActive;
+    if (!openOutputStreamLocked(sampleRateOverride, bypassSpatializer, useVoiceCommUsage, isUsbOutput, isKaraoke, isVoipActive, preferredOutDeviceId)) {
         LOGE("All output stream open tiers failed.");
         closeStreamsLocked();
         return false;
@@ -429,12 +433,13 @@ bool OboeAudioEngine::start(
             initialParams.micCaptureProfile,
             preferUnprocessedMic,
             /*useCallbackMode=*/!wantSyncFullDuplex,
+            isVoipActive,
             preferredMicDeviceId);
         if (!opened) {
             if (wantSyncFullDuplex) {
                 wantSyncFullDuplex = false;
                 if (!openInputStreamLocked(
-                        sr, cap, initialParams.micCaptureProfile, preferUnprocessedMic, true, preferredMicDeviceId)) {
+                        sr, cap, initialParams.micCaptureProfile, preferUnprocessedMic, true, isVoipActive, preferredMicDeviceId)) {
                     LOGE("All input stream open tiers failed.");
                     closeStreamsLocked();
                     return false;
@@ -450,7 +455,7 @@ bool OboeAudioEngine::start(
             mInputStream.reset();
             wantSyncFullDuplex = false;
             if (!openInputStreamLocked(
-                    sr, cap, initialParams.micCaptureProfile, preferUnprocessedMic, true, preferredMicDeviceId)) {
+                    sr, cap, initialParams.micCaptureProfile, preferUnprocessedMic, true, isVoipActive, preferredMicDeviceId)) {
                 LOGE("Fallback callback input open failed.");
                 closeStreamsLocked();
                 return false;

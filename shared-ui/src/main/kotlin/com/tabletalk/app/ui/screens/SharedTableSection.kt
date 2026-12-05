@@ -20,22 +20,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,13 +64,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.PeerConnectionState
+import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.RelayConnectionStatus
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.VoipAecMode
+import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.QrCodeGenerator
 import com.tabletalk.app.ui.components.SegmentedSelector
 import com.tabletalk.app.ui.components.TableToneCard
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
+import kotlin.math.roundToInt
 
 private enum class TableModeTab(val label: String) {
     HOST("Host Table Mic"),
@@ -83,6 +96,17 @@ fun SharedTableSection(
     onLeaveTable: () -> Unit,
     onToggleEngine: () -> Unit,
     onToggleListenerMute: () -> Unit,
+    voipState: VoipMeshUiState = VoipMeshUiState(),
+    voipAecActive: Boolean = false,
+    aecErleDb: Float = 0f,
+    headphonesConnected: Boolean = false,
+    onJoinVoiceCall: () -> Unit = {},
+    onLeaveVoiceCall: () -> Unit = {},
+    onToggleLocalMicMute: () -> Unit = {},
+    onToggleAudioOnlySaver: (Boolean) -> Unit = {},
+    onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
+    onTogglePeerLocalMute: (String) -> Unit = {},
+    onToggleMapCamRole: () -> Unit = {},
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -420,7 +444,179 @@ fun SharedTableSection(
                         }
                     }
 
-                    if (sharedTable.isHost) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.surfaceMuted,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (voipState.inVoiceCall) palette.emeraldText.copy(alpha = 0.45f) else palette.cardBorder,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Voice Call (WebRTC Opus)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                            )
+                            val aecBadgeText = if (voipAecActive) {
+                                "Speakerphone AEC · ERLE ${"%.1f".format(aecErleDb)} dB"
+                            } else if (headphonesConnected) {
+                                "Headphone Mode · AEC Bypassed · ANC Ready"
+                            } else {
+                                "Tabletop Mic Ready · Route-Aware AEC"
+                            }
+                            Text(
+                                text = aecBadgeText,
+                                fontSize = 11.sp,
+                                color = if (voipAecActive) palette.emeraldText else palette.textSecondary,
+                            )
+                        }
+                        val statusLabel = when {
+                            voipState.localRole == PeerRole.MAP_CAM -> "Map Cam (Muted)"
+                            voipState.inVoiceCall -> "In Call · ${voipState.peers.size + 1}/${activeRoom.maxVoipPeers}"
+                            else -> "Standby"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (voipState.inVoiceCall) palette.accentBlueTint else palette.cardBg,
+                            border = BorderStroke(1.dp, palette.cardBorder),
+                        ) {
+                            Text(
+                                text = statusLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (voipState.inVoiceCall) palette.accentBlue else palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                if (voipState.inVoiceCall) onLeaveVoiceCall() else onJoinVoiceCall()
+                            },
+                            enabled = voipState.localRole != PeerRole.MAP_CAM,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (voipState.inVoiceCall) palette.rosePrimary else palette.accentBlue,
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 42.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (voipState.inVoiceCall) Icons.Rounded.CallEnd else Icons.Rounded.Call,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (voipState.inVoiceCall) "Leave Call" else "Join Voice Call",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onToggleLocalMicMute,
+                            enabled = voipState.inVoiceCall && voipState.localRole != PeerRole.MAP_CAM,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 42.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (voipState.localMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = if (voipState.localMicMuted) palette.rosePrimary else palette.emeraldText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (voipState.localMicMuted) "Unmute Mic" else "Mute Mic",
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Echo Cancellation Route Mode",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                        )
+                        SegmentedSelector(
+                            options = VoipAecMode.entries,
+                            selected = settings.voipAecMode,
+                            labelProvider = { mode ->
+                                when (mode) {
+                                    VoipAecMode.AUTO_BY_ROUTE -> "Auto"
+                                    VoipAecMode.FORCE_ON -> "Force AEC"
+                                    VoipAecMode.FORCE_OFF -> "Bypass"
+                                }
+                            },
+                            onSelect = { mode -> onUpdateSettings(settings.copy(voipAecMode = mode)) },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Audio-Only Saver",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                            )
+                            Switch(
+                                checked = voipState.audioOnlySaver,
+                                onCheckedChange = onToggleAudioOnlySaver,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onToggleMapCamRole,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 38.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (voipState.localRole == PeerRole.MAP_CAM) {
+                                    "Switch to Player"
+                                } else {
+                                    "Join as Map Cam"
+                                },
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (sharedTable.isHost) {
                         Button(
                             onClick = onToggleEngine,
                             colors = ButtonDefaults.buttonColors(
@@ -524,37 +720,112 @@ fun SharedTableSection(
                 }
 
                 for (p in activeRoom.participants) {
+                    val peerState = voipState.peers[p.id]
+                    val isSpeaking = peerState?.isSpeaking == true
+                    val isActiveSpeaker = voipState.activeSpeakerPeerId == p.id
                     HorizontalDivider(color = palette.cardBorder)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isActiveSpeaker) palette.accentBlueTint.copy(alpha = 0.35f) else Color.Transparent,
+                        border = if (isSpeaking) BorderStroke(1.dp, palette.emeraldText) else null,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${p.name} (${p.role})",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary,
-                            )
-                            Text(
-                                text = p.headphoneLabel,
-                                fontSize = 11.sp,
-                                color = palette.textSecondary,
-                            )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    isSpeaking -> palette.emeraldText
+                                                    peerState?.connectionState == PeerConnectionState.CONNECTED -> palette.accentBlue
+                                                    else -> palette.textSecondary.copy(alpha = 0.45f)
+                                                },
+                                            ),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "${p.name} · ${p.peerRole.label}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.textPrimary,
+                                        )
+                                        val connSuffix = peerState?.connectionState?.let { " · ${it.name.lowercase()}" } ?: ""
+                                        Text(
+                                            text = "${p.headphoneLabel}$connSuffix",
+                                            fontSize = 11.sp,
+                                            color = palette.textSecondary,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = when {
+                                        p.audioMuted || peerState?.localMuted == true -> "Muted"
+                                        isSpeaking -> "Speaking"
+                                        p.rttMs != null -> "${p.rttMs} ms"
+                                        else -> "Live"
+                                    },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = when {
+                                        p.audioMuted || peerState?.localMuted == true -> palette.rosePrimary
+                                        isSpeaking -> palette.emeraldText
+                                        else -> palette.emeraldText
+                                    },
+                                )
+                            }
+
+                            if (peerState != null && peerState.role != PeerRole.MAP_CAM) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = { onTogglePeerLocalMute(p.id) },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (peerState.localMuted) {
+                                                Icons.AutoMirrored.Rounded.VolumeOff
+                                            } else {
+                                                Icons.AutoMirrored.Rounded.VolumeUp
+                                            },
+                                            contentDescription = "Mute peer",
+                                            tint = if (peerState.localMuted) palette.rosePrimary else palette.textSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Slider(
+                                        value = peerState.volumeGain,
+                                        onValueChange = { gain -> onSetPeerVolume(p.id, gain) },
+                                        valueRange = 0f..2f,
+                                        enabled = !peerState.localMuted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${(peerState.volumeGain * 100f).roundToInt()}%",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = when {
-                                p.isMuted -> "Muted"
-                                p.rttMs != null -> "${p.rttMs} ms"
-                                else -> "Live"
-                            },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = if (p.isMuted) palette.rosePrimary else palette.emeraldText,
-                        )
                     }
                 }
             }

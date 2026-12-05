@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     iOS: "16.0"
     macOS: "13.0"
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    from: 158.0.0
 settings:
   base:
     MARKETING_VERSION: "0.2.0"
@@ -46,6 +50,7 @@ targets:
       - sdk: CoreAudio.framework
       - sdk: Accelerate.framework
       - sdk: CoreImage.framework
+      - package: WebRTC
 
   TableTalkMac:
     type: application
@@ -93,6 +98,7 @@ targets:
       - sdk: Accelerate.framework
       - sdk: CoreImage.framework
       - sdk: AppKit.framework
+      - package: WebRTC
 
 schemes:
   TableTalk:

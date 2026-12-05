@@ -142,36 +142,80 @@ struct SharedTableView: View {
                 .buttonStyle(.bordered)
             }
 
+            voipVoiceCallCard(room: room)
+
             VStack(alignment: .leading, spacing: 6) {
                 Text("Table Participants (\(room.participants.count))")
                     .font(.subheadline.weight(.semibold))
                 ForEach(room.participants) { p in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name)
-                                .font(.subheadline)
-                            Text("\(p.role.capitalized) · \(p.headphoneLabel)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                    let peerState = viewModel.voipState.peers[p.id]
+                    let isSpeaking = peerState?.isSpeaking == true
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Circle()
+                                .fill(isSpeaking ? Color.green : (peerState?.connectionState == .connected ? Color.teal : Color.gray.opacity(0.4)))
+                                .frame(width: 9, height: 9)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(p.name) · \(p.peerRole.label)")
+                                    .font(.subheadline)
+                                let connLabel = peerState.map { " · \($0.connectionState.rawValue)" } ?? ""
+                                Text("\(p.headphoneLabel)\(connLabel)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if p.audioMuted || peerState?.localMuted == true {
+                                Image(systemName: "mic.slash.fill")
+                                    .foregroundStyle(.orange)
+                            } else if isSpeaking {
+                                Text("Speaking")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                            } else if let rtt = p.rttMs {
+                                Text("\(rtt) ms")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        Spacer()
-                        if p.isMuted {
-                            Image(systemName: "mic.slash.fill")
-                                .foregroundStyle(.orange)
-                        } else if let rtt = p.rttMs {
-                            Text("\(rtt) ms")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+
+                        if let peerState, peerState.role != .mapCam {
+                            HStack(spacing: 10) {
+                                Button {
+                                    viewModel.togglePeerLocalMute(peerId: p.id)
+                                } label: {
+                                    Image(systemName: peerState.localMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                        .foregroundStyle(peerState.localMuted ? Color.red : Color.secondary)
+                                }
+                                .buttonStyle(.plain)
+
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(peerState.volumeGain) },
+                                        set: { val in viewModel.setPeerVolume(peerId: p.id, gain: Float(val)) }
+                                    ),
+                                    in: 0.0...2.0
+                                )
+                                .disabled(peerState.localMuted)
+
+                                Text("\(Int((peerState.volumeGain * 100.0).rounded()))%")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 38, alignment: .trailing)
+                            }
                         }
                     }
                     .padding(8)
                     .background(Color.ttTertiaryBackground)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(isSpeaking ? Color.green : Color.clear, lineWidth: 1.5)
+                    )
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
 
             Button(role: .destructive) {
-                viewModel.sharedTableClient.leaveRoom()
+                viewModel.leaveSharedTable()
             } label: {
                 Text("Leave Table Room")
                     .frame(maxWidth: .infinity)
@@ -182,5 +226,93 @@ struct SharedTableView: View {
         .padding()
         .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func voipVoiceCallCard(room: SharedTableRoomState) -> some View {
+        let voip = viewModel.voipState
+        let tel = viewModel.telemetry
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Voice Call (WebRTC Opus)")
+                        .font(.subheadline.weight(.semibold))
+                    if tel.voipAecActive {
+                        Text(String(format: "Speakerphone AEC · ERLE %.1f dB", tel.aecErleDb))
+                            .font(.caption2)
+                            .foregroundStyle(.teal)
+                    } else if !tel.isSpeaker {
+                        Text("Headphone Mode · AEC Bypassed · ANC Ready")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Tabletop Mic Ready · Route-Aware AEC")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Text(voip.localRole == .mapCam ? "Map Cam" : (voip.inVoiceCall ? "In Call · \(voip.peers.count + 1)/\(room.maxVoipPeers)" : "Standby"))
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(voip.inVoiceCall ? Color.teal.opacity(0.18) : Color.secondary.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    if voip.inVoiceCall {
+                        viewModel.leaveVoiceCall()
+                    } else {
+                        viewModel.joinVoiceCall()
+                    }
+                } label: {
+                    Label(voip.inVoiceCall ? "Leave Call" : "Join Voice Call",
+                          systemImage: voip.inVoiceCall ? "phone.down.fill" : "phone.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(voip.inVoiceCall ? .red : .teal)
+                .disabled(voip.localRole == .mapCam)
+
+                Button {
+                    viewModel.toggleLocalMicMute()
+                } label: {
+                    Label(voip.localMicMuted ? "Unmute" : "Mute",
+                          systemImage: voip.localMicMuted ? "mic.slash.fill" : "mic.fill")
+                }
+                .buttonStyle(.bordered)
+                .disabled(!voip.inVoiceCall || voip.localRole == .mapCam)
+            }
+
+            Picker("Echo Cancellation", selection: Binding(
+                get: { viewModel.settings.voipAecMode },
+                set: { mode in viewModel.updateSettings { $0.voipAecMode = mode } }
+            )) {
+                Text("Auto").tag(VoipAecMode.autoByRoute)
+                Text("Force AEC").tag(VoipAecMode.forceOn)
+                Text("Bypass").tag(VoipAecMode.forceOff)
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                Toggle("Audio-Only Saver", isOn: Binding(
+                    get: { voip.audioOnlySaver },
+                    set: { enabled in viewModel.setAudioOnlySaver(enabled) }
+                ))
+                .font(.caption)
+
+                Spacer()
+
+                Button(voip.localRole == .mapCam ? "Switch to Player" : "Join as Map Cam") {
+                    viewModel.toggleMapCamRole()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(10)
+        .background(Color.ttTertiaryBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

@@ -57,6 +57,7 @@ import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.ui.screens.AmplifierSection
 import com.tabletalk.app.ui.screens.EqualizerSection
 import com.tabletalk.app.ui.screens.SharedTableSection
@@ -109,6 +110,14 @@ fun TableToneApp(
     onJoinTable: (String) -> Unit,
     onLeaveTable: () -> Unit,
     onToggleListenerMute: () -> Unit,
+    voipState: VoipMeshUiState = VoipMeshUiState(),
+    onJoinVoiceCall: () -> Unit = {},
+    onLeaveVoiceCall: () -> Unit = {},
+    onToggleLocalMicMute: () -> Unit = {},
+    onToggleAudioOnlySaver: (Boolean) -> Unit = {},
+    onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
+    onTogglePeerLocalMute: (String) -> Unit = {},
+    onToggleMapCamRole: () -> Unit = {},
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
     audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
@@ -359,13 +368,24 @@ fun TableToneApp(
                                 SharedTableSection(
                                     settings = settings,
                                     sharedTable = sharedTable,
+                                    voipState = voipState,
                                     isEngineRunning = telemetry.isRunning,
+                                    voipAecActive = telemetry.voipAecActive,
+                                    aecErleDb = telemetry.aecErleDb,
+                                    headphonesConnected = telemetry.headphonesConnected,
                                     onUpdateSettings = onUpdateSettings,
                                     onHostTable = onHostTable,
                                     onJoinTable = onJoinTable,
                                     onLeaveTable = onLeaveTable,
                                     onToggleEngine = onToggleEngine,
                                     onToggleListenerMute = onToggleListenerMute,
+                                    onJoinVoiceCall = onJoinVoiceCall,
+                                    onLeaveVoiceCall = onLeaveVoiceCall,
+                                    onToggleLocalMicMute = onToggleLocalMicMute,
+                                    onToggleAudioOnlySaver = onToggleAudioOnlySaver,
+                                    onSetPeerVolume = onSetPeerVolume,
+                                    onTogglePeerLocalMute = onTogglePeerLocalMute,
+                                    onToggleMapCamRole = onToggleMapCamRole,
                                     onShareInvite = onShareInvite,
                                 )
                             }
@@ -435,13 +455,24 @@ fun TableToneApp(
                                 SharedTableSection(
                                     settings = settings,
                                     sharedTable = sharedTable,
+                                    voipState = voipState,
                                     isEngineRunning = telemetry.isRunning,
+                                    voipAecActive = telemetry.voipAecActive,
+                                    aecErleDb = telemetry.aecErleDb,
+                                    headphonesConnected = telemetry.headphonesConnected,
                                     onUpdateSettings = onUpdateSettings,
                                     onHostTable = onHostTable,
                                     onJoinTable = onJoinTable,
                                     onLeaveTable = onLeaveTable,
                                     onToggleEngine = onToggleEngine,
                                     onToggleListenerMute = onToggleListenerMute,
+                                    onJoinVoiceCall = onJoinVoiceCall,
+                                    onLeaveVoiceCall = onLeaveVoiceCall,
+                                    onToggleLocalMicMute = onToggleLocalMicMute,
+                                    onToggleAudioOnlySaver = onToggleAudioOnlySaver,
+                                    onSetPeerVolume = onSetPeerVolume,
+                                    onTogglePeerLocalMute = onTogglePeerLocalMute,
+                                    onToggleMapCamRole = onToggleMapCamRole,
                                     onShareInvite = onShareInvite,
                                 )
                             }
@@ -512,13 +543,24 @@ fun TableToneApp(
                             TableToneTab.SHARED_TABLE -> SharedTableSection(
                                 settings = settings,
                                 sharedTable = sharedTable,
+                                voipState = voipState,
                                 isEngineRunning = telemetry.isRunning,
+                                voipAecActive = telemetry.voipAecActive,
+                                aecErleDb = telemetry.aecErleDb,
+                                headphonesConnected = telemetry.headphonesConnected,
                                 onUpdateSettings = onUpdateSettings,
                                 onHostTable = onHostTable,
                                 onJoinTable = onJoinTable,
                                 onLeaveTable = onLeaveTable,
                                 onToggleEngine = onToggleEngine,
                                 onToggleListenerMute = onToggleListenerMute,
+                                onJoinVoiceCall = onJoinVoiceCall,
+                                onLeaveVoiceCall = onLeaveVoiceCall,
+                                onToggleLocalMicMute = onToggleLocalMicMute,
+                                onToggleAudioOnlySaver = onToggleAudioOnlySaver,
+                                onSetPeerVolume = onSetPeerVolume,
+                                onTogglePeerLocalMute = onTogglePeerLocalMute,
+                                onToggleMapCamRole = onToggleMapCamRole,
                                 onShareInvite = onShareInvite,
                             )
                             TableToneTab.TABLETOP_BT -> TabletopGuideSection(

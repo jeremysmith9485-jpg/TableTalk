@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
             val settings by vm.settings.collectAsState()
             val telemetry by vm.telemetry.collectAsState()
             val sharedTable by vm.sharedTable.collectAsState()
+            val voipState by vm.voipState.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -155,6 +156,16 @@ class MainActivity : ComponentActivity() {
                     onJoinTable = vm::joinSharedTable,
                     onLeaveTable = vm::leaveSharedTable,
                     onToggleListenerMute = vm::toggleListenerMute,
+                    voipState = voipState,
+                    onJoinVoiceCall = {
+                        runWithPermissions(needsMic = true) { vm.joinVoiceCall() }
+                    },
+                    onLeaveVoiceCall = vm::leaveVoiceCall,
+                    onToggleLocalMicMute = vm::toggleLocalMicMute,
+                    onToggleAudioOnlySaver = vm::setAudioOnlySaver,
+                    onSetPeerVolume = vm::setPeerVolume,
+                    onTogglePeerLocalMute = vm::togglePeerLocalMute,
+                    onToggleMapCamRole = vm::toggleMapCamRole,
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
                     onShareInvite = { roomCode, inviteUrl ->
