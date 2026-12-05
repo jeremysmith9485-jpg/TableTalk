@@ -1,7 +1,12 @@
 import SwiftUI
 
 struct ContentView: View {
+    private enum RootTab: Hashable {
+        case amplifier, equalizer, sharedTable, sheets, tabletop
+    }
+
     @ObservedObject var viewModel: TableTalkViewModel
+    @State private var selectedTab: RootTab = .amplifier
 
     private var versionLabel: String {
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.1"
@@ -22,33 +27,45 @@ struct ContentView: View {
                     .background(Color.red.opacity(0.9))
             }
 
-            TabView {
-                AmplifierView(viewModel: viewModel)
-                    .tabItem {
-                        Label("Amplifier", systemImage: "waveform")
-                    }
+            ZStack {
+                TabView(selection: $selectedTab) {
+                    AmplifierView(viewModel: viewModel)
+                        .tabItem {
+                            Label("Amplifier", systemImage: "waveform")
+                        }
+                        .tag(RootTab.amplifier)
 
-                EqualizerView(viewModel: viewModel)
-                    .tabItem {
-                        Label("Vocal EQ", systemImage: "slider.vertical.3")
-                    }
+                    EqualizerView(viewModel: viewModel)
+                        .tabItem {
+                            Label("Vocal EQ", systemImage: "slider.vertical.3")
+                        }
+                        .tag(RootTab.equalizer)
 
-                SharedTableView(viewModel: viewModel)
-                    .tabItem {
-                        Label("Shared Table", systemImage: "person.2.wave.2")
-                    }
+                    SharedTableView(viewModel: viewModel)
+                        .tabItem {
+                            Label("Shared Table", systemImage: "person.2.wave.2")
+                        }
+                        .tag(RootTab.sharedTable)
 
-                SheetScannerView(viewModel: viewModel)
-                    .tabItem {
-                        Label("Sheets", systemImage: "doc.text.viewfinder")
-                    }
+                    SheetScannerView(viewModel: viewModel)
+                        .tabItem {
+                            Label("Sheets", systemImage: "doc.text.viewfinder")
+                        }
+                        .tag(RootTab.sheets)
 
-                TabletopGuideView(viewModel: viewModel)
-                    .tabItem {
-                        Label("Tabletop", systemImage: "headphones")
-                    }
+                    TabletopGuideView(viewModel: viewModel)
+                        .tabItem {
+                            Label("Tabletop", systemImage: "headphones")
+                        }
+                        .tag(RootTab.tabletop)
+                }
+                .tint(.teal)
+
+                FloatingSheetOverlay(
+                    viewModel: viewModel,
+                    onExpandFullScreen: { selectedTab = .sheets }
+                )
             }
-            .tint(.teal)
         }
         .preferredColorScheme(viewModel.settings.darkThemeMode ? .dark : nil)
     }

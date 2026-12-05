@@ -82,6 +82,21 @@ struct SheetCanvasView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(ink.strokes.isEmpty && ink.stamps.isEmpty)
+
+                    Button {
+                        let crop = FloatingMiniSheetEngine.captureZoomCrop(
+                            transform: viewportTransform,
+                            viewportW: max(1, viewportSize.width),
+                            viewportH: max(1, viewportSize.height),
+                            pageAspect: pageAspect
+                        )
+                        viewModel.pinActivePageToMiniSheet(crop: crop)
+                    } label: {
+                        Label("Pin Mini-Sheet", systemImage: "pin.fill")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
                 }
             }
 
@@ -383,6 +398,16 @@ struct SheetCanvasView: View {
                 viewportTransform = .fit
                 draftStroke = nil
                 eraserCursorNorm = nil
+            }
+            .onChange(of: viewModel.restoredZoomCropSeq) { _ in
+                if let crop = viewModel.restoredZoomCrop {
+                    viewportTransform = FloatingMiniSheetEngine.transformForZoomCrop(
+                        crop: crop,
+                        viewportW: max(1, viewportSize.width),
+                        viewportH: max(1, viewportSize.height),
+                        pageAspect: pageAspect
+                    )
+                }
             }
 
             // Quick bottom page strip: Page 1 · Page 2 · + Add Page

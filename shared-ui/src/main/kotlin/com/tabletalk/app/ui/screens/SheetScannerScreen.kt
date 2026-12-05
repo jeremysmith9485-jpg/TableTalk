@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -52,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,11 +78,16 @@ import androidx.compose.ui.unit.sp
 import com.tabletalk.app.model.CharacterSheetDoc
 import com.tabletalk.app.model.CharacterSheetLibrary
 import com.tabletalk.app.model.CharacterSheetPage
+import com.tabletalk.app.model.NotesWorkspaceState
+import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.SheetCanvasToolbarState
 import com.tabletalk.app.model.SheetInkPage
+import com.tabletalk.app.model.SheetNotesPaneMode
 import com.tabletalk.app.model.SheetQuadDefaults
 import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.network.VideoFrameSnapshot
+import com.tabletalk.app.ui.components.NotesWorkspace
+import com.tabletalk.app.ui.components.NotesWorkspaceActions
 import com.tabletalk.app.ui.components.SegmentedSelector
 import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.components.SheetCanvasView
@@ -133,63 +141,135 @@ fun SheetScannerSection(
     activeInkPage: SheetInkPage = SheetInkPage(""),
     sheetToolbarState: SheetCanvasToolbarState = SheetCanvasToolbarState(),
     sheetCanvasActions: SheetCanvasActions = SheetCanvasActions(),
+    useSplitView: Boolean = false,
+    notesState: NotesWorkspaceState = NotesWorkspaceState(),
+    notesActions: NotesWorkspaceActions = NotesWorkspaceActions(),
+    onPinMiniSheet: (SavedZoomCrop) -> Unit = {},
+    restoredZoomCrop: SavedZoomCrop? = null,
+    restoredZoomCropSeq: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CharacterSheetDoc?>(null) }
+    var compactPaneMode by rememberSaveable { mutableStateOf(SheetNotesPaneMode.SHEET) }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (scannerDraft != null) {
-            ScannerKeystoneEditorCard(
-                draft = scannerDraft,
-                previewFrame = draftPreviewFrame,
-                isProcessing = isProcessing,
-                frameToImageBitmap = frameToImageBitmap,
-                actions = actions,
-            )
-        } else {
-            CharacterRosterCard(
-                library = library,
-                onSelectCharacter = actions.onSelectCharacter,
-                onOpenCreate = { showCreateDialog = true },
-                onOpenRename = { ch -> renameTarget = ch },
-                onDeleteCharacter = actions.onDeleteCharacter,
-            )
-
-            ImportActionsCard(
-                activeCharacter = library.activeCharacter,
-                liveCameraOpen = liveCameraOpen,
-                isProcessing = isProcessing,
-                statusMessage = library.statusMessage,
-                actions = actions,
-            )
-
-            if (liveCameraOpen) {
-                LiveSheetCameraCard(
-                    liveCameraFrame = liveCameraFrame,
+    val sheetColumnContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (scannerDraft != null) {
+                ScannerKeystoneEditorCard(
+                    draft = scannerDraft,
+                    previewFrame = draftPreviewFrame,
+                    isProcessing = isProcessing,
                     frameToImageBitmap = frameToImageBitmap,
-                    onCapture = actions.onCaptureLiveCameraFrame,
-                    onClose = { actions.onSetLiveCameraOpen(false) },
+                    actions = actions,
+                )
+            } else {
+                CharacterRosterCard(
+                    library = library,
+                    onSelectCharacter = actions.onSelectCharacter,
+                    onOpenCreate = { showCreateDialog = true },
+                    onOpenRename = { ch -> renameTarget = ch },
+                    onDeleteCharacter = actions.onDeleteCharacter,
+                )
+
+                ImportActionsCard(
+                    activeCharacter = library.activeCharacter,
+                    liveCameraOpen = liveCameraOpen,
+                    isProcessing = isProcessing,
+                    statusMessage = library.statusMessage,
+                    actions = actions,
+                )
+
+                if (liveCameraOpen) {
+                    LiveSheetCameraCard(
+                        liveCameraFrame = liveCameraFrame,
+                        frameToImageBitmap = frameToImageBitmap,
+                        onCapture = actions.onCaptureLiveCameraFrame,
+                        onClose = { actions.onSetLiveCameraOpen(false) },
+                    )
+                }
+
+                CharacterPagesCard(
+                    activeCharacter = library.activeCharacter,
+                    activePage = library.activePage,
+                    activeInkPage = activeInkPage,
+                    toolbarState = sheetToolbarState,
+                    canvasActions = sheetCanvasActions,
+                    loadPageImageBitmap = loadPageImageBitmap,
+                    onSelectPage = actions.onSelectPage,
+                    onReorderPage = actions.onReorderPage,
+                    onDeletePage = actions.onDeletePage,
+                    onAddPageCamera = { actions.onSetLiveCameraOpen(true) },
+                    onAddPageImport = actions.onRequestImportPhotoOrPdf,
+                    onPinMiniSheet = onPinMiniSheet,
+                    restoredZoomCrop = restoredZoomCrop,
+                    restoredZoomCropSeq = restoredZoomCropSeq,
+                )
+            }
+        }
+    }
+
+    if (useSplitView) {
+        Row(
+            modifier = modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1.15f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                sheetColumnContent()
+            }
+            Column(
+                modifier = Modifier
+                    .weight(0.85f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                NotesWorkspace(
+                    state = notesState,
+                    actions = notesActions,
+                )
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Workspace",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary,
+                )
+                SegmentedSelector(
+                    options = SheetNotesPaneMode.entries,
+                    selected = compactPaneMode,
+                    labelProvider = { it.label },
+                    onSelect = { compactPaneMode = it },
                 )
             }
 
-            CharacterPagesCard(
-                activeCharacter = library.activeCharacter,
-                activePage = library.activePage,
-                activeInkPage = activeInkPage,
-                toolbarState = sheetToolbarState,
-                canvasActions = sheetCanvasActions,
-                loadPageImageBitmap = loadPageImageBitmap,
-                onSelectPage = actions.onSelectPage,
-                onReorderPage = actions.onReorderPage,
-                onDeletePage = actions.onDeletePage,
-                onAddPageCamera = { actions.onSetLiveCameraOpen(true) },
-                onAddPageImport = actions.onRequestImportPhotoOrPdf,
-            )
+            if (compactPaneMode == SheetNotesPaneMode.SHEET) {
+                sheetColumnContent()
+            } else {
+                NotesWorkspace(
+                    state = notesState,
+                    actions = notesActions,
+                )
+            }
         }
     }
 
@@ -990,6 +1070,9 @@ private fun CharacterPagesCard(
     onDeletePage: (characterId: String, pageId: String) -> Unit,
     onAddPageCamera: () -> Unit,
     onAddPageImport: () -> Unit,
+    onPinMiniSheet: (SavedZoomCrop) -> Unit,
+    restoredZoomCrop: SavedZoomCrop?,
+    restoredZoomCropSeq: Int,
 ) {
     val palette = LocalTableTonePalette.current
 
@@ -1058,6 +1141,9 @@ private fun CharacterPagesCard(
                 onDeletePage = { pageId -> onDeletePage(activeCharacter.id, pageId) },
                 onAddPageCamera = onAddPageCamera,
                 onAddPageImport = onAddPageImport,
+                onPinMiniSheet = onPinMiniSheet,
+                restoredZoomCrop = restoredZoomCrop,
+                restoredZoomCropSeq = restoredZoomCropSeq,
             )
         }
     }

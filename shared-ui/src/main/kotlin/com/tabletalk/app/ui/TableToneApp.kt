@@ -3,6 +3,7 @@ package com.tabletalk.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,6 +43,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,11 +62,15 @@ import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.CharacterSheetLibrary
 import com.tabletalk.app.model.CharacterSheetPage
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.FloatingMiniSheetEngine
+import com.tabletalk.app.model.FloatingMiniSheetState
 import com.tabletalk.app.model.GridCell
 import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
+import com.tabletalk.app.model.NotesWorkspaceState
+import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.SheetCanvasToolbarState
 import com.tabletalk.app.model.SheetInkPage
@@ -73,7 +81,10 @@ import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.screens.AmplifierSection
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.app.ui.components.FloatingMiniSheetActions
+import com.tabletalk.app.ui.components.FloatingSheetOverlay
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.components.NotesWorkspaceActions
 import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.screens.EqualizerSection
 import com.tabletalk.app.ui.screens.SharedTableSection
@@ -174,6 +185,14 @@ fun TableToneApp(
     activeSheetInkPage: SheetInkPage = SheetInkPage(""),
     sheetToolbarState: SheetCanvasToolbarState = SheetCanvasToolbarState(),
     sheetCanvasActions: SheetCanvasActions = SheetCanvasActions(),
+    notesState: NotesWorkspaceState = NotesWorkspaceState(),
+    notesActions: NotesWorkspaceActions = NotesWorkspaceActions(),
+    floatingMiniSheet: FloatingMiniSheetState = FloatingMiniSheetState(),
+    pinnedSheetInkPage: SheetInkPage = SheetInkPage(""),
+    floatingMiniSheetActions: FloatingMiniSheetActions = FloatingMiniSheetActions(),
+    onPinMiniSheet: (SavedZoomCrop) -> Unit = {},
+    restoredZoomCrop: SavedZoomCrop? = null,
+    restoredZoomCropSeq: Int = 0,
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
     audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
@@ -195,6 +214,10 @@ fun TableToneApp(
             .fillMaxSize()
             .background(palette.pageBg),
     ) {
+        val density = LocalDensity.current
+        val containerWPx = with(density) { maxWidth.toPx() }
+        val containerHPx = with(density) { maxHeight.toPx() }
+        val useSplitSheetNotes = FloatingMiniSheetEngine.shouldUseSplitView(maxWidth.value, maxHeight.value)
         val layoutClass = OboeBackendFormatter.classifyTabletLayout(maxWidth.value, maxHeight.value)
         val isWideTablet = layoutClass == TableLayoutClass.WIDE_THREE_COL
         val isMediumTablet = layoutClass == TableLayoutClass.MEDIUM_TWO_COL
@@ -388,12 +411,11 @@ fun TableToneApp(
                             }
                         }
                         WideTabletMode.SHEETS -> {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(innerPadding)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(20.dp),
+                                    .padding(18.dp),
                             ) {
                                 SheetScannerSection(
                                     library = sheetLibrary,
@@ -408,6 +430,12 @@ fun TableToneApp(
                                     activeInkPage = activeSheetInkPage,
                                     sheetToolbarState = sheetToolbarState,
                                     sheetCanvasActions = sheetCanvasActions,
+                                    useSplitView = true,
+                                    notesState = notesState,
+                                    notesActions = notesActions,
+                                    onPinMiniSheet = onPinMiniSheet,
+                                    restoredZoomCrop = restoredZoomCrop,
+                                    restoredZoomCropSeq = restoredZoomCropSeq,
                                 )
                             }
                         }
@@ -618,12 +646,11 @@ fun TableToneApp(
                             }
                         }
                         MediumTabletMode.SHEETS -> {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(innerPadding)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(16.dp),
+                                    .padding(14.dp),
                             ) {
                                 SheetScannerSection(
                                     library = sheetLibrary,
@@ -638,6 +665,12 @@ fun TableToneApp(
                                     activeInkPage = activeSheetInkPage,
                                     sheetToolbarState = sheetToolbarState,
                                     sheetCanvasActions = sheetCanvasActions,
+                                    useSplitView = true,
+                                    notesState = notesState,
+                                    notesActions = notesActions,
+                                    onPinMiniSheet = onPinMiniSheet,
+                                    restoredZoomCrop = restoredZoomCrop,
+                                    restoredZoomCropSeq = restoredZoomCropSeq,
                                 )
                             }
                         }
@@ -760,6 +793,12 @@ fun TableToneApp(
                                 activeInkPage = activeSheetInkPage,
                                 sheetToolbarState = sheetToolbarState,
                                 sheetCanvasActions = sheetCanvasActions,
+                                useSplitView = useSplitSheetNotes,
+                                notesState = notesState,
+                                notesActions = notesActions,
+                                onPinMiniSheet = onPinMiniSheet,
+                                restoredZoomCrop = restoredZoomCrop,
+                                restoredZoomCropSeq = restoredZoomCropSeq,
                             )
                             TableToneTab.TABLETOP_BT -> TabletopGuideSection(
                                 settings = settings,
@@ -780,5 +819,33 @@ fun TableToneApp(
                 }
             }
         }
+
+        // Root-mounted Floating Quick-Reference Mini-Sheet floating cleanly over any active tab.
+        val pinnedChar = sheetLibrary.characters.firstOrNull { it.id == floatingMiniSheet.characterId }
+        val pinnedPage = pinnedChar?.pages?.firstOrNull { it.id == floatingMiniSheet.pageId }
+        val pinnedBitmap = remember(pinnedChar?.id, pinnedPage?.id, pinnedPage?.pngFileName) {
+            if (pinnedChar != null && pinnedPage != null) {
+                loadSheetPageBitmap(pinnedChar.id, pinnedPage)
+            } else {
+                null
+            }
+        }
+        FloatingSheetOverlay(
+            miniState = floatingMiniSheet,
+            pinnedPage = pinnedPage,
+            pinnedBitmap = pinnedBitmap,
+            pinnedInk = pinnedSheetInkPage,
+            toolbarState = sheetToolbarState,
+            containerWidthPx = containerWPx,
+            containerHeightPx = containerHPx,
+            actions = floatingMiniSheetActions.copy(
+                onExpandFullScreen = {
+                    selectedTab = TableToneTab.SHEETS
+                    mediumMode = MediumTabletMode.SHEETS
+                    wideMode = WideTabletMode.SHEETS
+                    floatingMiniSheetActions.onExpandFullScreen()
+                },
+            ),
+        )
     }
 }

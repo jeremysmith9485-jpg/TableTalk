@@ -1,12 +1,16 @@
 package com.tabletalk.desktop.ui
 
 import com.tabletalk.app.data.CharacterSheetStore
+import com.tabletalk.app.data.NotesStore
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
+import com.tabletalk.app.model.CharacterSheetDoc
 import com.tabletalk.app.model.CharacterSheetLibrary
 import com.tabletalk.app.model.CharacterSheetPage
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.FloatingMiniSheetEngine
+import com.tabletalk.app.model.FloatingMiniSheetState
 import com.tabletalk.app.model.GridCell
 import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
@@ -15,9 +19,11 @@ import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.MapSnapshotRenderer
 import com.tabletalk.app.model.MapTool
 import com.tabletalk.app.model.NormalizedPoint
+import com.tabletalk.app.model.NotesWorkspaceState
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.RoomPermissions
+import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.ScannerQueueItem
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.SheetCanvasToolbarState
@@ -125,6 +131,28 @@ class DesktopViewModel(
     private var sheetPreviewJob: Job? = null
     private var sheetEraseSnapshot: SheetInkPage? = null
     private var sheetEraseMutated: Boolean = false
+
+    val notesStore = NotesStore(NotesStore.defaultDesktopRootDir())
+    private val noteSketchHistory = SheetInkHistory()
+    private val _notesState = MutableStateFlow(notesStore.loadWorkspace())
+    val notesState: StateFlow<NotesWorkspaceState> = _notesState.asStateFlow()
+    private var noteEraseSnapshot: SheetInkPage? = null
+    private var noteEraseMutated: Boolean = false
+
+    private val _floatingMiniSheet = MutableStateFlow(FloatingMiniSheetState())
+    val floatingMiniSheet: StateFlow<FloatingMiniSheetState> = _floatingMiniSheet.asStateFlow()
+
+    private val _pinnedSheetInkPage = MutableStateFlow(SheetInkPage(""))
+    val pinnedSheetInkPage: StateFlow<SheetInkPage> = _pinnedSheetInkPage.asStateFlow()
+
+    private val _restoredZoomCrop = MutableStateFlow<SavedZoomCrop?>(null)
+    val restoredZoomCrop: StateFlow<SavedZoomCrop?> = _restoredZoomCrop.asStateFlow()
+
+    private val _restoredZoomCropSeq = MutableStateFlow(0)
+    val restoredZoomCropSeq: StateFlow<Int> = _restoredZoomCropSeq.asStateFlow()
+
+    private var pinnedEraseSnapshot: SheetInkPage? = null
+    private var pinnedEraseMutated: Boolean = false
 
     init {
         engine.sharedTableClient.voipSignalingListener = voipCoordinator
@@ -903,9 +931,23 @@ class DesktopViewModel(
         } else {
             SheetInkPage("")
         }
+        val mini = _floatingMiniSheet.value
+        val pinnedChar = lib.characters.firstOrNull { it.id == mini.characterId }
+        val pinnedPage = pinnedChar?.pages?.firstOrNull { it.id == mini.pageId }
+        val pinnedInk = if (pinnedChar != null && pinnedPage != null) {
+            withContext(Dispatchers.IO) { characterSheetStore.loadInkPage(pinnedChar.id, pinnedPage) }
+        } else {
+            SheetInkPage("")
+        }
         withContext(Dispatchers.Main.immediate) {
             _sheetLibrary.value = lib
             _activeSheetInkPage.value = loadedInk
+            if (mini.isPinned && (pinnedChar == null || pinnedPage == null)) {
+                _floatingMiniSheet.value = mini.copy(isPinned = false)
+                _pinnedSheetInkPage.value = SheetInkPage("")
+            } else {
+                _pinnedSheetInkPage.value = pinnedInk
+            }
             refreshSheetToolbarHistoryFlags()
         }
     }
@@ -957,6 +999,9 @@ class DesktopViewModel(
             updatedAtMs = System.currentTimeMillis(),
         )
         _activeSheetInkPage.value = after
+        if (_floatingMiniSheet.value.isPinned && _floatingMiniSheet.value.pageId == pg.id) {
+            _pinnedSheetInkPage.value = after
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(ch.id, pg, after)
     }
@@ -978,6 +1023,9 @@ class DesktopViewModel(
                 sheetEraseMutated = true
             }
             _activeSheetInkPage.value = next
+            if (_floatingMiniSheet.value.isPinned && _floatingMiniSheet.value.pageId == pg.id) {
+                _pinnedSheetInkPage.value = next
+            }
             refreshSheetToolbarHistoryFlags()
         }
     }
@@ -1002,6 +1050,9 @@ class DesktopViewModel(
             updatedAtMs = System.currentTimeMillis(),
         )
         _activeSheetInkPage.value = after
+        if (_floatingMiniSheet.value.isPinned && _floatingMiniSheet.value.pageId == pg.id) {
+            _pinnedSheetInkPage.value = after
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(ch.id, pg, after)
     }
@@ -1012,6 +1063,9 @@ class DesktopViewModel(
         val current = _activeSheetInkPage.value
         val prev = sheetInkHistory.undo(current) ?: return
         _activeSheetInkPage.value = prev
+        if (_floatingMiniSheet.value.isPinned && _floatingMiniSheet.value.pageId == pg.id) {
+            _pinnedSheetInkPage.value = prev
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(ch.id, pg, prev)
     }
@@ -1022,6 +1076,9 @@ class DesktopViewModel(
         val current = _activeSheetInkPage.value
         val next = sheetInkHistory.redo(current) ?: return
         _activeSheetInkPage.value = next
+        if (_floatingMiniSheet.value.isPinned && _floatingMiniSheet.value.pageId == pg.id) {
+            _pinnedSheetInkPage.value = next
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(ch.id, pg, next)
     }
@@ -1034,8 +1091,327 @@ class DesktopViewModel(
         sheetInkHistory.pushUndo(current)
         val cleared = SheetInkPage(pageId = pg.id, updatedAtMs = System.currentTimeMillis())
         _activeSheetInkPage.value = cleared
+        if (_floatingMiniSheet.value.isPinned && _floatingMiniSheet.value.pageId == pg.id) {
+            _pinnedSheetInkPage.value = cleared
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(ch.id, pg, cleared)
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 4.3 — Tabbed Notes Workspace & Floating Quick-Reference Mini-Sheet
+    // -------------------------------------------------------------------------
+
+    private fun refreshNoteSketchHistoryFlags(state: NotesWorkspaceState = _notesState.value) {
+        val activeId = state.activeNote?.id.orEmpty()
+        _notesState.value = state.copy(
+            canUndoSketch = noteSketchHistory.canUndo(activeId),
+            canRedoSketch = noteSketchHistory.canRedo(activeId),
+        )
+    }
+
+    fun selectNoteTab(noteId: String) {
+        val prev = _notesState.value
+        scope.launch(Dispatchers.IO) {
+            val loaded = notesStore.selectNote(noteId)
+            withContext(Dispatchers.Main.immediate) {
+                refreshNoteSketchHistoryFlags(
+                    loaded.copy(
+                        searchQuery = prev.searchQuery,
+                        sketchTool = prev.sketchTool,
+                        sketchPenColorArgb = prev.sketchPenColorArgb,
+                        sketchHighlighterColorArgb = prev.sketchHighlighterColorArgb,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun createNoteTab(title: String) {
+        val prev = _notesState.value
+        scope.launch(Dispatchers.IO) {
+            val loaded = notesStore.createNote(title)
+            withContext(Dispatchers.Main.immediate) {
+                refreshNoteSketchHistoryFlags(
+                    loaded.copy(
+                        searchQuery = prev.searchQuery,
+                        sketchTool = prev.sketchTool,
+                        sketchPenColorArgb = prev.sketchPenColorArgb,
+                        sketchHighlighterColorArgb = prev.sketchHighlighterColorArgb,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun renameNoteTab(noteId: String, newTitle: String) {
+        val prev = _notesState.value
+        scope.launch(Dispatchers.IO) {
+            val loaded = notesStore.renameNote(noteId, newTitle)
+            withContext(Dispatchers.Main.immediate) {
+                refreshNoteSketchHistoryFlags(
+                    loaded.copy(
+                        searchQuery = prev.searchQuery,
+                        sketchTool = prev.sketchTool,
+                        sketchPenColorArgb = prev.sketchPenColorArgb,
+                        sketchHighlighterColorArgb = prev.sketchHighlighterColorArgb,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun deleteNoteTab(noteId: String) {
+        noteSketchHistory.clearPage(noteId)
+        val prev = _notesState.value
+        scope.launch(Dispatchers.IO) {
+            val loaded = notesStore.deleteNote(noteId)
+            withContext(Dispatchers.Main.immediate) {
+                refreshNoteSketchHistoryFlags(
+                    loaded.copy(
+                        searchQuery = prev.searchQuery,
+                        sketchTool = prev.sketchTool,
+                        sketchPenColorArgb = prev.sketchPenColorArgb,
+                        sketchHighlighterColorArgb = prev.sketchHighlighterColorArgb,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun updateNoteBody(noteId: String, bodyText: String) {
+        val next = _notesState.value.copy(
+            notes = _notesState.value.notes.map { n ->
+                if (n.id == noteId) n.copy(bodyText = bodyText, updatedAtMs = System.currentTimeMillis()) else n
+            },
+        )
+        _notesState.value = next
+        scope.launch(Dispatchers.IO) {
+            notesStore.updateNoteBody(noteId, bodyText)
+        }
+    }
+
+    fun updateNotesSearch(query: String) {
+        _notesState.value = _notesState.value.copy(searchQuery = query)
+    }
+
+    fun setNoteSketchMode(noteId: String, sketchMode: Boolean) {
+        val next = _notesState.value.copy(
+            notes = _notesState.value.notes.map { n ->
+                if (n.id == noteId) n.copy(sketchMode = sketchMode) else n
+            },
+        )
+        _notesState.value = next
+        scope.launch(Dispatchers.IO) {
+            notesStore.setSketchMode(noteId, sketchMode)
+        }
+    }
+
+    fun selectNoteSketchTool(tool: SheetInkTool) {
+        _notesState.value = _notesState.value.copy(sketchTool = tool)
+    }
+
+    fun selectNoteSketchPenColor(argb: Long) {
+        _notesState.value = _notesState.value.copy(sketchPenColorArgb = argb)
+    }
+
+    fun selectNoteSketchHighlighterColor(argb: Long) {
+        _notesState.value = _notesState.value.copy(sketchHighlighterColorArgb = argb)
+    }
+
+    fun commitNoteSketchStroke(noteId: String, stroke: SheetInkStroke) {
+        val cur = _notesState.value
+        val note = cur.notes.firstOrNull { it.id == noteId } ?: return
+        val beforeInk = note.sketchInk.let { if (it.pageId == noteId) it else it.copy(pageId = noteId) }
+        noteSketchHistory.pushUndo(beforeInk)
+        val afterInk = beforeInk.copy(strokes = beforeInk.strokes + stroke, updatedAtMs = System.currentTimeMillis())
+        val nextState = cur.copy(notes = cur.notes.map { n -> if (n.id == noteId) n.copy(sketchInk = afterInk) else n })
+        refreshNoteSketchHistoryFlags(nextState)
+        scope.launch(Dispatchers.IO) { notesStore.saveNoteSketch(noteId, afterInk) }
+    }
+
+    fun beginNoteSketchErase(noteId: String) {
+        val note = _notesState.value.notes.firstOrNull { it.id == noteId } ?: return
+        noteEraseSnapshot = note.sketchInk.let { if (it.pageId == noteId) it else it.copy(pageId = noteId) }
+        noteEraseMutated = false
+    }
+
+    fun eraseNoteSketchAt(noteId: String, pt: NormalizedPoint, radiusNorm: Float, aspect: Float) {
+        val cur = _notesState.value
+        val note = cur.notes.firstOrNull { it.id == noteId } ?: return
+        val ink = note.sketchInk.let { if (it.pageId == noteId) it else it.copy(pageId = noteId) }
+        val nextInk = SheetInkEngine.eraseAt(ink, pt, radiusNorm, aspect)
+        if (nextInk !== ink) {
+            if (!noteEraseMutated) {
+                noteEraseSnapshot?.let(noteSketchHistory::pushUndo)
+                noteEraseMutated = true
+            }
+            val nextState = cur.copy(notes = cur.notes.map { n -> if (n.id == noteId) n.copy(sketchInk = nextInk) else n })
+            refreshNoteSketchHistoryFlags(nextState)
+        }
+    }
+
+    fun endNoteSketchErase(noteId: String) {
+        val ink = _notesState.value.notes.firstOrNull { it.id == noteId }?.sketchInk
+        if (noteEraseMutated && ink != null) {
+            scope.launch(Dispatchers.IO) { notesStore.saveNoteSketch(noteId, ink) }
+        }
+        noteEraseSnapshot = null
+        noteEraseMutated = false
+    }
+
+    fun undoNoteSketch(noteId: String) {
+        val cur = _notesState.value
+        val note = cur.notes.firstOrNull { it.id == noteId } ?: return
+        val ink = note.sketchInk.let { if (it.pageId == noteId) it else it.copy(pageId = noteId) }
+        val prevInk = noteSketchHistory.undo(ink) ?: return
+        val nextState = cur.copy(notes = cur.notes.map { n -> if (n.id == noteId) n.copy(sketchInk = prevInk) else n })
+        refreshNoteSketchHistoryFlags(nextState)
+        scope.launch(Dispatchers.IO) { notesStore.saveNoteSketch(noteId, prevInk) }
+    }
+
+    fun redoNoteSketch(noteId: String) {
+        val cur = _notesState.value
+        val note = cur.notes.firstOrNull { it.id == noteId } ?: return
+        val ink = note.sketchInk.let { if (it.pageId == noteId) it else it.copy(pageId = noteId) }
+        val nextInk = noteSketchHistory.redo(ink) ?: return
+        val nextState = cur.copy(notes = cur.notes.map { n -> if (n.id == noteId) n.copy(sketchInk = nextInk) else n })
+        refreshNoteSketchHistoryFlags(nextState)
+        scope.launch(Dispatchers.IO) { notesStore.saveNoteSketch(noteId, nextInk) }
+    }
+
+    fun clearNoteSketch(noteId: String) {
+        val cur = _notesState.value
+        val note = cur.notes.firstOrNull { it.id == noteId } ?: return
+        val ink = note.sketchInk.let { if (it.pageId == noteId) it else it.copy(pageId = noteId) }
+        if (ink.strokes.isEmpty() && ink.stamps.isEmpty()) return
+        noteSketchHistory.pushUndo(ink)
+        val cleared = SheetInkPage(pageId = noteId, updatedAtMs = System.currentTimeMillis())
+        val nextState = cur.copy(notes = cur.notes.map { n -> if (n.id == noteId) n.copy(sketchInk = cleared) else n })
+        refreshNoteSketchHistoryFlags(nextState)
+        scope.launch(Dispatchers.IO) { notesStore.saveNoteSketch(noteId, cleared) }
+    }
+
+    fun pinActivePageToMiniSheet(crop: SavedZoomCrop) {
+        val ch = _sheetLibrary.value.activeCharacter ?: return
+        val pg = _sheetLibrary.value.activePage ?: return
+        _floatingMiniSheet.value = FloatingMiniSheetEngine.pinPage(
+            existing = _floatingMiniSheet.value,
+            characterId = ch.id,
+            pageId = pg.id,
+            pageTitle = "${ch.characterName} · ${pg.title}",
+            crop = crop,
+        )
+        _pinnedSheetInkPage.value = if (_activeSheetInkPage.value.pageId == pg.id) {
+            _activeSheetInkPage.value
+        } else {
+            characterSheetStore.loadInkPage(ch.id, pg)
+        }
+    }
+
+    fun updateFloatingMiniSheet(next: FloatingMiniSheetState) {
+        _floatingMiniSheet.value = next
+    }
+
+    fun toggleFloatingMiniSheetCollapsed(collapsed: Boolean) {
+        _floatingMiniSheet.value = FloatingMiniSheetEngine.setCollapsed(_floatingMiniSheet.value, collapsed)
+    }
+
+    fun toggleFloatingMiniSheetQuickEdit(enabled: Boolean) {
+        _floatingMiniSheet.value = _floatingMiniSheet.value.copy(quickEditInk = enabled)
+    }
+
+    fun unpinFloatingMiniSheet() {
+        _floatingMiniSheet.value = _floatingMiniSheet.value.copy(isPinned = false)
+    }
+
+    fun expandFloatingMiniSheetFullScreen() {
+        val mini = _floatingMiniSheet.value
+        val charId = mini.characterId
+        val pageId = mini.pageId
+        _restoredZoomCrop.value = mini.savedCrop
+        _restoredZoomCropSeq.value = _restoredZoomCropSeq.value + 1
+        _floatingMiniSheet.value = FloatingMiniSheetEngine.setCollapsed(mini, true)
+        if (!charId.isNullOrBlank() && !pageId.isNullOrBlank()) {
+            selectSheetPage(charId, pageId)
+        }
+    }
+
+    private fun resolvePinnedTarget(): Pair<CharacterSheetDoc, CharacterSheetPage>? {
+        val mini = _floatingMiniSheet.value
+        val ch = _sheetLibrary.value.characters.firstOrNull { it.id == mini.characterId } ?: return null
+        val pg = ch.pages.firstOrNull { it.id == mini.pageId } ?: return null
+        return ch to pg
+    }
+
+    fun commitPinnedSheetInkStroke(stroke: SheetInkStroke) {
+        val (ch, pg) = resolvePinnedTarget() ?: return
+        val before = _pinnedSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        sheetInkHistory.pushUndo(before)
+        val after = before.copy(strokes = before.strokes + stroke, updatedAtMs = System.currentTimeMillis())
+        _pinnedSheetInkPage.value = after
+        if (_sheetLibrary.value.activePage?.id == pg.id) _activeSheetInkPage.value = after
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, after)
+    }
+
+    fun beginPinnedEraseSession() {
+        val (_, pg) = resolvePinnedTarget() ?: return
+        pinnedEraseSnapshot = _pinnedSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        pinnedEraseMutated = false
+    }
+
+    fun erasePinnedSheetInkAt(pt: NormalizedPoint, radiusNorm: Float, pageAspect: Float) {
+        val (_, pg) = resolvePinnedTarget() ?: return
+        val current = _pinnedSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        val next = SheetInkEngine.eraseAt(current, pt, radiusNorm, pageAspect)
+        if (next !== current) {
+            if (!pinnedEraseMutated) {
+                pinnedEraseSnapshot?.let(sheetInkHistory::pushUndo)
+                pinnedEraseMutated = true
+            }
+            _pinnedSheetInkPage.value = next
+            if (_sheetLibrary.value.activePage?.id == pg.id) _activeSheetInkPage.value = next
+            refreshSheetToolbarHistoryFlags()
+        }
+    }
+
+    fun endPinnedEraseSession() {
+        val target = resolvePinnedTarget()
+        if (pinnedEraseMutated && target != null && _pinnedSheetInkPage.value.pageId == target.second.id) {
+            persistCurrentInk(target.first.id, target.second, _pinnedSheetInkPage.value)
+        }
+        pinnedEraseSnapshot = null
+        pinnedEraseMutated = false
+    }
+
+    fun placePinnedSheetStamp(stamp: SheetTextStamp) {
+        val (ch, pg) = resolvePinnedTarget() ?: return
+        val before = _pinnedSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        sheetInkHistory.pushUndo(before)
+        val after = before.copy(stamps = before.stamps + stamp, updatedAtMs = System.currentTimeMillis())
+        _pinnedSheetInkPage.value = after
+        if (_sheetLibrary.value.activePage?.id == pg.id) _activeSheetInkPage.value = after
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, after)
+    }
+
+    fun undoPinnedSheetInk() {
+        val (ch, pg) = resolvePinnedTarget() ?: return
+        val prev = sheetInkHistory.undo(_pinnedSheetInkPage.value) ?: return
+        _pinnedSheetInkPage.value = prev
+        if (_sheetLibrary.value.activePage?.id == pg.id) _activeSheetInkPage.value = prev
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, prev)
+    }
+
+    fun redoPinnedSheetInk() {
+        val (ch, pg) = resolvePinnedTarget() ?: return
+        val next = sheetInkHistory.redo(_pinnedSheetInkPage.value) ?: return
+        _pinnedSheetInkPage.value = next
+        if (_sheetLibrary.value.activePage?.id == pg.id) _activeSheetInkPage.value = next
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, next)
     }
 
     fun dispose() {

@@ -25,7 +25,9 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.ui.TableToneApp
+import com.tabletalk.app.ui.components.FloatingMiniSheetActions
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.components.NotesWorkspaceActions
 import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.screens.SheetScannerActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
@@ -122,6 +124,11 @@ fun main() {
             val sheetScannerProcessing by vm.sheetScannerProcessing.collectAsState()
             val activeSheetInkPage by vm.activeSheetInkPage.collectAsState()
             val sheetToolbarState by vm.sheetToolbarState.collectAsState()
+            val notesState by vm.notesState.collectAsState()
+            val floatingMiniSheet by vm.floatingMiniSheet.collectAsState()
+            val pinnedSheetInkPage by vm.pinnedSheetInkPage.collectAsState()
+            val restoredZoomCrop by vm.restoredZoomCrop.collectAsState()
+            val restoredZoomCropSeq by vm.restoredZoomCropSeq.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -342,6 +349,48 @@ fun main() {
                                 onRedo = vm::redoSheetInk,
                                 onClearInk = vm::clearSheetInk,
                             ),
+                            notesState = notesState,
+                            notesActions = NotesWorkspaceActions(
+                                onSelectNote = vm::selectNoteTab,
+                                onCreateNote = vm::createNoteTab,
+                                onRenameNote = vm::renameNoteTab,
+                                onDeleteNote = vm::deleteNoteTab,
+                                onUpdateBody = vm::updateNoteBody,
+                                onUpdateSearch = vm::updateNotesSearch,
+                                onSetSketchMode = vm::setNoteSketchMode,
+                                onSelectSketchTool = vm::selectNoteSketchTool,
+                                onSelectSketchPenColor = vm::selectNoteSketchPenColor,
+                                onSelectSketchHighlighterColor = vm::selectNoteSketchHighlighterColor,
+                                onCommitSketchStroke = vm::commitNoteSketchStroke,
+                                onBeginSketchErase = vm::beginNoteSketchErase,
+                                onEraseSketchAt = vm::eraseNoteSketchAt,
+                                onEndSketchErase = vm::endNoteSketchErase,
+                                onUndoSketch = vm::undoNoteSketch,
+                                onRedoSketch = vm::redoNoteSketch,
+                                onClearSketch = vm::clearNoteSketch,
+                            ),
+                            floatingMiniSheet = floatingMiniSheet,
+                            pinnedSheetInkPage = pinnedSheetInkPage,
+                            floatingMiniSheetActions = FloatingMiniSheetActions(
+                                onToggleCollapse = vm::toggleFloatingMiniSheetCollapsed,
+                                onToggleQuickEdit = vm::toggleFloatingMiniSheetQuickEdit,
+                                onUpdateState = vm::updateFloatingMiniSheet,
+                                onExpandFullScreen = vm::expandFloatingMiniSheetFullScreen,
+                                onUnpin = vm::unpinFloatingMiniSheet,
+                                onCommitStroke = vm::commitPinnedSheetInkStroke,
+                                onBeginEraseSession = vm::beginPinnedEraseSession,
+                                onEraseAt = vm::erasePinnedSheetInkAt,
+                                onEndEraseSession = vm::endPinnedEraseSession,
+                                onPlaceStamp = vm::placePinnedSheetStamp,
+                                onUndo = vm::undoPinnedSheetInk,
+                                onRedo = vm::redoPinnedSheetInk,
+                                onSelectTool = vm::selectSheetTool,
+                                onSelectPenColor = vm::selectSheetPenColor,
+                                onUpdateStampConfig = vm::updateSheetStampConfig,
+                            ),
+                            onPinMiniSheet = vm::pinActivePageToMiniSheet,
+                            restoredZoomCrop = restoredZoomCrop,
+                            restoredZoomCropSeq = restoredZoomCropSeq,
                             appVersionName = "0.2.0",
                             appVersionCode = 12,
                             audioInspectorTitle = "Desktop Native Audio Engine",

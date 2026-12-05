@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `11 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.3` & `4.1`–`4.2` complete**. **Next up:** Phase `4.3`.
+**Overall Progress:** `12 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.3` & `4.1`–`4.3` complete**. **Next up:** Phase `5.1`.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -22,7 +22,7 @@
 | **`3.3`** | Quick-Map & Pointers | **Done** | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
 | **`4.1`** | Sheets, Notes & Mini-Sheet | **Done** | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
 | **`4.2`** | Sheets, Notes & Mini-Sheet | **Done** | Non-destructive vector ink markup layer (pencil/pen/highlighter/precision eraser) |
-| **`4.3`** | Sheets, Notes & Mini-Sheet | Pending | Tabbed Notes notebook (`+ Sketch Mode`), 1-tap `Sheet <-> Notes` / split view & Floating Mini-Sheet |
+| **`4.3`** | Sheets, Notes & Mini-Sheet | **Done** | Tabbed Notes notebook (`+ Sketch Mode`), 1-tap `Sheet <-> Notes` / split view & Floating Mini-Sheet |
 | **`5.1`** | Polish & `v0.3.0` Release | Pending | 4-workspace adaptive console (`Audio`, `Call & Map`, `Sheet & Notes`, `Setup`) & desktop shortcuts |
 | **`5.2`** | Polish & `v0.3.0` Release | Pending | Full regression suite (`core/vision`, `server/signaling`, 5 OSes), CI & `v0.3.0` GitHub Release |
 
@@ -173,10 +173,10 @@ flowchart TD
 - [x] Verify: Repeatedly writing and erasing HP across restarts leaves underlying sheet pixels untouched and vectors crisp at `4x` zoom ([SheetInkCanvasTest.kt](file:///c:/Users/Jerem/Documents/TableTalk/shared/src/test/kotlin/com/tabletalk/app/model/SheetInkCanvasTest.kt) `2/2`, `81/81` JVM/Android tests, `2/2` signaling).
 
 ### `4.3` — Tabbed Notes Workspace, 1-Tap Switcher & Floating Quick-Reference Mini-Sheet
-- [ ] Build `NotesWorkspace.kt` (`shared-ui/`) & `NotesWorkspaceView.swift` (`ios/`): multi-tab notebook (`Session Log`, `NPCs`, `Quests`, `Scratchpad`, `+ New Note`) with auto-saved text editor, search, and per-note **Sketch Mode** toggle reusing the vector ink canvas.
-- [ ] Wire 1-tap `Character Sheet <-> Notes` header pill on compact phones, plus automatic **side-by-side Split View (`Character Sheet | Notes`)** on Alexa Tab 8 landscape (`1340x800`) and Desktop (`1180x760`).
-- [ ] Build root-mounted **`FloatingSheetOverlay.kt`** (in [`TableToneApp.kt`](../shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt)) & **`FloatingSheetOverlay.swift`** (in `ContentView.swift`): 1-tap **"Pin Mini-Sheet"** launches a draggable, resizable, edge-snapping card over any tab with **Saved Zoom Crop**, Quick-Edit Ink, collapse-to-pill, and 1-tap full-screen expand.
-- [ ] Verify: Pinning Page 1 zoomed onto HP, switching to the Battlemap tab, dragging the mini-sheet, editing HP, and collapsing/re-expanding preserves zoom, position, and ink across Phone, Alexa Tab 8, and Desktop.
+- [x] Build `NotesWorkspace.kt` (`shared-ui/`) & `NotesWorkspaceView.swift` (`ios/`): multi-tab notebook (`Session Log`, `NPCs`, `Quests`, `Scratchpad`, `+ New Note`) with auto-saved text editor, search, and per-note **Sketch Mode** toggle reusing the vector ink canvas.
+- [x] Wire 1-tap `Character Sheet <-> Notes` header pill on compact phones, plus automatic **side-by-side Split View (`Character Sheet | Notes`)** on Alexa Tab 8 landscape (`1340x800`) and Desktop (`1180x760`).
+- [x] Build root-mounted **`FloatingSheetOverlay.kt`** (in [`TableToneApp.kt`](../shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt)) & **`FloatingSheetOverlay.swift`** (in `ContentView.swift`): 1-tap **"Pin Mini-Sheet"** launches a draggable, resizable, edge-snapping card over any tab with **Saved Zoom Crop**, Quick-Edit Ink, collapse-to-pill, and 1-tap full-screen expand.
+- [x] Verify: Pinning Page 1 zoomed onto HP, switching to the Battlemap tab, dragging the mini-sheet, editing HP, and collapsing/re-expanding preserves zoom, position, and ink across Phone, Alexa Tab 8, and Desktop ([NotesAndFloatingMiniSheetTest.kt](file:///c:/Users/Jerem/Documents/TableTalk/shared/src/test/kotlin/com/tabletalk/app/model/NotesAndFloatingMiniSheetTest.kt) `2/2`, `83/83` JVM/Android tests, `2/2` signaling).
 
 ---
 

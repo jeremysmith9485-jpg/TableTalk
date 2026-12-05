@@ -57,6 +57,25 @@ final class TableTalkViewModel: ObservableObject {
     private var sheetEraseSnapshot: SheetInkPage? = nil
     private var sheetEraseMutated: Bool = false
 
+    let notesStore = NotesStore()
+    private let noteSketchHistory = SheetInkHistory()
+    @Published private(set) var notesState: NotesWorkspaceState
+    @Published var notesSearchQuery: String = ""
+    @Published var noteSketchTool: SheetInkTool = .pen
+    @Published var noteSketchPenColor: UInt64 = SheetInkPalette.penSwatches[0].argb
+    @Published var noteSketchHighlighterColor: UInt64 = SheetInkPalette.highlighterSwatches[0].argb
+    @Published private(set) var canUndoNoteSketch: Bool = false
+    @Published private(set) var canRedoNoteSketch: Bool = false
+    private var noteEraseSnapshot: SheetInkPage? = nil
+    private var noteEraseMutated: Bool = false
+
+    @Published var floatingMiniSheet = FloatingMiniSheetState()
+    @Published private(set) var pinnedSheetInkPage = SheetInkPage(pageId: "")
+    @Published private(set) var restoredZoomCrop: SavedZoomCrop? = nil
+    @Published private(set) var restoredZoomCropSeq: Int = 0
+    private var pinnedEraseSnapshot: SheetInkPage? = nil
+    private var pinnedEraseMutated: Bool = false
+
     #if os(iOS)
     private var previousBrightnessBeforeMapCam: CGFloat? = nil
     #endif
@@ -80,6 +99,7 @@ final class TableTalkViewModel: ObservableObject {
         if let ch = initialLib.activeCharacter, let pg = initialLib.activePage {
             self.activeSheetInkPage = characterSheetStore.loadInkPage(characterId: ch.id, page: pg)
         }
+        self.notesState = notesStore.loadWorkspace()
 
         let engineBridge = bridge
         weak var weakBridge = bridge
@@ -1297,6 +1317,15 @@ final class TableTalkViewModel: ObservableObject {
         } else {
             activeSheetInkPage = SheetInkPage(pageId: "")
         }
+        if floatingMiniSheet.isPinned {
+            if let pc = lib.characters.first(where: { $0.id == floatingMiniSheet.characterId }),
+               let pp = pc.pages.first(where: { $0.id == floatingMiniSheet.pageId }) {
+                pinnedSheetInkPage = characterSheetStore.loadInkPage(characterId: pc.id, page: pp)
+            } else {
+                floatingMiniSheet.isPinned = false
+                pinnedSheetInkPage = SheetInkPage(pageId: "")
+            }
+        }
         refreshSheetToolbarHistoryFlags()
     }
 
@@ -1348,6 +1377,9 @@ final class TableTalkViewModel: ObservableObject {
         after.strokes.append(stroke)
         after.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         activeSheetInkPage = after
+        if floatingMiniSheet.isPinned && floatingMiniSheet.pageId == pg.id {
+            pinnedSheetInkPage = after
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(charId: ch.id, page: pg, nextInk: after)
     }
@@ -1368,6 +1400,9 @@ final class TableTalkViewModel: ObservableObject {
                 sheetEraseMutated = true
             }
             activeSheetInkPage = result.page
+            if floatingMiniSheet.isPinned && floatingMiniSheet.pageId == pg.id {
+                pinnedSheetInkPage = result.page
+            }
             refreshSheetToolbarHistoryFlags()
         }
     }
@@ -1389,6 +1424,9 @@ final class TableTalkViewModel: ObservableObject {
         after.stamps.append(stamp)
         after.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         activeSheetInkPage = after
+        if floatingMiniSheet.isPinned && floatingMiniSheet.pageId == pg.id {
+            pinnedSheetInkPage = after
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(charId: ch.id, page: pg, nextInk: after)
     }
@@ -1397,6 +1435,9 @@ final class TableTalkViewModel: ObservableObject {
         guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
         guard let prev = sheetInkHistory.undo(current: activeSheetInkPage) else { return }
         activeSheetInkPage = prev
+        if floatingMiniSheet.isPinned && floatingMiniSheet.pageId == pg.id {
+            pinnedSheetInkPage = prev
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(charId: ch.id, page: pg, nextInk: prev)
     }
@@ -1405,6 +1446,9 @@ final class TableTalkViewModel: ObservableObject {
         guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
         guard let next = sheetInkHistory.redo(current: activeSheetInkPage) else { return }
         activeSheetInkPage = next
+        if floatingMiniSheet.isPinned && floatingMiniSheet.pageId == pg.id {
+            pinnedSheetInkPage = next
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(charId: ch.id, page: pg, nextInk: next)
     }
@@ -1416,8 +1460,228 @@ final class TableTalkViewModel: ObservableObject {
         sheetInkHistory.pushUndo(current)
         let cleared = SheetInkPage(pageId: pg.id, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
         activeSheetInkPage = cleared
+        if floatingMiniSheet.isPinned && floatingMiniSheet.pageId == pg.id {
+            pinnedSheetInkPage = cleared
+        }
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(charId: ch.id, page: pg, nextInk: cleared)
+    }
+
+    // MARK: - Phase 4.3 Notes Workspace & Floating Mini-Sheet
+
+    private func refreshNoteSketchHistoryFlags() {
+        let activeId = notesState.activeNote?.id ?? ""
+        canUndoNoteSketch = noteSketchHistory.canUndo(pageId: activeId)
+        canRedoNoteSketch = noteSketchHistory.canRedo(pageId: activeId)
+    }
+
+    func selectNoteTab(_ noteId: String) {
+        notesState = notesStore.selectNote(noteId)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func createNoteTab(title: String) {
+        notesState = notesStore.createNote(title: title)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func renameNoteTab(noteId: String, newTitle: String) {
+        notesState = notesStore.renameNote(id: noteId, newTitle: newTitle)
+    }
+
+    func deleteNoteTab(_ noteId: String) {
+        noteSketchHistory.clearPage(noteId)
+        notesState = notesStore.deleteNote(noteId)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func updateNoteBody(noteId: String, bodyText: String) {
+        notesState = notesStore.updateNoteBody(id: noteId, bodyText: bodyText)
+    }
+
+    func setNoteSketchMode(noteId: String, sketchMode: Bool) {
+        notesState = notesStore.setSketchMode(id: noteId, sketchMode: sketchMode)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func commitNoteSketchStroke(noteId: String, stroke: SheetInkStroke) {
+        guard let note = notesState.notes.first(where: { $0.id == noteId }) else { return }
+        noteSketchHistory.pushUndo(note.sketchInk)
+        var nextInk = note.sketchInk
+        nextInk.strokes.append(stroke)
+        nextInk.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        notesState = notesStore.saveNoteSketch(id: noteId, ink: nextInk)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func beginNoteSketchErase(noteId: String) {
+        noteEraseSnapshot = notesState.notes.first(where: { $0.id == noteId })?.sketchInk
+        noteEraseMutated = false
+    }
+
+    func eraseNoteSketchAt(noteId: String, point: NormalizedPoint, radiusNorm: Float, aspect: Float) {
+        guard let idx = notesState.notes.firstIndex(where: { $0.id == noteId }) else { return }
+        let res = SheetInkEngine.eraseAt(page: notesState.notes[idx].sketchInk, point: point, radiusNorm: radiusNorm, pageAspect: aspect)
+        if res.changed {
+            if !noteEraseMutated, let snap = noteEraseSnapshot {
+                noteSketchHistory.pushUndo(snap)
+                noteEraseMutated = true
+            }
+            notesState.notes[idx].sketchInk = res.page
+            refreshNoteSketchHistoryFlags()
+        }
+    }
+
+    func endNoteSketchErase(noteId: String) {
+        if noteEraseMutated, let ink = notesState.notes.first(where: { $0.id == noteId })?.sketchInk {
+            notesState = notesStore.saveNoteSketch(id: noteId, ink: ink)
+        }
+        noteEraseSnapshot = nil
+        noteEraseMutated = false
+    }
+
+    func undoNoteSketch(noteId: String) {
+        guard let note = notesState.notes.first(where: { $0.id == noteId }),
+              let prev = noteSketchHistory.undo(current: note.sketchInk) else { return }
+        notesState = notesStore.saveNoteSketch(id: noteId, ink: prev)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func redoNoteSketch(noteId: String) {
+        guard let note = notesState.notes.first(where: { $0.id == noteId }),
+              let next = noteSketchHistory.redo(current: note.sketchInk) else { return }
+        notesState = notesStore.saveNoteSketch(id: noteId, ink: next)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func clearNoteSketch(noteId: String) {
+        guard let note = notesState.notes.first(where: { $0.id == noteId }),
+              !note.sketchInk.strokes.isEmpty else { return }
+        noteSketchHistory.pushUndo(note.sketchInk)
+        let cleared = SheetInkPage(pageId: noteId, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
+        notesState = notesStore.saveNoteSketch(id: noteId, ink: cleared)
+        refreshNoteSketchHistoryFlags()
+    }
+
+    func pinActivePageToMiniSheet(crop: SavedZoomCrop) {
+        guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
+        var next = floatingMiniSheet
+        next.isPinned = true
+        next.isCollapsed = false
+        next.characterId = ch.id
+        next.pageId = pg.id
+        next.pageTitle = "\(ch.characterName) · \(pg.title)"
+        next.savedCrop = crop
+        floatingMiniSheet = next
+        pinnedSheetInkPage = activeSheetInkPage.pageId == pg.id
+            ? activeSheetInkPage
+            : characterSheetStore.loadInkPage(characterId: ch.id, page: pg)
+    }
+
+    func updateFloatingMiniSheet(_ next: FloatingMiniSheetState) {
+        floatingMiniSheet = next
+    }
+
+    func toggleFloatingMiniSheetCollapsed(_ collapsed: Bool) {
+        floatingMiniSheet.isCollapsed = collapsed
+    }
+
+    func toggleFloatingMiniSheetQuickEdit(_ enabled: Bool) {
+        floatingMiniSheet.quickEditInk = enabled
+    }
+
+    func unpinFloatingMiniSheet() {
+        floatingMiniSheet.isPinned = false
+    }
+
+    func expandFloatingMiniSheetFullScreen() {
+        restoredZoomCrop = floatingMiniSheet.savedCrop
+        restoredZoomCropSeq += 1
+        floatingMiniSheet.isCollapsed = true
+        if let cid = floatingMiniSheet.characterId, let pid = floatingMiniSheet.pageId {
+            selectSheetPage(characterId: cid, pageId: pid)
+        }
+    }
+
+    private func resolvePinnedTarget() -> (CharacterSheetDoc, CharacterSheetPage)? {
+        guard let cid = floatingMiniSheet.characterId,
+              let pid = floatingMiniSheet.pageId,
+              let ch = sheetLibrary.characters.first(where: { $0.id == cid }),
+              let pg = ch.pages.first(where: { $0.id == pid }) else { return nil }
+        return (ch, pg)
+    }
+
+    func commitPinnedSheetInkStroke(_ stroke: SheetInkStroke) {
+        guard let (ch, pg) = resolvePinnedTarget() else { return }
+        let before = pinnedSheetInkPage.pageId == pg.id ? pinnedSheetInkPage : SheetInkPage(pageId: pg.id)
+        sheetInkHistory.pushUndo(before)
+        var after = before
+        after.strokes.append(stroke)
+        after.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        pinnedSheetInkPage = after
+        if sheetLibrary.activePage?.id == pg.id { activeSheetInkPage = after }
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: after)
+    }
+
+    func beginPinnedEraseSession() {
+        guard let (_, pg) = resolvePinnedTarget() else { return }
+        pinnedEraseSnapshot = pinnedSheetInkPage.pageId == pg.id ? pinnedSheetInkPage : SheetInkPage(pageId: pg.id)
+        pinnedEraseMutated = false
+    }
+
+    func erasePinnedSheetInkAt(_ point: NormalizedPoint, radiusNorm: Float, pageAspect: Float) {
+        guard let (_, pg) = resolvePinnedTarget() else { return }
+        let current = pinnedSheetInkPage.pageId == pg.id ? pinnedSheetInkPage : SheetInkPage(pageId: pg.id)
+        let res = SheetInkEngine.eraseAt(page: current, point: point, radiusNorm: radiusNorm, pageAspect: pageAspect)
+        if res.changed {
+            if !pinnedEraseMutated, let snap = pinnedEraseSnapshot {
+                sheetInkHistory.pushUndo(snap)
+                pinnedEraseMutated = true
+            }
+            pinnedSheetInkPage = res.page
+            if sheetLibrary.activePage?.id == pg.id { activeSheetInkPage = res.page }
+            refreshSheetToolbarHistoryFlags()
+        }
+    }
+
+    func endPinnedEraseSession() {
+        if pinnedEraseMutated, let (ch, pg) = resolvePinnedTarget(), pinnedSheetInkPage.pageId == pg.id {
+            persistCurrentInk(charId: ch.id, page: pg, nextInk: pinnedSheetInkPage)
+        }
+        pinnedEraseSnapshot = nil
+        pinnedEraseMutated = false
+    }
+
+    func placePinnedSheetStamp(_ stamp: SheetTextStamp) {
+        guard let (ch, pg) = resolvePinnedTarget() else { return }
+        let before = pinnedSheetInkPage.pageId == pg.id ? pinnedSheetInkPage : SheetInkPage(pageId: pg.id)
+        sheetInkHistory.pushUndo(before)
+        var after = before
+        after.stamps.append(stamp)
+        after.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        pinnedSheetInkPage = after
+        if sheetLibrary.activePage?.id == pg.id { activeSheetInkPage = after }
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: after)
+    }
+
+    func undoPinnedSheetInk() {
+        guard let (ch, pg) = resolvePinnedTarget(),
+              let prev = sheetInkHistory.undo(current: pinnedSheetInkPage) else { return }
+        pinnedSheetInkPage = prev
+        if sheetLibrary.activePage?.id == pg.id { activeSheetInkPage = prev }
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: prev)
+    }
+
+    func redoPinnedSheetInk() {
+        guard let (ch, pg) = resolvePinnedTarget(),
+              let next = sheetInkHistory.redo(current: pinnedSheetInkPage) else { return }
+        pinnedSheetInkPage = next
+        if sheetLibrary.activePage?.id == pg.id { activeSheetInkPage = next }
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: next)
     }
 
     func skipSheetDraftPage() {

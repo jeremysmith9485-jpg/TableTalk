@@ -15,6 +15,7 @@ struct SheetScannerView: View {
     @State private var showRenameCharacter = false
     @State private var renameInput = ""
     @State private var activeCornerIdx: Int? = nil
+    @State private var compactPaneMode: SheetNotesPaneMode = .sheet
 
     #if os(iOS)
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -23,20 +24,44 @@ struct SheetScannerView: View {
     private let aspectOptions: [AspectRatioPreset] = [.letterPortrait, .a4Portrait, .free]
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let draft = viewModel.sheetScannerDraft {
-                    keystoneEditorCard(draft: draft)
-                } else {
-                    rosterCard
-                    importActionsCard
-                    if viewModel.sheetScannerCameraOpen {
-                        liveCameraCard
+        GeometryReader { geo in
+            let useSplit = FloatingMiniSheetEngine.shouldUseSplitView(width: geo.size.width, height: geo.size.height)
+
+            Group {
+                if useSplit {
+                    HStack(alignment: .top, spacing: 14) {
+                        ScrollView {
+                            sheetPaneContent
+                                .padding(14)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        ScrollView {
+                            NotesWorkspaceView(viewModel: viewModel)
+                                .padding(14)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    pagesViewerCard
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Picker("Workspace", selection: $compactPaneMode) {
+                                ForEach(SheetNotesPaneMode.allCases) { mode in
+                                    Text(mode.rawValue).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            if compactPaneMode == .sheet {
+                                sheetPaneContent
+                            } else {
+                                NotesWorkspaceView(viewModel: viewModel)
+                            }
+                        }
+                        .padding(16)
+                    }
                 }
             }
-            .padding(16)
         }
         .background(Color.ttSurfaceBackground)
         .fileImporter(
@@ -87,6 +112,21 @@ struct SheetScannerView: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var sheetPaneContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let draft = viewModel.sheetScannerDraft {
+                keystoneEditorCard(draft: draft)
+            } else {
+                rosterCard
+                importActionsCard
+                if viewModel.sheetScannerCameraOpen {
+                    liveCameraCard
+                }
+                pagesViewerCard
+            }
         }
     }
 

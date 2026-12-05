@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
@@ -91,9 +92,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tabletalk.app.model.BoardRect
 import com.tabletalk.app.model.CharacterSheetPage
+import com.tabletalk.app.model.FloatingMiniSheetEngine
 import com.tabletalk.app.model.MapGridEngine
 import com.tabletalk.app.model.MapViewportTransform
 import com.tabletalk.app.model.NormalizedPoint
+import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.SheetCanvasToolbarState
 import com.tabletalk.app.model.SheetInkEngine
 import com.tabletalk.app.model.SheetInkPage
@@ -146,6 +149,9 @@ fun SheetCanvasView(
     onDeletePage: (String) -> Unit,
     onAddPageCamera: () -> Unit,
     onAddPageImport: () -> Unit,
+    onPinMiniSheet: ((SavedZoomCrop) -> Unit)? = null,
+    restoredZoomCrop: SavedZoomCrop? = null,
+    restoredZoomCropSeq: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -167,6 +173,17 @@ fun SheetCanvasView(
     val latestToolbar by rememberUpdatedState(toolbarState)
     val latestActions by rememberUpdatedState(actions)
     val latestPageAspect by rememberUpdatedState(pageAspect)
+
+    androidx.compose.runtime.LaunchedEffect(restoredZoomCropSeq, page.id) {
+        if (restoredZoomCrop != null && restoredZoomCropSeq > 0) {
+            viewportTransform = FloatingMiniSheetEngine.transformForZoomCrop(
+                crop = restoredZoomCrop,
+                viewportW = viewportSize.width.toFloat().coerceAtLeast(1f),
+                viewportH = viewportSize.height.toFloat().coerceAtLeast(1f),
+                pageAspect = pageAspect,
+            )
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -240,6 +257,30 @@ fun SheetCanvasView(
                         palette.textSecondary.copy(alpha = 0.4f)
                     },
                     modifier = Modifier.size(18.dp),
+                )
+            }
+
+            if (onPinMiniSheet != null) {
+                FilterChip(
+                    selected = false,
+                    onClick = {
+                        val crop = FloatingMiniSheetEngine.captureZoomCrop(
+                            transform = viewportTransform,
+                            viewportW = viewportSize.width.toFloat().coerceAtLeast(1f),
+                            viewportH = viewportSize.height.toFloat().coerceAtLeast(1f),
+                            pageAspect = pageAspect,
+                        )
+                        onPinMiniSheet(crop)
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                    label = { Text("Pin Mini-Sheet", fontSize = 11.sp) },
                 )
             }
         }
