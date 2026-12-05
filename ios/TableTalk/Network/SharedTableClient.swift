@@ -43,10 +43,18 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
     private var broadcastAccum = [Float](repeating: 0, count: 256)
     private var broadcastAccumCount = 0
 
+    #if os(macOS)
+    private static let defaultGuestName = "Mac Guest"
+    private static let defaultHostName = "Mac Host"
+    #else
+    private static let defaultGuestName = "iOS Guest"
+    private static let defaultHostName = "iOS Host"
+    #endif
+
     private var activeServerOrigin: String = "https://tabletone.ai.studio"
     private var pendingAction: (() -> Void)?
     private var currentJoinRoomCode: String?
-    private var currentParticipantName: String = "iPhone Guest"
+    private var currentParticipantName: String = SharedTableClient.defaultGuestName
     private var currentHeadphoneLabel: String = "Headphones"
     private var currentJoinRole: PeerRole = .player
     private var shouldStayConnected: Bool = false
@@ -75,7 +83,9 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
     ) {
         shouldStayConnected = true
         currentJoinRoomCode = nil
-        currentParticipantName = hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iPhone Host" : hostName
+        currentParticipantName = hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? Self.defaultHostName
+            : hostName
         currentHeadphoneLabel = headphoneLabel
         pendingAction = { [weak self] in
             guard let self else { return }
@@ -109,7 +119,7 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
         shouldStayConnected = true
         currentJoinRoomCode = cleanCode
         currentJoinRole = peerRole
-        let fallbackName = (peerRole == .mapCam) ? "Map Cam" : "iPhone Guest"
+        let fallbackName = (peerRole == .mapCam) ? "Map Cam" : Self.defaultGuestName
         currentParticipantName = guestName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackName : guestName
         currentHeadphoneLabel = headphoneLabel
         pendingAction = { [weak self] in

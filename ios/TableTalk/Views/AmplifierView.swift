@@ -113,15 +113,17 @@ struct AmplifierView: View {
             }
 
             HStack(spacing: 8) {
+                #if os(iOS)
                 if t.builtInMicLocked {
                     badgeTag("Built-In Mic Locked", color: .teal)
                 }
+                #endif
                 if t.isWiredOrUsb {
                     badgeTag("Wired / USB-C", color: .green)
                 } else if t.isBtSco {
-                    badgeTag("BT SCO Low-Lag", color: .orange)
+                    badgeTag("Bluetooth HFP (Low-Lag)", color: .orange)
                 } else if t.isBluetooth {
-                    badgeTag("Bluetooth A2DP/LE", color: .blue)
+                    badgeTag("Bluetooth AAC / A2DP", color: .blue)
                 }
                 if t.feedbackGuardClamped {
                     badgeTag("Howl Notch Active", color: .orange)

@@ -38,7 +38,7 @@ struct RoomSetupCardView: View {
                     .foregroundStyle(.teal)
             }
 
-            Text("Host or join a tabletop session over Wi-Fi / WebRTC Opus (`0xA1` PCM & `0xA2` ADPCM) or tripod Map Cam.")
+            Text("Host or join a tabletop session over Wi-Fi Relay (IMA-ADPCM 4:1 / 16-bit PCM), WebRTC Opus voice call, or Dedicated Map Cam.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -56,11 +56,11 @@ struct RoomSetupCardView: View {
             .ttUrlInputStyle()
 
             Picker("Network Codec", selection: Binding(
-                get: { viewModel.settings.streamCodec },
+                get: { viewModel.settings.streamCodec == .pcm16Bit ? .pcm16Bit : .autoOptimal },
                 set: { codec in viewModel.updateSettings { $0.streamCodec = codec } }
             )) {
-                ForEach(StreamCodec.allCases) { codec in
-                    Text(codec.label).tag(codec)
+                ForEach(StreamCodec.supportedRelayCodecs) { codec in
+                    Text(codec.relayPickerLabel).tag(codec)
                 }
             }
             .pickerStyle(.segmented)
@@ -98,9 +98,15 @@ struct RoomSetupCardView: View {
             .buttonStyle(.bordered)
             .disabled(viewModel.joinRoomCode.trimmingCharacters(in: .whitespacesAndNewlines).count != 4)
 
+            #if os(iOS)
             Text("Tripod mode: joins audio-muted, dims screen, and streams cropped & keystoned 1080p overhead map.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+            #else
+            Text("Overhead Cam mode: joins audio-muted and streams cropped & keystoned 1080p overhead map.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            #endif
         }
         .padding()
         .background(Color.ttCardBackground)
@@ -246,6 +252,7 @@ struct CallAndMapWorkspaceView: View {
 
                     if viewModel.voipState.localRole == .mapCam {
                         HStack {
+                            #if os(iOS)
                             Toggle("Dim Screen", isOn: Binding(
                                 get: { viewModel.mapCamConfig.dimScreenWhenDedicated },
                                 set: { dim in
@@ -255,6 +262,7 @@ struct CallAndMapWorkspaceView: View {
                                 }
                             ))
                             .font(.caption)
+                            #endif
 
                             Spacer()
 

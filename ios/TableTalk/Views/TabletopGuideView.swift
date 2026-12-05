@@ -9,12 +9,13 @@ struct TabletopGuideView: View {
         ScrollView {
             VStack(spacing: 16) {
                 hardwareTuningCard
+                #if os(iOS)
                 guideCard(
                     title: "Wired USB-C / Lightning Headsets",
                     icon: "cable.connector",
                     points: [
-                        "TableTalk locks capture to the iPhone's built-in bottom microphone by default (`AVAudioSessionPortBuiltInMic`).",
-                        "Place your iPhone flat on the table between conversation partners rather than wearing a headset mic.",
+                        "TableTalk locks capture to the built-in bottom microphone by default (AVAudioSessionPortBuiltInMic).",
+                        "Place your iPhone or iPad flat on the table between conversation partners rather than wearing a headset mic.",
                         "Zero wireless air delay (~3–6 ms total CoreAudio + USB DAC round-trip)."
                     ]
                 )
@@ -22,12 +23,29 @@ struct TabletopGuideView: View {
                     title: "Bluetooth & AirPods Setup",
                     icon: "airpodspro",
                     points: [
-                        "Auto Best keeps high-clarity Bluetooth playback (~130 ms air delay) paired with the built-in iPhone mic.",
-                        "BT SCO Low-Lag trades bandwidth for faster voice air link (~32 ms) when immediacy matters most.",
-                        "Enable Feedback Howl Guard if you are close to a speaker or open-back headphone."
+                        "AAC / A2DP (High Clarity) keeps crisp Bluetooth playback paired with the built-in tabletop mic.",
+                        "Bluetooth HFP (Low-Lag) trades bandwidth for faster voice air link (~32 ms) when immediacy matters most.",
+                        "Enable Force Feedback Howl Notch Guard if you are close to a speaker or open-back headphone."
                     ]
                 )
+                #endif
                 #if os(macOS)
+                guideCard(
+                    title: "USB-C & Thunderbolt Audio Interfaces",
+                    icon: "cable.connector",
+                    points: [
+                        "Select your tabletop microphone and wired headphones in macOS CoreAudio Devices above.",
+                        "Enable Exclusive CoreAudio Hog Mode (64 frames · 1.3 ms) with Mach real-time thread priority for direct interface routing."
+                    ]
+                )
+                guideCard(
+                    title: "macOS Bluetooth & AirPods Routing",
+                    icon: "airpodspro",
+                    points: [
+                        "Pair a dedicated Mac or USB tabletop input microphone with Bluetooth headphones so macOS stays in high-clarity AAC output instead of bidirectional HFP.",
+                        "Enable Force Feedback Howl Notch Guard if monitoring near open speakers."
+                    ]
+                )
                 guideCard(
                     title: "Desktop Keyboard Shortcuts",
                     icon: "keyboard",
@@ -63,6 +81,7 @@ struct TabletopGuideView: View {
                 .pickerStyle(.segmented)
             }
 
+            #if os(iOS)
             VStack(alignment: .leading, spacing: 6) {
                 Text("iOS Mic Session Mode")
                     .font(.subheadline.weight(.semibold))
@@ -84,10 +103,10 @@ struct TabletopGuideView: View {
                 Text("Bluetooth Output Mode")
                     .font(.subheadline.weight(.semibold))
                 Picker("BT Route", selection: Binding(
-                    get: { s.btRouteProfile },
+                    get: { s.btRouteProfile == .scoVoice ? .scoVoice : .auto },
                     set: { route in viewModel.updateSettings({ $0.btRouteProfile = route }, requiresRestart: true) }
                 )) {
-                    ForEach(BtRouteProfile.allCases) { route in
+                    ForEach(BtRouteProfile.supportedCases) { route in
                         Text(route.label).tag(route)
                     }
                 }
@@ -98,6 +117,7 @@ struct TabletopGuideView: View {
                 get: { s.lockBuiltInMic },
                 set: { val in viewModel.updateSettings({ $0.lockBuiltInMic = val }, requiresRestart: true) }
             ))
+            #endif
 
             Toggle("Multi-Mic Stereo Beamforming", isOn: Binding(
                 get: { s.beamformingEnabled },
@@ -109,10 +129,12 @@ struct TabletopGuideView: View {
                 set: { val in viewModel.updateSettings { $0.feedbackGuardOverride = val } }
             ))
 
+            #if os(iOS)
             Toggle("Keep Screen Awake", isOn: Binding(
                 get: { s.keepScreenOn },
                 set: { val in viewModel.updateSettings { $0.keepScreenOn = val } }
             ))
+            #endif
 
             #if os(macOS)
             Divider()

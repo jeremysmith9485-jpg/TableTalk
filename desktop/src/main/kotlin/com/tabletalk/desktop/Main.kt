@@ -25,6 +25,7 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.WorkspaceShortcutEngine
@@ -202,7 +203,7 @@ fun main() {
                         }
                     },
                     state = windowState,
-                    title = "TableTalk v1.3.0 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
+                    title = "TableTalk v1.3.1 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
                     icon = TableTalkTrayIcon,
                     onPreviewKeyEvent = { event ->
                         val primaryMod = event.isCtrlPressed || event.isMetaPressed
@@ -280,6 +281,7 @@ fun main() {
                         writeStartupLog("Main window shown (${window.width}x${window.height})")
                     }
 
+                    val platformCaps = remember { PlatformCapabilities.detectDesktopFromOsName() }
                     TableTalkTheme(darkTheme = settings.darkThemeMode) {
                         TableToneApp(
                             settings = settings,
@@ -464,16 +466,18 @@ fun main() {
                             onPinMiniSheet = vm::pinActivePageToMiniSheet,
                             restoredZoomCrop = restoredZoomCrop,
                             restoredZoomCropSeq = restoredZoomCropSeq,
-                            appVersionName = "1.3.0",
-                            appVersionCode = 14,
-                            audioInspectorTitle = "Desktop Native Audio Engine",
-                            audioInspectorSubtitle = "WASAPI / ASIO / PipeWire / ALSA & JVM Fallback Inspector",
+                            platformCapabilities = platformCaps,
+                            appVersionName = "1.3.1",
+                            appVersionCode = 15,
+                            audioInspectorTitle = platformCaps.audioInspectorTitle,
+                            audioInspectorSubtitle = platformCaps.audioInspectorSubtitle,
                             platformHardwareCard = {
                                 DesktopHardwareCard(
                                     config = desktopConfig,
                                     endpoints = endpoints,
                                     onUpdateConfig = vm::updateDesktopConfig,
                                     onRefreshEndpoints = vm::refreshEndpoints,
+                                    platformTarget = platformCaps.target,
                                 )
                             },
                             selectedWorkspace = activeWorkspace,

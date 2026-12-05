@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.ui.components.AcousticSliderRow
 import com.tabletalk.app.ui.components.TableToneCard
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
@@ -58,10 +59,11 @@ fun TabletopGuideSection(
     onUpdateSettings: (DspSettings) -> Unit,
     onSetMediaVolumePercent: (Int) -> Unit,
     onRaiseMediaVolumeTo65: () -> Unit,
-    appVersionName: String = "1.3.0",
-    appVersionCode: Int = 14,
-    audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
-    audioInspectorSubtitle: String = "C++17 Full-Duplex AAudio / OpenSL ES Hardware Inspector",
+    appVersionName: String = "1.3.1",
+    appVersionCode: Int = 15,
+    platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
+    audioInspectorTitle: String = platformCapabilities.audioInspectorTitle,
+    audioInspectorSubtitle: String = platformCapabilities.audioInspectorSubtitle,
     onOpenBluetoothSettings: (() -> Unit)? = null,
     onOpenBluetoothDevSettings: (() -> Unit)? = null,
     platformHardwareCard: (@Composable () -> Unit)? = null,
@@ -79,6 +81,7 @@ fun TabletopGuideSection(
         }
 
         if (showDesktopShortcutsCard) {
+            val modKey = platformCapabilities.shortcutModifierLabel ?: "Ctrl"
             TableToneCard {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -97,7 +100,7 @@ fun TabletopGuideSection(
                             color = palette.textPrimary,
                         )
                         Text(
-                            text = "Fast tabletop & VTT controls on Windows, Linux & macOS",
+                            text = "Fast tabletop & VTT controls on ${platformCapabilities.displayName}",
                             fontSize = 12.sp,
                             color = palette.textSecondary,
                         )
@@ -113,11 +116,11 @@ fun TabletopGuideSection(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        RouteInfoLine("Ctrl/Cmd + Shift + M", "Mute Mic / Toggle Audio")
-                        RouteInfoLine("Ctrl/Cmd + Shift + F", "Toggle Floating Mini-Sheet")
+                        RouteInfoLine("$modKey + Shift + M", "Mute Mic / Toggle Audio")
+                        RouteInfoLine("$modKey + Shift + F", "Toggle Floating Mini-Sheet")
                         RouteInfoLine("Space (Hold on Map)", "Laser Pointer (Click = Ping)")
-                        RouteInfoLine("Ctrl/Cmd + 1..4", "Switch 4 Workspaces")
-                        RouteInfoLine("Ctrl/Cmd + Shift + A / K", "Toggle ANC / Karaoke Mode")
+                        RouteInfoLine("$modKey + 1..4", "Switch 4 Workspaces")
+                        RouteInfoLine("$modKey + Shift + A / K", "Toggle ANC / Karaoke Mode")
                     }
                 }
             }
@@ -179,30 +182,32 @@ fun TabletopGuideSection(
                 }
             }
 
-            AcousticSliderRow(
-                title = "Bluetooth / Media Volume",
-                readout = "${telemetry.mediaVolumePercent}%",
-                value = telemetry.mediaVolumePercent.toFloat(),
-                valueRange = 0f..100f,
-                onValueChange = { onSetMediaVolumePercent(it.roundToInt()) },
-                leftCaption = "0% (Mute)",
-                midCaption = "50%",
-                rightCaption = "100% (Max)",
-            )
+            if (platformCapabilities.supportsSystemMediaVolumeControl) {
+                AcousticSliderRow(
+                    title = "Bluetooth / Media Volume",
+                    readout = "${telemetry.mediaVolumePercent}%",
+                    value = telemetry.mediaVolumePercent.toFloat(),
+                    valueRange = 0f..100f,
+                    onValueChange = { onSetMediaVolumePercent(it.roundToInt()) },
+                    leftCaption = "0% (Mute)",
+                    midCaption = "50%",
+                    rightCaption = "100% (Max)",
+                )
 
-            if (telemetry.mediaVolumePercent < 25) {
-                Button(
-                    onClick = onRaiseMediaVolumeTo65,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accentBlue,
-                        contentColor = Color.White,
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Raise Media Vol to 65%", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (telemetry.mediaVolumePercent < 25) {
+                    Button(
+                        onClick = onRaiseMediaVolumeTo65,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accentBlue,
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Raise Media Vol to 65%", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
@@ -257,14 +262,16 @@ fun TabletopGuideSection(
                 checked = settings.darkThemeMode,
                 onCheckedChange = { onUpdateSettings(settings.copy(darkThemeMode = it)) },
             )
-            HorizontalDivider(color = palette.cardBorder)
-            ComfortToggleRow(
-                icon = Icons.Rounded.ScreenLockPortrait,
-                title = "Keep Screen Awake on Table",
-                subtitle = "Prevents screen timeout while open. Audio also continues running with the screen locked via Foreground Service.",
-                checked = settings.keepScreenOn,
-                onCheckedChange = { onUpdateSettings(settings.copy(keepScreenOn = it)) },
-            )
+            if (platformCapabilities.supportsKeepScreenAwakeToggle) {
+                HorizontalDivider(color = palette.cardBorder)
+                ComfortToggleRow(
+                    icon = Icons.Rounded.ScreenLockPortrait,
+                    title = "Keep Screen Awake on Table",
+                    subtitle = "Prevents screen timeout while open. Audio also continues running with the screen locked via Foreground Service.",
+                    checked = settings.keepScreenOn,
+                    onCheckedChange = { onUpdateSettings(settings.copy(keepScreenOn = it)) },
+                )
+            }
             HorizontalDivider(color = palette.cardBorder)
             ComfortToggleRow(
                 icon = Icons.Rounded.Mic,
@@ -275,7 +282,7 @@ fun TabletopGuideSection(
             )
         }
 
-        // Card 3: Tabletop Guide & Device-Specific Optimization
+        // Card 3: Tabletop Guide & Platform-Specific Optimization
         TableToneCard {
             Text(
                 text = "Tabletop Listening & Device Tuning",
@@ -283,29 +290,22 @@ fun TabletopGuideSection(
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary,
             )
-            GuideTipItem(
-                icon = Icons.Rounded.Mic,
-                title = "01. Center-of-Table Placement",
-                body = "Place your phone or tablet flat in the center of the table with the microphone unobstructed. TableTalk locks capture to the built-in mic so your earbud mic never overrides room pickup.",
-            )
-            HorizontalDivider(color = palette.cardBorder)
-            GuideTipItem(
-                icon = Icons.Rounded.Hearing,
-                title = "02. Overstimulation & Clatter Protection",
-                body = "Use Ultra-Low Lag with the Conference Table EQ to suppress low HVAC rumble while lifting 1–3 kHz speech consonants. In very loud halls, switch to Deep Noise for -20 dB downward expansion and a -2 dBFS brickwall limiter against dish clatter.",
-            )
-            HorizontalDivider(color = palette.cardBorder)
-            GuideTipItem(
-                icon = Icons.Rounded.Smartphone,
-                title = "03. Google Pixel 8a Lowest-Lag Tips",
-                body = "Pixel 8a runs TableTalk on AAudio MMAP Exclusive mode (single hardware burst). Pair Bluetooth LE Audio (LC3) earbuds or a USB-C wired adapter and keep Bypass Spatializer DSP enabled to stay near the hardware floor.",
-            )
-            HorizontalDivider(color = palette.cardBorder)
-            GuideTipItem(
-                icon = Icons.Rounded.TabletAndroid,
-                title = "04. Amazon Alexa Tablet 8 (8.7\" · Android 16)",
-                body = "Alexa Tablet 8 has no 3.5 mm jack—plug in a USB-C headset/DAC (<15 ms via Oboe AAudio + ADPF on MediaTek Kompanio 540) or pair Bluetooth 5.3 LE Audio (LC3) earbuds. Keep the single built-in mic edge unobstructed toward the speakers and rotate to landscape for the 2-column tabletop console.",
-            )
+            platformCapabilities.guideTips.forEachIndexed { index, tip ->
+                if (index > 0) {
+                    HorizontalDivider(color = palette.cardBorder)
+                }
+                val icon = when (index) {
+                    0 -> Icons.Rounded.Mic
+                    1 -> Icons.Rounded.Hearing
+                    2 -> Icons.Rounded.Smartphone
+                    else -> Icons.Rounded.TabletAndroid
+                }
+                GuideTipItem(
+                    icon = icon,
+                    title = tip.title,
+                    body = tip.body,
+                )
+            }
         }
     }
 }

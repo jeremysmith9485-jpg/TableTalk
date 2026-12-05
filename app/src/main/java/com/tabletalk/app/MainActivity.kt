@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.PeerRole
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.TableToneViewModel
@@ -418,6 +419,7 @@ class MainActivity : ComponentActivity() {
                     },
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
+                    platformCapabilities = PlatformCapabilities.ANDROID,
                     onShareInvite = { roomCode, inviteUrl ->
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"

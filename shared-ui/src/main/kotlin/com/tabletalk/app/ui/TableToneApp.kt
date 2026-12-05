@@ -78,6 +78,7 @@ import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.NavigationChromeStyle
 import com.tabletalk.app.model.NotesWorkspaceState
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.SheetCanvasToolbarState
@@ -205,10 +206,11 @@ fun TableToneApp(
     onPinMiniSheet: (SavedZoomCrop) -> Unit = {},
     restoredZoomCrop: SavedZoomCrop? = null,
     restoredZoomCropSeq: Int = 0,
-    appVersionName: String = "1.3.0",
-    appVersionCode: Int = 14,
-    audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
-    audioInspectorSubtitle: String = "C++17 Full-Duplex AAudio / OpenSL ES Hardware Inspector",
+    platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
+    appVersionName: String = "1.3.1",
+    appVersionCode: Int = 15,
+    audioInspectorTitle: String = platformCapabilities.audioInspectorTitle,
+    audioInspectorSubtitle: String = platformCapabilities.audioInspectorSubtitle,
     onShareInvite: ((String, String) -> Unit)? = null,
     onOpenBluetoothSettings: (() -> Unit)? = null,
     onOpenBluetoothDevSettings: (() -> Unit)? = null,
@@ -547,6 +549,7 @@ fun TableToneApp(
                                             telemetry = telemetry,
                                             loopbackHistory = loopbackHistory,
                                             isRemoteListener = isRemoteListener,
+                                            platformCapabilities = platformCapabilities,
                                             onToggleEngine = onToggleEngine,
                                             onUpdateSettings = onUpdateSettings,
                                             onPlayTestChime = onPlayTestChime,
@@ -600,6 +603,7 @@ fun TableToneApp(
                                             telemetry = telemetry,
                                             loopbackHistory = loopbackHistory,
                                             isRemoteListener = isRemoteListener,
+                                            platformCapabilities = platformCapabilities,
                                             onToggleEngine = onToggleEngine,
                                             onUpdateSettings = onUpdateSettings,
                                             onPlayTestChime = onPlayTestChime,
@@ -652,6 +656,7 @@ fun TableToneApp(
                                             headphonesConnected = telemetry.headphonesConnected,
                                             videoFrames = videoFrames,
                                             mapCamConfig = mapCamConfig,
+                                            platformCapabilities = platformCapabilities,
                                             onUpdateSettings = onUpdateSettings,
                                             onUpdateMapCamConfig = onUpdateMapCamConfig,
                                             onJoinVoiceCall = onJoinVoiceCall,
@@ -719,6 +724,7 @@ fun TableToneApp(
                                         headphonesConnected = telemetry.headphonesConnected,
                                         videoFrames = videoFrames,
                                         mapCamConfig = mapCamConfig,
+                                        platformCapabilities = platformCapabilities,
                                         onUpdateSettings = onUpdateSettings,
                                         onUpdateMapCamConfig = onUpdateMapCamConfig,
                                         onJoinVoiceCall = onJoinVoiceCall,
@@ -811,6 +817,7 @@ fun TableToneApp(
                                             settings = settings,
                                             sharedTable = sharedTable,
                                             isEngineRunning = telemetry.isRunning,
+                                            platformCapabilities = platformCapabilities,
                                             onUpdateSettings = onUpdateSettings,
                                             onHostTable = onHostTable,
                                             onJoinTable = onJoinTable,
@@ -843,6 +850,7 @@ fun TableToneApp(
                                             onOpenBluetoothDevSettings = onOpenBluetoothDevSettings,
                                             platformHardwareCard = platformHardwareCard,
                                             showDesktopShortcutsCard = showDesktopShortcuts,
+                                            platformCapabilities = platformCapabilities,
                                         )
                                     }
                                 }
@@ -858,6 +866,7 @@ fun TableToneApp(
                                         settings = settings,
                                         sharedTable = sharedTable,
                                         isEngineRunning = telemetry.isRunning,
+                                        platformCapabilities = platformCapabilities,
                                         onUpdateSettings = onUpdateSettings,
                                         onHostTable = onHostTable,
                                         onJoinTable = onJoinTable,
@@ -882,6 +891,7 @@ fun TableToneApp(
                                         onOpenBluetoothDevSettings = onOpenBluetoothDevSettings,
                                         platformHardwareCard = platformHardwareCard,
                                         showDesktopShortcutsCard = showDesktopShortcuts,
+                                        platformCapabilities = platformCapabilities,
                                     )
                                 }
                             }

@@ -2,6 +2,8 @@ package com.tabletalk.desktop
 
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.PlatformCapabilities
+import com.tabletalk.app.model.PlatformTarget
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.audio.DesktopAudioEngine
@@ -9,6 +11,7 @@ import com.tabletalk.desktop.audio.DesktopDriverBackend
 import com.tabletalk.desktop.audio.DesktopNativeBridge
 import com.tabletalk.desktop.data.DesktopPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,7 +19,7 @@ class DesktopEngineTest {
     @Test
     fun desktopPreferences_persistsCalibrationPerEarEqAndDriverConfig() {
         val node = "com/tabletalk/desktop/test_${System.nanoTime()}"
-        val prefs = DesktopPreferences(node)
+        val winPrefs = DesktopPreferences(node, PlatformCapabilities.WINDOWS)
         val ir = List(32) { i -> if (i == 0) 0.8f else if (i == 1) 0.15f else 0f }
         val settings = DspSettings(
             processingMode = ProcessingMode.DEEP_DENOISE,
@@ -36,11 +39,11 @@ class DesktopEngineTest {
             linuxVirtualMicEnabled = true,
         )
 
-        prefs.saveSettings(settings)
-        prefs.saveDesktopConfig(cfg)
+        winPrefs.saveSettings(settings)
+        winPrefs.saveDesktopConfig(cfg)
 
-        val loadedSettings = prefs.loadSettings()
-        val loadedCfg = prefs.loadDesktopConfig()
+        val loadedSettings = winPrefs.loadSettings()
+        val loadedCfg = winPrefs.loadDesktopConfig()
 
         assertEquals(ProcessingMode.DEEP_DENOISE, loadedSettings.processingMode)
         assertTrue(loadedSettings.wdrcEnabled)
@@ -50,7 +53,42 @@ class DesktopEngineTest {
         assertEquals(0.15f, loadedSettings.ancSecondaryIr[1], 1e-4f)
         assertEquals(DesktopDriverBackend.WASAPI_SHARED_RAW, loadedCfg.driverBackend)
         assertEquals("mic-1", loadedCfg.selectedInputId)
-        assertTrue(loadedCfg.linuxVirtualMicEnabled)
+        assertFalse("Windows preferences must never enable Linux virtual mic", loadedCfg.linuxVirtualMicEnabled)
+
+        val linuxPrefs = DesktopPreferences(node, PlatformCapabilities.LINUX)
+        val sanitizedLinuxCfg = linuxPrefs.loadDesktopConfig()
+        assertEquals(
+            "Windows-only backend must sanitize to AUTO when loaded on Linux",
+            DesktopDriverBackend.AUTO,
+            sanitizedLinuxCfg.driverBackend,
+        )
+        assertTrue("Linux preferences must preserve linuxVirtualMicEnabled", sanitizedLinuxCfg.linuxVirtualMicEnabled)
+    }
+
+    @Test
+    fun desktopDriverBackend_supportedAndSanitizedPerOsTarget() {
+        val winDrivers = DesktopDriverBackend.supportedForTarget(PlatformTarget.WINDOWS)
+        assertTrue(winDrivers.contains(DesktopDriverBackend.WASAPI_SHARED_RAW))
+        assertTrue(winDrivers.contains(DesktopDriverBackend.WASAPI_EXCLUSIVE))
+        assertTrue(winDrivers.contains(DesktopDriverBackend.ASIO))
+        assertFalse(winDrivers.contains(DesktopDriverBackend.PIPEWIRE_RT))
+        assertFalse(winDrivers.contains(DesktopDriverBackend.ALSA_MMAP))
+
+        val linuxDrivers = DesktopDriverBackend.supportedForTarget(PlatformTarget.LINUX)
+        assertTrue(linuxDrivers.contains(DesktopDriverBackend.PIPEWIRE_RT))
+        assertTrue(linuxDrivers.contains(DesktopDriverBackend.ALSA_MMAP))
+        assertFalse(linuxDrivers.contains(DesktopDriverBackend.WASAPI_SHARED_RAW))
+        assertFalse(linuxDrivers.contains(DesktopDriverBackend.WASAPI_EXCLUSIVE))
+        assertFalse(linuxDrivers.contains(DesktopDriverBackend.ASIO))
+
+        assertEquals(
+            DesktopDriverBackend.AUTO,
+            DesktopDriverBackend.PIPEWIRE_RT.sanitizeForTarget(PlatformTarget.WINDOWS),
+        )
+        assertEquals(
+            DesktopDriverBackend.AUTO,
+            DesktopDriverBackend.ASIO.sanitizeForTarget(PlatformTarget.LINUX),
+        )
     }
 
     @Test

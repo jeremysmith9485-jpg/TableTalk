@@ -157,6 +157,13 @@ enum class StreamCodec(
     ;
 
     companion object {
+        val supportedRelayCodecs: List<StreamCodec> = listOf(AUTO_OPTIMAL, PCM_16BIT)
+
+        fun relayPickerLabel(codec: StreamCodec): String = when (codec) {
+            PCM_16BIT -> "16-bit PCM (Lossless)"
+            AUTO_OPTIMAL, DIRECT_PCM, ADPCM_4BIT -> "IMA-ADPCM 4:1 (Fast)"
+        }
+
         fun fromWire(value: String?): StreamCodec =
             entries.firstOrNull { it.wireValue == value } ?: AUTO_OPTIMAL
     }

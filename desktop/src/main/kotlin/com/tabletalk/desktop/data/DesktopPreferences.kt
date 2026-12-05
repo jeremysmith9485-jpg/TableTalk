@@ -6,6 +6,7 @@ import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.MicCaptureProfile
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
@@ -21,11 +22,12 @@ import java.util.prefs.Preferences
  */
 class DesktopPreferences(
     private val nodeName: String = "com/tabletalk/desktop",
+    private val platformCapabilities: PlatformCapabilities = PlatformCapabilities.detectDesktopFromOsName(),
 ) {
     private val prefs: Preferences = Preferences.userRoot().node(nodeName)
 
     fun loadSettings(): DspSettings {
-        val defaults = DspSettings()
+        val defaults = DspSettings(userName = platformCapabilities.defaultUserName)
         val eqCsv = prefs.get("eqGains", defaults.eqGains.joinToString(","))
         val eq = eqCsv.split(',').mapNotNull { it.trim().toFloatOrNull() }
             .takeIf { it.size == 6 } ?: defaults.eqGains
@@ -122,10 +124,15 @@ class DesktopPreferences(
     }
 
     fun loadDesktopConfig(): DesktopAudioConfig = DesktopAudioConfig(
-        driverBackend = DesktopDriverBackend.fromName(prefs.get("desktopBackend", null)),
+        driverBackend = DesktopDriverBackend.fromName(prefs.get("desktopBackend", null))
+            .sanitizeForTarget(platformCapabilities.target),
         selectedInputId = prefs.get("desktopInputId", ""),
         selectedOutputId = prefs.get("desktopOutputId", ""),
-        linuxVirtualMicEnabled = prefs.getBoolean("linuxVirtualMicEnabled", false),
+        linuxVirtualMicEnabled = if (platformCapabilities.supportsLinuxVirtualMic) {
+            prefs.getBoolean("linuxVirtualMicEnabled", false)
+        } else {
+            false
+        },
     )
 
     fun saveDesktopConfig(cfg: DesktopAudioConfig) {

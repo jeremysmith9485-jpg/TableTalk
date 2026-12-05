@@ -10,6 +10,8 @@ import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.PlatformCapabilities
+import com.tabletalk.app.model.PlatformTarget
 import com.tabletalk.app.network.SharedTableClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,9 +76,18 @@ class DesktopAudioEngine(
         localSampleRateProvider = { _telemetry.value.sampleRate },
     )
 
+    private val platformCaps = PlatformCapabilities.detectDesktopFromOsName()
     private val _telemetry = MutableStateFlow(
         AudioTelemetry(
-            audioBackendLabel = if (DesktopNativeBridge.isAvailable) "Native C++ Driver Ready" else "JVM JavaSound Ready",
+            audioBackendLabel = if (DesktopNativeBridge.isAvailable) {
+                when (platformCaps.target) {
+                    PlatformTarget.WINDOWS -> "Windows WASAPI / ASIO Ready"
+                    PlatformTarget.LINUX -> "Linux PipeWire / ALSA Ready"
+                    else -> "Native C++ Driver Ready"
+                }
+            } else {
+                "JVM JavaSound Ready"
+            },
             deviceProfileLabel = "${System.getProperty("os.name")} (${System.getProperty("os.arch")})",
             activeMicLabel = "Default Desktop Mic",
             activeOutputLabel = "Default Headphones",

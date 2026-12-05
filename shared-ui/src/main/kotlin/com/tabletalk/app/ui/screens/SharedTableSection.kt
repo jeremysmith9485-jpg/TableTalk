@@ -75,6 +75,7 @@ import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.PeerConnectionState
 import com.tabletalk.app.model.PeerRole
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.RelayConnectionStatus
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
@@ -117,6 +118,7 @@ fun RoomSetupSection(
     onJoinAsDedicatedMapCam: (String) -> Unit = {},
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
     onOpenCallAndMap: (() -> Unit)? = null,
+    platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -206,15 +208,13 @@ fun RoomSetupSection(
                         color = palette.textPrimary,
                     )
                     SegmentedSelector(
-                        options = listOf(StreamCodec.AUTO_OPTIMAL, StreamCodec.PCM_16BIT),
+                        options = StreamCodec.supportedRelayCodecs,
                         selected = if (settings.streamCodec == StreamCodec.PCM_16BIT) {
                             StreamCodec.PCM_16BIT
                         } else {
                             StreamCodec.AUTO_OPTIMAL
                         },
-                        labelProvider = {
-                            if (it == StreamCodec.PCM_16BIT) "16-bit PCM" else "ADPCM 4:1 (Fast)"
-                        },
+                        labelProvider = { StreamCodec.relayPickerLabel(it) },
                         onSelect = { onUpdateSettings(settings.copy(streamCodec = it)) },
                     )
                 }
@@ -276,7 +276,7 @@ fun RoomSetupSection(
                     )
                 }
                 Text(
-                    text = "Tripod mode: joins audio-muted, dims screen, locks landscape, streams cropped & keystoned 1080p tabletop view.",
+                    text = platformCapabilities.dedicatedMapCamSubtitle,
                     fontSize = 11.sp,
                     color = palette.textSecondary,
                 )
@@ -562,6 +562,7 @@ fun CallControlsPane(
     headphonesConnected: Boolean,
     videoFrames: Map<String, VideoFrameSnapshot>,
     mapCamConfig: MapCamCalibrationConfig,
+    platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
     onUpdateSettings: (DspSettings) -> Unit,
     onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit,
     onJoinVoiceCall: () -> Unit,
@@ -888,21 +889,25 @@ fun CallControlsPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Dim", fontSize = 11.sp, color = palette.textSecondary)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Switch(
-                                checked = mapCamConfig.dimScreenWhenDedicated,
-                                onCheckedChange = { onUpdateMapCamConfig(mapCamConfig.copy(dimScreenWhenDedicated = it)) },
-                            )
+                        if (platformCapabilities.supportsMapCamScreenDim) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Dim", fontSize = 11.sp, color = palette.textSecondary)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Switch(
+                                    checked = mapCamConfig.dimScreenWhenDedicated,
+                                    onCheckedChange = { onUpdateMapCamConfig(mapCamConfig.copy(dimScreenWhenDedicated = it)) },
+                                )
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Landscape", fontSize = 11.sp, color = palette.textSecondary)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Switch(
-                                checked = mapCamConfig.lockLandscape,
-                                onCheckedChange = { onUpdateMapCamConfig(mapCamConfig.copy(lockLandscape = it)) },
-                            )
+                        if (platformCapabilities.supportsMapCamLandscapeLock) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Landscape", fontSize = 11.sp, color = palette.textSecondary)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Switch(
+                                    checked = mapCamConfig.lockLandscape,
+                                    onCheckedChange = { onUpdateMapCamConfig(mapCamConfig.copy(lockLandscape = it)) },
+                                )
+                            }
                         }
                     }
 
@@ -1240,6 +1245,7 @@ fun SharedTableSection(
     mapCanvasActions: MapCanvasActions = MapCanvasActions(),
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
+    platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1258,6 +1264,7 @@ fun SharedTableSection(
             onToggleListenerMute = onToggleListenerMute,
             onJoinAsDedicatedMapCam = onJoinAsDedicatedMapCam,
             onShareInvite = onShareInvite,
+            platformCapabilities = platformCapabilities,
         )
         CallControlsPane(
             settings = settings,
@@ -1268,6 +1275,7 @@ fun SharedTableSection(
             headphonesConnected = headphonesConnected,
             videoFrames = videoFrames,
             mapCamConfig = mapCamConfig,
+            platformCapabilities = platformCapabilities,
             onUpdateSettings = onUpdateSettings,
             onUpdateMapCamConfig = onUpdateMapCamConfig,
             onJoinVoiceCall = onJoinVoiceCall,

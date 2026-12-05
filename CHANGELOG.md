@@ -2,6 +2,13 @@
 
 Version numbers are tracked here with `gradle.properties` (`tabletalkVersion` / `tabletalkBuildNumber`) as the single source of truth across all 5 OS targets and `server/signaling`.
 
+## v1.3.1 (Build 15)
+- **Strict Per-Platform Codecs, Settings & Terminology Isolation Across All 5 OSes**:
+  - Added [PlatformCapabilities](shared/src/main/kotlin/com/tabletalk/app/model/PlatformCapabilities.kt) and [DesktopDriverBackend](desktop/src/main/kotlin/com/tabletalk/desktop/audio/DesktopNativeBridge.kt) target filtering so **Android** (Oboe/AAudio/OpenSL ES, LE Audio LC3, BT SCO, Spatializer bypass, Pixel 8a & Alexa Tab 8 presets/tips, Phone/Tablet Mic), **Windows** (`WASAPI Shared Raw`/`Exclusive`/`ASIO Direct`, `Ctrl + ...` shortcuts, Windows tips), and **Linux** (`PipeWire RT`/`ALSA mmap`, `"TableTalk Denoised Mic"` virtual mic, `Ctrl + ...` shortcuts, Linux tips) show only hardware controls, codecs, and terminology supported on that OS.
+  - Restricted Shared Table WebSocket Relay codec pickers in both Kotlin (`StreamCodec.supportedRelayCodecs`) and Swift (`StreamCodec.supportedRelayCodecs`) to the two implemented relay codecs (`IMA-ADPCM 4:1` `0xA2` and `16-bit PCM` `0xA1`).
+  - Separated `#if os(iOS)` vs `#if os(macOS)` CoreAudio controls, Bluetooth routes (`AAC / A2DP` vs `Bluetooth HFP`), buffer quantum labels (`128f/256f/512f` vs `64f/128f/256f`), mic labels, and guide cards across [TableTalkModels.swift](ios/TableTalk/Models/TableTalkModels.swift), [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift), [TabletopGuideView.swift](ios/TableTalk/Views/TabletopGuideView.swift), [SharedTableView.swift](ios/TableTalk/Views/SharedTableView.swift), and [SharedTableClient.swift](ios/TableTalk/Network/SharedTableClient.swift).
+  - Codified mandatory **Rule 4 (Per-Platform Codecs, Settings & Terminology Isolation)** in [AGENTS.md](AGENTS.md) and added automated unit & headless UI verification in [PlatformCapabilitiesTest.kt](shared/src/test/kotlin/com/tabletalk/app/model/PlatformCapabilitiesTest.kt), [DesktopEngineTest.kt](desktop/src/test/kotlin/com/tabletalk/desktop/DesktopEngineTest.kt), and [AdaptiveLayoutRenderTest.kt](desktop/src/test/kotlin/com/tabletalk/desktop/AdaptiveLayoutRenderTest.kt).
+
 ## v1.3.0 (Build 14)
 - **Unified Multi-Platform Versioning (`1.3.0` / Build `14`)**:
   - Defined `tabletalkVersion=1.3.0` and `tabletalkBuildNumber=14` in [gradle.properties](gradle.properties) as the single source of truth consumed by [app/build.gradle.kts](app/build.gradle.kts) and [desktop/build.gradle.kts](desktop/build.gradle.kts) (aligning Android, iOS, macOS, Windows MSI, Linux DEB, and `server/signaling` onto the same `MAJOR >= 1` version required by WiX/MSI).

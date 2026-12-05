@@ -9,7 +9,12 @@ enum CaptureSource: Int, CaseIterable, Codable, Identifiable {
 
     var label: String {
         switch self {
-        case .phoneMic: return "iPhone Mic"
+        case .phoneMic:
+            #if os(macOS)
+            return "Mac Microphone"
+            #else
+            return "iPhone / iPad Mic"
+            #endif
         case .testRoomSim: return "Test Room Audio"
         case .remoteTable: return "Shared Table"
         }
@@ -58,7 +63,11 @@ enum ProcessingMode: Int, CaseIterable, Codable, Identifiable {
     var detail: String {
         switch self {
         case .unprocessed:
+            #if os(macOS)
+            return "Raw CoreAudio AUHAL passthrough; bypasses EQ, room filters, noise suppression, and compressor."
+            #else
             return "Raw CoreAudio .measurement passthrough; bypasses EQ, room filters, noise suppression, and compressor."
+            #endif
         case .lowLatency:
             return "Zero-lookahead 5-band minimum-statistics crowd Wiener suppressor, TNR clatter guard, and soft-clipper."
         case .deepDenoise:
@@ -136,12 +145,14 @@ enum BtRouteProfile: Int, CaseIterable, Codable, Identifiable {
 
     var id: Int { rawValue }
 
+    static var supportedCases: [BtRouteProfile] {
+        [.auto, .scoVoice]
+    }
+
     var label: String {
         switch self {
-        case .auto: return "Auto Best"
-        case .leAudioLc3: return "LE Audio"
-        case .scoVoice: return "BT SCO Low-Lag"
-        case .a2dpClassic: return "A2DP Classic"
+        case .auto, .leAudioLc3, .a2dpClassic: return "AAC / A2DP (High Clarity)"
+        case .scoVoice: return "Bluetooth HFP (Low-Lag)"
         }
     }
 
@@ -161,6 +172,8 @@ enum StreamCodec: String, CaseIterable, Codable, Identifiable {
     case adpcm4Bit = "adpcm_4bit"
     case pcm16Bit = "ws_pcm_16bit"
 
+    static let supportedRelayCodecs: [StreamCodec] = [.autoOptimal, .pcm16Bit]
+
     var id: String { rawValue }
 
     var label: String {
@@ -169,6 +182,13 @@ enum StreamCodec: String, CaseIterable, Codable, Identifiable {
         case .directPcm: return "Direct PCM"
         case .adpcm4Bit: return "ADPCM 4:1"
         case .pcm16Bit: return "16-bit PCM"
+        }
+    }
+
+    var relayPickerLabel: String {
+        switch self {
+        case .pcm16Bit: return "16-bit PCM (Lossless)"
+        case .autoOptimal, .directPcm, .adpcm4Bit: return "IMA-ADPCM 4:1 (Fast)"
         }
     }
 
@@ -185,19 +205,35 @@ enum BufferProfile: Int, CaseIterable, Codable, Identifiable {
     var id: Int { rawValue }
 
     var label: String {
+        #if os(macOS)
+        switch self {
+        case .ultra1x: return "Ultra (64f · 1.3 ms)"
+        case .fast2x: return "Fast (128f · 2.7 ms)"
+        case .stable4x: return "Stable (256f · 5.3 ms)"
+        }
+        #else
         switch self {
         case .ultra1x: return "Ultra (128f · 2.7 ms)"
         case .fast2x: return "Fast (256f · 5.3 ms)"
         case .stable4x: return "Stable (512f · 10.7 ms)"
         }
+        #endif
     }
 
     var defaultFrames: Int {
+        #if os(macOS)
+        switch self {
+        case .ultra1x: return 64
+        case .fast2x: return 128
+        case .stable4x: return 256
+        }
+        #else
         switch self {
         case .ultra1x: return 128
         case .fast2x: return 256
         case .stable4x: return 512
         }
+        #endif
     }
 }
 
@@ -357,7 +393,11 @@ struct DspSettings: Codable, Equatable {
     var darkThemeMode: Bool = false
     var keepScreenOn: Bool = true
     var serverOrigin: String = "https://tabletone.ai.studio"
-    var userName: String = "iPhone Guest"
+    #if os(macOS)
+    var userName: String = "Mac Guest"
+    #else
+    var userName: String = "iOS Guest"
+    #endif
 
     init() {}
 
@@ -436,7 +476,11 @@ struct AudioTelemetry {
     var feedbackGuardClamped: Bool = false
     var isClipping: Bool = false
     var activeOutputRouteLabel: String = "Speaker / Headphones"
-    var activeInputRouteLabel: String = "iPhone Mic"
+    #if os(macOS)
+    var activeInputRouteLabel: String = "Mac Microphone"
+    #else
+    var activeInputRouteLabel: String = "iPhone / iPad Mic"
+    #endif
 }
 
 enum RelayConnectionStatus: String {

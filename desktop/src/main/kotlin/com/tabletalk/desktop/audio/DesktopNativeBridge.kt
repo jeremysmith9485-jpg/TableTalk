@@ -2,6 +2,7 @@ package com.tabletalk.desktop.audio
 
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.PlatformTarget
 import java.io.File
 import java.nio.file.Files
 
@@ -15,7 +16,27 @@ enum class DesktopDriverBackend(val code: Int, val label: String) {
     JAVASOUND(6, "JVM JavaSound"),
     ;
 
+    fun sanitizeForTarget(target: PlatformTarget): DesktopDriverBackend =
+        if (this in supportedForTarget(target)) this else AUTO
+
     companion object {
+        fun supportedForTarget(target: PlatformTarget): List<DesktopDriverBackend> = when (target) {
+            PlatformTarget.WINDOWS -> listOf(
+                AUTO,
+                WASAPI_SHARED_RAW,
+                WASAPI_EXCLUSIVE,
+                ASIO,
+                JAVASOUND,
+            )
+            PlatformTarget.LINUX -> listOf(
+                AUTO,
+                PIPEWIRE_RT,
+                ALSA_MMAP,
+                JAVASOUND,
+            )
+            else -> listOf(AUTO, JAVASOUND)
+        }
+
         fun fromName(name: String?): DesktopDriverBackend =
             entries.firstOrNull { it.name == name } ?: AUTO
     }

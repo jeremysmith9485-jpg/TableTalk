@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tabletalk.app.model.PlatformCapabilities
+import com.tabletalk.app.model.PlatformTarget
 import com.tabletalk.app.ui.components.TableToneCard
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
 import com.tabletalk.desktop.audio.AudioEndpointEntry
@@ -51,26 +53,14 @@ fun DesktopHardwareCard(
     endpoints: List<AudioEndpointEntry>,
     onUpdateConfig: (DesktopAudioConfig) -> Unit,
     onRefreshEndpoints: () -> Unit,
+    platformTarget: PlatformTarget = PlatformCapabilities.detectDesktopFromOsName().target,
 ) {
     val palette = LocalTableTonePalette.current
-    val osName = remember { System.getProperty("os.name").orEmpty().lowercase() }
-    val isLinux = osName.contains("linux")
-    val isWindows = osName.contains("win")
+    val isLinux = platformTarget == PlatformTarget.LINUX
+    val isWindows = platformTarget == PlatformTarget.WINDOWS
 
-    val drivers = remember(isWindows, isLinux) {
-        buildList {
-            add(DesktopDriverBackend.AUTO)
-            if (isWindows) {
-                add(DesktopDriverBackend.WASAPI_SHARED_RAW)
-                add(DesktopDriverBackend.WASAPI_EXCLUSIVE)
-                add(DesktopDriverBackend.ASIO)
-            }
-            if (isLinux) {
-                add(DesktopDriverBackend.PIPEWIRE_RT)
-                add(DesktopDriverBackend.ALSA_MMAP)
-            }
-            add(DesktopDriverBackend.JAVASOUND)
-        }
+    val drivers = remember(platformTarget) {
+        DesktopDriverBackend.supportedForTarget(platformTarget)
     }
 
     val inputs = remember(endpoints) { endpoints.filter { it.isInput } }

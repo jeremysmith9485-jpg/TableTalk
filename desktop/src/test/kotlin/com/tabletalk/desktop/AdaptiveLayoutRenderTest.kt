@@ -17,6 +17,8 @@ import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.NoteTabDoc
 import com.tabletalk.app.model.NotesWorkspaceState
 import com.tabletalk.app.model.PeerRole
+import com.tabletalk.app.model.PlatformCapabilities
+import com.tabletalk.app.model.PlatformTarget
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.SharedTableParticipant
@@ -27,6 +29,8 @@ import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.theme.TableTalkTheme
+import com.tabletalk.desktop.audio.DesktopAudioConfig
+import com.tabletalk.desktop.ui.DesktopHardwareCard
 import org.jetbrains.skia.Bitmap
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -268,6 +272,89 @@ class AdaptiveLayoutRenderTest {
                 "${profile.label} Light theme luminance ($lightLuma) must exceed Dark theme luminance ($darkLuma)",
                 lightLuma > darkLuma + 40f,
             )
+        }
+    }
+
+    @Test
+    fun androidWindowsAndLinuxCapabilities_renderCleanlyAcrossAudioCallAndSetup() {
+        val profiles = listOf(
+            PlatformCapabilities.ANDROID,
+            PlatformCapabilities.WINDOWS,
+            PlatformCapabilities.LINUX,
+        )
+        for (caps in profiles) {
+            for (ws in listOf(TableWorkspace.AUDIO, TableWorkspace.CALL_AND_MAP, TableWorkspace.SETUP)) {
+                val reported = LinkedHashMap<String, RectBounds>()
+                val (sharedTable, voip) = sampleRoomState()
+                val scene = ImageComposeScene(
+                    width = 1180,
+                    height = 760,
+                    density = Density(1f),
+                ) {
+                    TableTalkTheme(darkTheme = false) {
+                        TableToneApp(
+                            settings = DspSettings(userName = caps.defaultUserName),
+                            telemetry = AudioTelemetry(isRunning = true, totalLatencyMs = 6.2f, sampleRate = 48000),
+                            sharedTable = sharedTable,
+                            voipState = voip,
+                            loopbackHistory = emptyList(),
+                            platformCapabilities = caps,
+                            platformHardwareCard = if (caps.target == PlatformTarget.WINDOWS || caps.target == PlatformTarget.LINUX) {
+                                {
+                                    DesktopHardwareCard(
+                                        config = DesktopAudioConfig(),
+                                        endpoints = emptyList(),
+                                        onUpdateConfig = {},
+                                        onRefreshEndpoints = {},
+                                        platformTarget = caps.target,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            selectedWorkspace = ws,
+                            showDesktopShortcuts = caps.shortcutModifierLabel != null,
+                            onToggleEngine = {},
+                            onUpdateSettings = {},
+                            onSelectVocalProfile = {},
+                            onChangeBandGain = { _, _ -> },
+                            onPlayTestChime = {},
+                            onMeasureLoopback = {},
+                            onApplyPixel8aPreset = {},
+                            onApplyAlexaTab8Preset = {},
+                            onSwitchToBtScoLowLag = {},
+                            onApplyMinLagPreset = {},
+                            onApplyBalancedPreset = {},
+                            onToggleKaraokeMode = {},
+                            onApplyLoopbackRun = {},
+                            onClearLoopbackHistory = {},
+                            onSetMediaVolumePercent = {},
+                            onRaiseMediaVolumeTo65 = {},
+                            onHostTable = {},
+                            onJoinTable = {},
+                            onLeaveTable = {},
+                            onToggleListenerMute = {},
+                            onBoundsReport = { key, l, t, r, b ->
+                                reported[key] = RectBounds(l, t, r, b)
+                            },
+                        )
+                    }
+                }
+                try {
+                    val img = scene.render()
+                    img.close()
+                    val leftPane = reported["split_left"]
+                    val rightPane = reported["split_right"]
+                    assertNotNull("${caps.target} $ws missing split_left", leftPane)
+                    assertNotNull("${caps.target} $ws missing split_right", rightPane)
+                    assertFalse(
+                        "${caps.target} $ws split panes overlap",
+                        leftPane!!.overlaps(rightPane!!),
+                    )
+                } finally {
+                    scene.close()
+                }
+            }
         }
     }
 }

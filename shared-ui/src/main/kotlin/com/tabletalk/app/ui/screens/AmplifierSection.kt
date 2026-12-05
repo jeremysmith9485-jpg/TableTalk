@@ -61,6 +61,7 @@ import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MicCaptureProfile
+import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.ui.components.AcousticSliderRow
 import com.tabletalk.app.ui.components.LevelMeterBar
@@ -93,6 +94,7 @@ fun AmplifierSection(
     onToggleKaraokeMode: () -> Unit,
     onApplyLoopbackRun: (LoopbackResult) -> Unit,
     onClearLoopbackHistory: () -> Unit,
+    platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -257,7 +259,10 @@ fun AmplifierSection(
         }
 
         // Classic Bluetooth A2DP High-Lag Warning Card
-        if (telemetry.isHighLagClassicA2dp && settings.btRouteProfile != BtRouteProfile.SCO_VOICE) {
+        if (platformCapabilities.supportsBluetoothRouteSelection &&
+            telemetry.isHighLagClassicA2dp &&
+            settings.btRouteProfile != BtRouteProfile.SCO_VOICE
+        ) {
             Surface(
                 color = palette.amberBg,
                 shape = RoundedCornerShape(12.dp),
@@ -336,7 +341,14 @@ fun AmplifierSection(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.heightIn(min = 40.dp),
                     ) {
-                        Text("I Have Bluetooth Headphones Connected", fontSize = 12.sp)
+                        Text(
+                            text = if (platformCapabilities.supportsBluetoothRouteSelection) {
+                                "I Have Bluetooth Headphones Connected"
+                            } else {
+                                "I Have Headphones Connected"
+                            },
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }
@@ -370,7 +382,7 @@ fun AmplifierSection(
                     } else {
                         CaptureSource.PHONE_MIC
                     },
-                    labelProvider = { it.label },
+                    labelProvider = { platformCapabilities.captureSourceLabel(it) },
                     onSelect = { onUpdateSettings(settings.copy(captureSource = it)) },
                 )
             }
@@ -417,7 +429,7 @@ fun AmplifierSection(
                 },
             )
             Text(
-                text = settings.processingMode.description,
+                text = platformCapabilities.processingModeDescription(settings.processingMode),
                 fontSize = 12.sp,
                 color = palette.textSecondary,
             )
@@ -462,7 +474,7 @@ fun AmplifierSection(
                     color = palette.textPrimary,
                 )
                 Text(
-                    text = settings.fidelityMode.badge,
+                    text = platformCapabilities.fidelityModeBadge(settings.fidelityMode),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = palette.textSecondary,
@@ -475,7 +487,7 @@ fun AmplifierSection(
                 onSelect = { onUpdateSettings(settings.copy(fidelityMode = it)) },
             )
             Text(
-                text = settings.fidelityMode.description,
+                text = platformCapabilities.fidelityModeDescription(settings.fidelityMode),
                 fontSize = 12.sp,
                 color = palette.textSecondary,
             )
@@ -975,31 +987,32 @@ fun AmplifierSection(
 
         HorizontalDivider(color = palette.cardBorder)
 
-        // Bluetooth Route Profile & Buffer Quantum
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Bluetooth Route Profile",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (route in BtRouteProfile.entries) {
-                    OptionChip(
-                        label = route.label,
-                        selected = settings.btRouteProfile == route,
-                        onClick = { onUpdateSettings(settings.copy(btRouteProfile = route)) },
-                    )
+        if (platformCapabilities.supportsBluetoothRouteSelection) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Bluetooth Route Profile",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (route in BtRouteProfile.entries) {
+                        OptionChip(
+                            label = route.label,
+                            selected = settings.btRouteProfile == route,
+                            onClick = { onUpdateSettings(settings.copy(btRouteProfile = route)) },
+                        )
+                    }
                 }
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Oboe Buffer Quantum & Mic Capture",
+                text = platformCapabilities.bufferSectionTitle,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
@@ -1010,16 +1023,18 @@ fun AmplifierSection(
                 labelProvider = { it.label },
                 onSelect = { onUpdateSettings(settings.copy(bufferProfile = it)) },
             )
-            SegmentedSelector(
-                options = MicCaptureProfile.entries,
-                selected = settings.micCaptureProfile,
-                labelProvider = { it.label },
-                enabled = settings.processingMode != ProcessingMode.UNPROCESSED,
-                onSelect = { onUpdateSettings(settings.copy(micCaptureProfile = it)) },
-            )
+            if (platformCapabilities.supportsMicCaptureProfile) {
+                SegmentedSelector(
+                    options = MicCaptureProfile.entries,
+                    selected = settings.micCaptureProfile,
+                    labelProvider = { it.label },
+                    enabled = settings.processingMode != ProcessingMode.UNPROCESSED,
+                    onSelect = { onUpdateSettings(settings.copy(micCaptureProfile = it)) },
+                )
+            }
         }
 
-        // Collapsible Bluetooth & Device Latency Lab
+        // Collapsible Device & Driver Latency Lab
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = palette.surfaceMuted,
@@ -1046,7 +1061,7 @@ fun AmplifierSection(
                         )
                         Column {
                             Text(
-                                text = "Device & Bluetooth Latency Lab",
+                                text = platformCapabilities.latencyLabTitle,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp,
                                 color = palette.textPrimary,
@@ -1086,21 +1101,25 @@ fun AmplifierSection(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                OptionChip(
-                                    label = "Pixel 8a Ultra-Low",
-                                    selected = false,
-                                    onClick = onApplyPixel8aPreset,
-                                )
-                                OptionChip(
-                                    label = "Alexa Tab 8 Tabletop",
-                                    selected = false,
-                                    onClick = onApplyAlexaTab8Preset,
-                                )
-                                OptionChip(
-                                    label = "Classic BT SCO",
-                                    selected = settings.btRouteProfile == BtRouteProfile.SCO_VOICE,
-                                    onClick = onSwitchToBtScoLowLag,
-                                )
+                                if (platformCapabilities.supportsAndroidDevicePresets) {
+                                    OptionChip(
+                                        label = "Pixel 8a Ultra-Low",
+                                        selected = false,
+                                        onClick = onApplyPixel8aPreset,
+                                    )
+                                    OptionChip(
+                                        label = "Alexa Tab 8 Tabletop",
+                                        selected = false,
+                                        onClick = onApplyAlexaTab8Preset,
+                                    )
+                                }
+                                if (platformCapabilities.supportsBluetoothRouteSelection) {
+                                    OptionChip(
+                                        label = "Classic BT SCO",
+                                        selected = settings.btRouteProfile == BtRouteProfile.SCO_VOICE,
+                                        onClick = onSwitchToBtScoLowLag,
+                                    )
+                                }
                                 OptionChip(
                                     label = "Min-Lag Raw",
                                     selected = settings.processingMode == ProcessingMode.UNPROCESSED && settings.lockMinimumBuffer,
@@ -1114,7 +1133,7 @@ fun AmplifierSection(
                             }
                         }
 
-                        // Live Earbud Delay Measurement
+                        // Live Loopback Delay Measurement
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = palette.cardBg,
@@ -1130,7 +1149,7 @@ fun AmplifierSection(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "Live Earbud Delay Measurement",
+                                        text = platformCapabilities.loopbackTitle,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 12.sp,
                                         color = palette.textPrimary,
@@ -1149,7 +1168,7 @@ fun AmplifierSection(
                                     )
                                 }
                                 Text(
-                                    text = "Hold one earbud 2–4 cm from your bottom mic and tap Measure to time real mouth-to-ear delay.",
+                                    text = platformCapabilities.loopbackSubtitle,
                                     fontSize = 11.sp,
                                     color = palette.textSecondary,
                                 )
@@ -1166,7 +1185,7 @@ fun AmplifierSection(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (telemetry.loopbackRunning) "Listening for Impulse…" else "Measure Earbud Delay",
+                                        text = if (telemetry.loopbackRunning) "Listening for Impulse…" else platformCapabilities.loopbackButtonLabel,
                                         fontSize = 12.sp,
                                     )
                                 }
@@ -1256,7 +1275,7 @@ fun AmplifierSection(
                             }
                         }
 
-                        // 4 Latency Switches
+                        // Latency Switches
                         LabToggleRow(
                             title = "Lock Minimum Buffer",
                             subtitle = "Locks buffer to 1× hardware burst and disables StutterGuard expansion.",
@@ -1264,23 +1283,25 @@ fun AmplifierSection(
                             onCheckedChange = { onUpdateSettings(settings.copy(lockMinimumBuffer = it)) },
                         )
                         LabToggleRow(
-                            title = "BT Keep-Awake (-78 dBFS)",
-                            subtitle = "Sub-audible pilot prevents earbud A2DP sleep between words.",
+                            title = platformCapabilities.btKeepAwakeTitle,
+                            subtitle = platformCapabilities.btKeepAwakeSubtitle,
                             checked = settings.btKeepAwakeCarrier,
                             onCheckedChange = { onUpdateSettings(settings.copy(btKeepAwakeCarrier = it)) },
                         )
                         LabToggleRow(
                             title = "Zero-Backlog Mic Drain",
-                            subtitle = "Flushes queued Oboe input frames every callback to eliminate drift.",
+                            subtitle = platformCapabilities.zeroBacklogSubtitle,
                             checked = settings.zeroBacklogDrain,
                             onCheckedChange = { onUpdateSettings(settings.copy(zeroBacklogDrain = it)) },
                         )
-                        LabToggleRow(
-                            title = "Bypass Spatializer DSP",
-                            subtitle = "Skips ~45 ms Android Spatial Audio head-tracking stage on Pixel 8a.",
-                            checked = settings.bypassSpatializer,
-                            onCheckedChange = { onUpdateSettings(settings.copy(bypassSpatializer = it)) },
-                        )
+                        if (platformCapabilities.supportsSpatializerBypass) {
+                            LabToggleRow(
+                                title = "Bypass Spatializer DSP",
+                                subtitle = "Skips ~45 ms Android Spatial Audio head-tracking stage on Pixel 8a.",
+                                checked = settings.bypassSpatializer,
+                                onCheckedChange = { onUpdateSettings(settings.copy(bypassSpatializer = it)) },
+                            )
+                        }
                     }
                 }
             }
