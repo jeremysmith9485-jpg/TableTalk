@@ -24,12 +24,29 @@ protocol RtcPeerSessionListener: AnyObject {
     func onLocalIceCandidate(peerId: String, candidate: IceCandidateSpec)
     func onConnectionStateChanged(peerId: String, state: PeerConnectionState)
     func onNegotiationNeeded(peerId: String)
+    func onDataChannelOpen(peerId: String, channelLabel: String)
+    func onDataChannelMessage(peerId: String, channelLabel: String, payload: String)
+}
+
+protocol VoipDataChannelListener: AnyObject {
+    func onDataChannelOpen(peerId: String, channelLabel: String)
+    func onDataChannelMessage(peerId: String, channelLabel: String, payload: String)
+    func onPeerDisconnected(peerId: String)
+}
+
+protocol MapDataChannelTransport: AnyObject {
+    @discardableResult
+    func sendDataToPeer(peerId: String, channelLabel: String, payload: String) -> Bool
+    @discardableResult
+    func broadcastData(channelLabel: String, payload: String) -> Int
 }
 
 protocol RtcPeerSession: AnyObject {
     func configureMedia(sendAudio: Bool, receiveAudio: Bool, sendVideo: Bool)
     func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool)
     func applyMapVideoProfile(active: Bool, maxFps: Int, maxBitrateBps: Int)
+    func sendDataChannelMessage(channelLabel: String, payload: String) -> Bool
+    func isDataChannelOpen(channelLabel: String) -> Bool
     func createOffer() -> SessionDescription?
     func createAnswer() -> SessionDescription?
     func setLocalDescription(_ sdp: SessionDescription)
@@ -44,6 +61,8 @@ protocol RtcPeerSession: AnyObject {
 extension RtcPeerSession {
     func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool) {}
     func applyMapVideoProfile(active: Bool, maxFps: Int, maxBitrateBps: Int) {}
+    func sendDataChannelMessage(channelLabel: String, payload: String) -> Bool { false }
+    func isDataChannelOpen(channelLabel: String) -> Bool { false }
 }
 
 protocol RtcPeerEngineFactory: AnyObject {
@@ -57,12 +76,16 @@ protocol RtcPeerEngineFactory: AnyObject {
 /// Swift mirror of `VoipMeshCoordinator.kt`: manages a 2-6 peer WebRTC mesh with
 /// W3C Perfect Negotiation (`isPolite = localPeerId < remotePeerId`), early ICE queueing,
 /// automatic ICE restart recovery, speaking hysteresis, and Dedicated `map_cam` rules.
-final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
+final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDataChannelTransport {
     static let maxTotalVoipPeers = 6
     static let maxRemoteVoicePeers = maxTotalVoipPeers - 1
     static let maxIceRestartAttempts = 3
+    static let mapEphemeralChannel = "map-ephemeral"
+    static let mapStateChannel = "map-state"
     private static let speakOnThresholdDb: Float = -48.0
     private static let speakOffThresholdDb: Float = -54.0
+
+    weak var dataChannelListener: VoipDataChannelListener?
 
     private final class PeerSlot {
         let session: RtcPeerSession
@@ -109,6 +132,14 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         func onNegotiationNeeded(peerId: String) {
             owner?.initiateOffer(peerId: peerId)
         }
+
+        func onDataChannelOpen(peerId: String, channelLabel: String) {
+            owner?.dataChannelListener?.onDataChannelOpen(peerId: peerId, channelLabel: channelLabel)
+        }
+
+        func onDataChannelMessage(peerId: String, channelLabel: String, payload: String) {
+            owner?.dataChannelListener?.onDataChannelMessage(peerId: peerId, channelLabel: channelLabel, payload: payload)
+        }
     }
 
     @Published private(set) var state = VoipMeshUiState()
@@ -127,8 +158,49 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     private var audioOnlySaver = false
     private var localCameraEnabled = false
     private var mapCamSharing = false
+    private var mapSyncActive = false
     private var mapTargetFps = 20
     private let adaptiveVideo = AdaptiveVideoController()
+
+    func setMapSyncActive(_ active: Bool) {
+        lock.lock()
+        if mapSyncActive == active {
+            lock.unlock()
+            return
+        }
+        mapSyncActive = active
+        let toNegotiate = reconcileSessionsLocked()
+        updateMediaConfigsLocked()
+        emitStateLocked()
+        lock.unlock()
+
+        for peerId in toNegotiate {
+            initiateOffer(peerId: peerId)
+        }
+    }
+
+    @discardableResult
+    func sendDataToPeer(peerId: String, channelLabel: String, payload: String) -> Bool {
+        lock.lock()
+        let session = peerSlots[peerId]?.session
+        lock.unlock()
+        guard let session else { return false }
+        return session.sendDataChannelMessage(channelLabel: channelLabel, payload: payload)
+    }
+
+    @discardableResult
+    func broadcastData(channelLabel: String, payload: String) -> Int {
+        lock.lock()
+        let sessions = peerSlots.values.map { $0.session }
+        lock.unlock()
+        var count = 0
+        for session in sessions {
+            if session.sendDataChannelMessage(channelLabel: channelLabel, payload: payload) {
+                count += 1
+            }
+        }
+        return count
+    }
 
     init(signaling: VoipSignalingTransport, engineFactory: RtcPeerEngineFactory) {
         self.signaling = signaling
@@ -366,7 +438,8 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
 
     func onPeerLeft(peerId: String) {
         lock.lock()
-        peerSlots.removeValue(forKey: peerId)?.session.close()
+        let removed = peerSlots.removeValue(forKey: peerId)
+        removed?.session.close()
         if let room = currentRoom {
             currentRoom = SharedTableRoomState(
                 roomCode: room.roomCode,
@@ -385,15 +458,23 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         }
         emitStateLocked()
         lock.unlock()
+        if removed != nil {
+            dataChannelListener?.onPeerDisconnected(peerId: peerId)
+        }
     }
 
     func onRoomClosed() {
         lock.lock()
+        let ids = Array(peerSlots.keys)
         inVoiceCall = false
+        mapSyncActive = false
         currentRoom = nil
         closeAllSessionsLocked()
         emitStateLocked()
         lock.unlock()
+        for id in ids {
+            dataChannelListener?.onPeerDisconnected(peerId: id)
+        }
     }
 
     func onOfferReceived(fromPeerId: String, sdp: SessionDescription) {
@@ -523,7 +604,7 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
 
         let publishingMap = (localRole == .mapCam) || mapCamSharing
         var desired: [SharedTableParticipant] = []
-        if !inVoiceCall && !publishingMap {
+        if !inVoiceCall && !publishingMap && !mapSyncActive {
             if let camId = room.mapCamPeerId, camId != myId,
                let camParticipant = room.participants.first(where: { $0.id == camId }) {
                 desired.append(camParticipant)
@@ -569,7 +650,7 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         }
         let publishingMap = (localRole == .mapCam) || mapCamSharing
         let receiveOnlyMap = !inVoiceCall && !publishingMap && participant.peerRole == .mapCam
-        guard inVoiceCall || publishingMap || receiveOnlyMap else {
+        guard inVoiceCall || publishingMap || mapSyncActive || receiveOnlyMap else {
             return nil
         }
         if participant.peerRole != .mapCam {

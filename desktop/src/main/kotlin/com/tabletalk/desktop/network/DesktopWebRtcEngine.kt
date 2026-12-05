@@ -12,6 +12,7 @@ import com.tabletalk.app.network.RtcPeerSession
 import com.tabletalk.app.network.RtcPeerSessionListener
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.network.VideoQualityTier
+import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.app.network.i420ToSnapshot
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.KeystoneI420Warper
@@ -21,6 +22,11 @@ import dev.onvoid.webrtc.PeerConnectionFactory
 import dev.onvoid.webrtc.PeerConnectionObserver
 import dev.onvoid.webrtc.RTCAnswerOptions
 import dev.onvoid.webrtc.RTCConfiguration
+import dev.onvoid.webrtc.RTCDataChannel
+import dev.onvoid.webrtc.RTCDataChannelBuffer
+import dev.onvoid.webrtc.RTCDataChannelInit
+import dev.onvoid.webrtc.RTCDataChannelObserver
+import dev.onvoid.webrtc.RTCDataChannelState
 import dev.onvoid.webrtc.RTCIceCandidate
 import dev.onvoid.webrtc.RTCIceServer
 import dev.onvoid.webrtc.RTCOfferOptions
@@ -635,6 +641,8 @@ class DesktopWebRtcEngine(
         private var allowReceiveAudio = true
         private var statsFuture: ScheduledFuture<*>? = null
         private var prevPacketsLost = -1L
+        private var ephemeralChannel: RTCDataChannel? = null
+        private var stateChannel: RTCDataChannel? = null
 
         private val nativeLittleEndian = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN
 
@@ -692,6 +700,10 @@ class DesktopWebRtcEngine(
             override fun onAddTrack(receiver: RTCRtpReceiver, mediaStreams: Array<out MediaStream>?) {
                 attachRemoteTrack(receiver.track)
             }
+
+            override fun onDataChannel(dataChannel: RTCDataChannel) {
+                attachDataChannel(dataChannel)
+            }
         }
 
         private val peerConnection: RTCPeerConnection
@@ -719,7 +731,88 @@ class DesktopWebRtcEngine(
                 mt.setEnabled(false)
                 peerConnection.addTrack(mt, listOf("tabletalk-map"))
             }
+            initDataChannels()
             initialized.set(true)
+        }
+
+        private fun initDataChannels() {
+            runCatching {
+                val ephInit = RTCDataChannelInit().apply {
+                    ordered = false
+                    maxRetransmits = 0
+                    negotiated = true
+                    id = 0
+                    priority = RTCPriorityType.HIGH
+                }
+                peerConnection.createDataChannel(VoipMeshCoordinator.MAP_EPHEMERAL_CHANNEL, ephInit)
+                    ?.let(::attachDataChannel)
+
+                val stateInit = RTCDataChannelInit().apply {
+                    ordered = true
+                    negotiated = true
+                    id = 1
+                    priority = RTCPriorityType.MEDIUM
+                }
+                peerConnection.createDataChannel(VoipMeshCoordinator.MAP_STATE_CHANNEL, stateInit)
+                    ?.let(::attachDataChannel)
+            }
+        }
+
+        private fun attachDataChannel(channel: RTCDataChannel) {
+            val label = channel.label ?: return
+            if (label == VoipMeshCoordinator.MAP_EPHEMERAL_CHANNEL) {
+                ephemeralChannel = channel
+            } else if (label == VoipMeshCoordinator.MAP_STATE_CHANNEL) {
+                stateChannel = channel
+            }
+            channel.registerObserver(
+                object : RTCDataChannelObserver {
+                    override fun onBufferedAmountChange(previousAmount: Long) {}
+                    override fun onStateChange() {
+                        if (closed.get()) return
+                        if (channel.state == RTCDataChannelState.OPEN) {
+                            dispatchSignal { listener.onDataChannelOpen(peerId, label) }
+                        }
+                    }
+
+                    override fun onMessage(buffer: RTCDataChannelBuffer) {
+                        if (closed.get()) return
+                        val bb = buffer.data
+                        val bytes = ByteArray(bb.remaining())
+                        bb.get(bytes)
+                        val text = String(bytes, Charsets.UTF_8)
+                        dispatchSignal { listener.onDataChannelMessage(peerId, label, text) }
+                    }
+                },
+            )
+            if (channel.state == RTCDataChannelState.OPEN && !closed.get()) {
+                dispatchSignal { listener.onDataChannelOpen(peerId, label) }
+            }
+        }
+
+        override fun sendDataChannelMessage(channelLabel: String, payload: String): Boolean {
+            if (closed.get()) return false
+            val dc = when (channelLabel) {
+                VoipMeshCoordinator.MAP_EPHEMERAL_CHANNEL -> ephemeralChannel
+                VoipMeshCoordinator.MAP_STATE_CHANNEL -> stateChannel
+                else -> null
+            } ?: return false
+            if (dc.state != RTCDataChannelState.OPEN) return false
+            return runCatching {
+                val bytes = payload.toByteArray(Charsets.UTF_8)
+                dc.send(RTCDataChannelBuffer(ByteBuffer.wrap(bytes), false))
+                true
+            }.getOrDefault(false)
+        }
+
+        override fun isDataChannelOpen(channelLabel: String): Boolean {
+            if (closed.get()) return false
+            val dc = when (channelLabel) {
+                VoipMeshCoordinator.MAP_EPHEMERAL_CHANNEL -> ephemeralChannel
+                VoipMeshCoordinator.MAP_STATE_CHANNEL -> stateChannel
+                else -> null
+            } ?: return false
+            return dc.state == RTCDataChannelState.OPEN
         }
 
         private fun applyAudioFirstPriority() {
@@ -868,6 +961,10 @@ class DesktopWebRtcEngine(
                 // Handled inside synchronize; remove key outside lock.
             }
             removeVideoFrame("map")
+            runCatching { ephemeralChannel?.unregisterObserver(); ephemeralChannel?.close(); ephemeralChannel?.dispose() }
+            runCatching { stateChannel?.unregisterObserver(); stateChannel?.close(); stateChannel?.dispose() }
+            ephemeralChannel = null
+            stateChannel = null
             runCatching { localMapVideoTrack?.dispose() }
             runCatching { localVideoTrack?.dispose() }
             runCatching { localAudioTrack.dispose() }

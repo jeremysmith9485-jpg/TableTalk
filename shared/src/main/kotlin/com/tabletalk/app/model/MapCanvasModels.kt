@@ -161,6 +161,47 @@ data class BoardRect(
     val height: Float,
 )
 
+object PeerColorPalette {
+    private val COLORS = listOf(
+        0xFFEF4444L,
+        0xFF3B82F6L,
+        0xFF10B981L,
+        0xFFF59E0BL,
+        0xFFA855F7L,
+        0xFF06B6D4L,
+        0xFFF43F5EL,
+        0xFF84CC16L,
+    )
+
+    fun colorForPeer(peerId: String): Long {
+        if (peerId.isEmpty()) return COLORS[0]
+        val hash = peerId.fold(17) { acc, ch -> acc * 31 + ch.code }
+        val idx = ((hash % COLORS.size) + COLORS.size) % COLORS.size
+        return COLORS[idx]
+    }
+}
+
+data class RemotePointer(
+    val peerId: String,
+    val displayName: String,
+    val x: Float,
+    val y: Float,
+    val colorArgb: Long,
+    val active: Boolean = true,
+    val updatedAtMs: Long = 0L,
+    val seq: Long = 0L,
+)
+
+data class MapPingRipple(
+    val id: String,
+    val peerId: String,
+    val displayName: String,
+    val x: Float,
+    val y: Float,
+    val colorArgb: Long,
+    val createdAtMs: Long = 0L,
+)
+
 data class StrokeBounds(
     val minX: Float,
     val minY: Float,
@@ -179,12 +220,15 @@ data class MapCanvasState(
     val strokes: List<VectorStroke> = emptyList(),
     val highlightedCell: GridCell? = null,
     val quickMapInitialized: Boolean = false,
-    val activeTool: MapTool = MapTool.FREEHAND,
+    val activeTool: MapTool = MapTool.POINTER,
     val selectedColorArgb: Long = 0xFFEF4444L,
     val strokeWidthNorm: Float = 0.0048f,
     val snapToGrid: Boolean = true,
     val undoStack: List<MapHistoryAction> = emptyList(),
     val redoStack: List<MapHistoryAction> = emptyList(),
+    val remotePointers: Map<String, RemotePointer> = emptyMap(),
+    val activePings: List<MapPingRipple> = emptyList(),
+    val stateVersion: Long = 0L,
     val lastExportStatus: String? = null,
 )
 

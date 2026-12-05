@@ -571,7 +571,7 @@ private final class AppleVideoFrameRenderer: NSObject, RTCVideoRenderer {
     }
 }
 
-private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnectionDelegate {
+private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     private let peerId: String
     private weak var listener: RtcPeerSessionListener?
     private let signalQueue: DispatchQueue
@@ -600,6 +600,8 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     private var allowReceiveAudio = true
     private var receiveGain: Float = 1.0
     private var statsTimer: DispatchSourceTimer?
+    private var ephemeralChannel: RTCDataChannel?
+    private var stateChannel: RTCDataChannel?
 
     private final class RTCAudioTrackOrVideoTrackHolder {
         let track: RTCVideoTrack
@@ -655,9 +657,55 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         self.videoSender = pc?.add(localVideoTrack, streamIds: ["tabletalk-voip"])
         self.mapVideoSender = pc?.add(localMapVideoTrack, streamIds: ["tabletalk-map"])
 
+        let ephCfg = RTCDataChannelConfiguration()
+        ephCfg.isOrdered = false
+        ephCfg.maxRetransmits = 0
+        ephCfg.isNegotiated = true
+        ephCfg.channelId = 0
+        if let dc = pc?.dataChannel(forLabel: VoipMeshCoordinator.mapEphemeralChannel, configuration: ephCfg) {
+            self.ephemeralChannel = dc
+            dc.delegate = self
+        }
+
+        let stateCfg = RTCDataChannelConfiguration()
+        stateCfg.isOrdered = true
+        stateCfg.isNegotiated = true
+        stateCfg.channelId = 1
+        if let dc = pc?.dataChannel(forLabel: VoipMeshCoordinator.mapStateChannel, configuration: stateCfg) {
+            self.stateChannel = dc
+            dc.delegate = self
+        }
+
         lock.lock()
         initialized = true
         lock.unlock()
+    }
+
+    func sendDataChannelMessage(channelLabel: String, payload: String) -> Bool {
+        lock.lock()
+        let isClosed = closed
+        let dc: RTCDataChannel? = {
+            if channelLabel == VoipMeshCoordinator.mapEphemeralChannel { return ephemeralChannel }
+            if channelLabel == VoipMeshCoordinator.mapStateChannel { return stateChannel }
+            return nil
+        }()
+        lock.unlock()
+        guard !isClosed, let dc, dc.readyState == .open, let data = payload.data(using: .utf8) else {
+            return false
+        }
+        return dc.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+
+    func isDataChannelOpen(channelLabel: String) -> Bool {
+        lock.lock()
+        let isClosed = closed
+        let dc: RTCDataChannel? = {
+            if channelLabel == VoipMeshCoordinator.mapEphemeralChannel { return ephemeralChannel }
+            if channelLabel == VoipMeshCoordinator.mapStateChannel { return stateChannel }
+            return nil
+        }()
+        lock.unlock()
+        return !isClosed && (dc?.readyState == .open)
     }
 
     deinit {
@@ -857,7 +905,16 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         remoteMapVideoTrack = nil
         remoteAudioTrack = nil
         remoteAudioReceiver = nil
+        let ephDc = ephemeralChannel
+        let stateDc = stateChannel
+        ephemeralChannel = nil
+        stateChannel = nil
         lock.unlock()
+
+        ephDc?.delegate = nil
+        ephDc?.close()
+        stateDc?.delegate = nil
+        stateDc?.close()
 
         if let vHolder {
             vHolder.track.remove(vHolder.renderer)
@@ -949,7 +1006,53 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        let label = dataChannel.label
+        lock.lock()
+        if closed {
+            lock.unlock()
+            return
+        }
+        if label == VoipMeshCoordinator.mapEphemeralChannel {
+            ephemeralChannel = dataChannel
+        } else if label == VoipMeshCoordinator.mapStateChannel {
+            stateChannel = dataChannel
+        }
+        lock.unlock()
+        dataChannel.delegate = self
+        if dataChannel.readyState == .open {
+            let id = peerId
+            signalQueue.async { [weak self] in
+                self?.listener?.onDataChannelOpen(peerId: id, channelLabel: label)
+            }
+        }
+    }
+
+    // MARK: - RTCDataChannelDelegate
+
+    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        lock.lock()
+        let isClosed = closed
+        lock.unlock()
+        guard !isClosed, dataChannel.readyState == .open else { return }
+        let label = dataChannel.label
+        let id = peerId
+        signalQueue.async { [weak self] in
+            self?.listener?.onDataChannelOpen(peerId: id, channelLabel: label)
+        }
+    }
+
+    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        lock.lock()
+        let isClosed = closed
+        lock.unlock()
+        guard !isClosed, let text = String(data: buffer.data, encoding: .utf8) else { return }
+        let label = dataChannel.label
+        let id = peerId
+        signalQueue.async { [weak self] in
+            self?.listener?.onDataChannelMessage(peerId: id, channelLabel: label, payload: text)
+        }
+    }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didStartReceivingOn transceiver: RTCRtpTransceiver) {
         if let audio = transceiver.receiver.track as? RTCAudioTrack {

@@ -13,6 +13,12 @@ struct UnifiedMapCanvasView: View {
     @State private var eraserCursorNorm: NormalizedPoint? = nil
     @State private var erasedInCurrentDrag: Set<String> = []
     @State private var isPinching: Bool = false
+    @State private var localPointerNorm: NormalizedPoint? = nil
+    @State private var lastTapDate: Date = .distantPast
+    @State private var lastTapLocation: CGPoint = .zero
+    @State private var longPressWorkItem: DispatchWorkItem? = nil
+    @State private var longPressFired: Bool = false
+    @State private var movedPastSlop: Bool = false
 
     var body: some View {
         let canvas = viewModel.mapCanvasState
@@ -35,6 +41,7 @@ struct UnifiedMapCanvasView: View {
             mode: canvas.backgroundMode,
             cameraAspect: camAspect
         )
+        let hasEphemerals = !canvas.activePings.isEmpty || !canvas.remotePointers.isEmpty
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -196,7 +203,7 @@ struct UnifiedMapCanvasView: View {
             } else {
                 Text(localRole == .mapCam
                      ? "Map Cam view only · Audio & drawing disabled on dedicated camera device."
-                     : "GM locked drawing · Pointer, cell highlight, and Zoom/Pan are active.")
+                     : "Pointer Mode · Drag to point laser, double-tap or hold to ping, 2-finger to zoom/pan.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -242,24 +249,36 @@ struct UnifiedMapCanvasView: View {
                     }
                     .drawingGroup()
 
-                    // Lightweight transient overlay for live draft stroke and eraser reticle
-                    Canvas { ctx, size in
-                        let r = MapGridEngine.transformedBoardRect(
-                            viewportW: size.width,
-                            viewportH: size.height,
-                            boardAspect: boardAspect,
-                            transform: viewportTransform
-                        )
-                        if let draftStroke {
-                            drawStrokes(ctx: &ctx, rect: r, strokes: [draftStroke])
-                        }
-                        if let eraserPt = eraserCursorNorm {
-                            let cx = r.left + CGFloat(eraserPt.x) * r.width
-                            let cy = r.top + CGFloat(eraserPt.y) * r.height
-                            let rad = min(28, max(10, 0.02 * r.height))
-                            let oval = Path(ellipseIn: CGRect(x: cx - rad, y: cy - rad, width: rad * 2, height: rad * 2))
-                            ctx.fill(oval, with: .color(Color.white.opacity(0.28)))
-                            ctx.stroke(oval, with: .color(Color.red), lineWidth: 1.5)
+                    // Transient draft stroke + eraser reticle + animated 60 fps pointers & ping ripples
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: canvas.activePings.isEmpty)) { timeline in
+                        let nowMs = Int64(timeline.date.timeIntervalSince1970 * 1000.0)
+                        Canvas { ctx, size in
+                            let r = MapGridEngine.transformedBoardRect(
+                                viewportW: size.width,
+                                viewportH: size.height,
+                                boardAspect: boardAspect,
+                                transform: viewportTransform
+                            )
+                            if let draftStroke {
+                                drawStrokes(ctx: &ctx, rect: r, strokes: [draftStroke])
+                            }
+                            if let eraserPt = eraserCursorNorm {
+                                let cx = r.left + CGFloat(eraserPt.x) * r.width
+                                let cy = r.top + CGFloat(eraserPt.y) * r.height
+                                let rad = min(28, max(10, 0.02 * r.height))
+                                let oval = Path(ellipseIn: CGRect(x: cx - rad, y: cy - rad, width: rad * 2, height: rad * 2))
+                                ctx.fill(oval, with: .color(Color.white.opacity(0.28)))
+                                ctx.stroke(oval, with: .color(Color.red), lineWidth: 1.5)
+                            }
+                            drawPingsAndPointers(
+                                ctx: &ctx,
+                                rect: r,
+                                nowMs: nowMs,
+                                localPointer: localPointerNorm,
+                                localColorArgb: PeerColorPalette.colorForPeer(localPeerId ?? "local"),
+                                remotePointers: Array(canvas.remotePointers.values),
+                                activePings: canvas.activePings
+                            )
                         }
                     }
 
@@ -285,23 +304,33 @@ struct UnifiedMapCanvasView: View {
                                 boardAspect: boardAspect,
                                 transform: viewportTransform
                             )
+                            let travel = hypot(value.translation.width, value.translation.height)
+                            if travel >= 14.0 && !movedPastSlop {
+                                movedPastSlop = true
+                                longPressWorkItem?.cancel()
+                                longPressWorkItem = nil
+                            }
 
                             switch activeTool {
                             case .pointer:
-                                let base = gestureBaseTransform ?? viewportTransform
-                                if gestureBaseTransform == nil {
-                                    gestureBaseTransform = viewportTransform
+                                if longPressWorkItem == nil && !movedPastSlop && !longPressFired {
+                                    let startNorm = MapGridEngine.screenToBoard(
+                                        sx: value.startLocation.x,
+                                        sy: value.startLocation.y,
+                                        viewportW: vw,
+                                        viewportH: vh,
+                                        boardAspect: boardAspect,
+                                        transform: viewportTransform
+                                    )
+                                    let work = DispatchWorkItem { [weak viewModel] in
+                                        longPressFired = true
+                                        viewModel?.emitMapPing(startNorm)
+                                    }
+                                    longPressWorkItem = work
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
                                 }
-                                viewportTransform = MapGridEngine.clampTransform(
-                                    MapViewportTransform(
-                                        scale: base.scale,
-                                        panX: base.panX + value.translation.width,
-                                        panY: base.panY + value.translation.height
-                                    ),
-                                    viewportW: vw,
-                                    viewportH: vh,
-                                    boardAspect: boardAspect
-                                )
+                                localPointerNorm = norm
+                                viewModel.publishLocalPointer(norm, active: true)
 
                             case .freehand, .line, .circleAoe, .coneAoe:
                                 if draftStroke == nil {
@@ -423,18 +452,32 @@ struct UnifiedMapCanvasView: View {
                             }
                         }
                         .onEnded { value in
+                            longPressWorkItem?.cancel()
+                            longPressWorkItem = nil
                             gestureBaseTransform = nil
+                            let norm = MapGridEngine.screenToBoard(
+                                sx: value.location.x,
+                                sy: value.location.y,
+                                viewportW: vw,
+                                viewportH: vh,
+                                boardAspect: boardAspect,
+                                transform: viewportTransform
+                            )
                             if activeTool == .pointer {
-                                if hypot(value.translation.width, value.translation.height) < 6.0 {
-                                    let norm = MapGridEngine.screenToBoard(
-                                        sx: value.location.x,
-                                        sy: value.location.y,
-                                        viewportW: vw,
-                                        viewportH: vh,
-                                        boardAspect: boardAspect,
-                                        transform: viewportTransform
-                                    )
-                                    viewModel.selectMapCell(MapGridEngine.hitTestCell(norm, spec: canvas.gridSpec))
+                                localPointerNorm = nil
+                                viewModel.publishLocalPointer(norm, active: false)
+                                if hypot(value.translation.width, value.translation.height) < 12.0 && !longPressFired {
+                                    let now = Date()
+                                    let dt = now.timeIntervalSince(lastTapDate)
+                                    let dist = hypot(value.location.x - lastTapLocation.x, value.location.y - lastTapLocation.y)
+                                    if dt <= 0.32 && dist <= 40.0 {
+                                        lastTapDate = .distantPast
+                                        viewModel.emitMapPing(norm)
+                                    } else {
+                                        lastTapDate = now
+                                        lastTapLocation = value.location
+                                        viewModel.selectMapCell(MapGridEngine.hitTestCell(norm, spec: canvas.gridSpec))
+                                    }
                                 }
                             } else if let completed = draftStroke, !isPinching {
                                 let valid: Bool
@@ -463,15 +506,23 @@ struct UnifiedMapCanvasView: View {
                             draftReadout = nil
                             eraserCursorNorm = nil
                             erasedInCurrentDrag.removeAll()
+                            movedPastSlop = false
+                            longPressFired = false
                         }
                 )
                 .simultaneousGesture(
                     MagnificationGesture()
                         .onChanged { mag in
                             isPinching = true
+                            longPressWorkItem?.cancel()
+                            longPressWorkItem = nil
                             draftStroke = nil
                             draftReadout = nil
                             eraserCursorNorm = nil
+                            if localPointerNorm != nil {
+                                localPointerNorm = nil
+                                viewModel.publishLocalPointer(NormalizedPoint(x: 0.5, y: 0.5), active: false)
+                            }
                             let base = gestureBaseTransform ?? viewportTransform
                             if gestureBaseTransform == nil {
                                 gestureBaseTransform = viewportTransform
@@ -546,6 +597,14 @@ struct UnifiedMapCanvasView: View {
                 .onChange(of: geo.size) { newSize in viewportSize = newSize }
             }
             .frame(minHeight: 240, maxHeight: 400)
+            .task(id: hasEphemerals) {
+                guard hasEphemerals else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                    viewModel.pruneMapEphemeral(nowMs: nowMs)
+                }
+            }
 
             if let exportStatus = canvas.lastExportStatus {
                 Text(exportStatus)
@@ -572,6 +631,57 @@ struct UnifiedMapCanvasView: View {
             viewportH: vh,
             boardAspect: boardAspect
         )
+    }
+
+    private func drawPingsAndPointers(
+        ctx: inout GraphicsContext,
+        rect: BoardRect,
+        nowMs: Int64,
+        localPointer: NormalizedPoint?,
+        localColorArgb: UInt64,
+        remotePointers: [RemotePointer],
+        activePings: [MapPingRipple]
+    ) {
+        for ping in activePings {
+            let age = min(MapSyncChannel.pingDurationMs, max(0, nowMs - ping.createdAtMs))
+            let p = CGFloat(age) / CGFloat(MapSyncChannel.pingDurationMs)
+            let cx = rect.left + CGFloat(ping.x) * rect.width
+            let cy = rect.top + CGFloat(ping.y) * rect.height
+            let c = Color(argb: ping.colorArgb)
+            let outerR = 8.0 + 44.0 * p
+            let ring1 = Path(ellipseIn: CGRect(x: cx - outerR, y: cy - outerR, width: outerR * 2, height: outerR * 2))
+            ctx.stroke(ring1, with: .color(c.opacity(Double((1.0 - p) * 0.85))), lineWidth: 2.8)
+            if p > 0.15 {
+                let p2 = min(1.0, max(0.0, (p - 0.15) / 0.85))
+                let r2 = 6.0 + 32.0 * p2
+                let ring2 = Path(ellipseIn: CGRect(x: cx - r2, y: cy - r2, width: r2 * 2, height: r2 * 2))
+                ctx.stroke(ring2, with: .color(c.opacity(Double((1.0 - p2) * 0.55))), lineWidth: 2.0)
+            }
+            let centerDot = Path(ellipseIn: CGRect(x: cx - 5, y: cy - 5, width: 10, height: 10))
+            ctx.fill(centerDot, with: .color(c.opacity(Double(1.0 - p * 0.7))))
+            let labelText = Text("\(ping.displayName) ping").font(.system(size: 9, weight: .semibold)).foregroundColor(.white)
+            ctx.draw(labelText, at: CGPoint(x: cx + 12, y: cy + 12), anchor: .topLeading)
+        }
+
+        if let lp = localPointer {
+            let cx = rect.left + CGFloat(lp.x) * rect.width
+            let cy = rect.top + CGFloat(lp.y) * rect.height
+            let c = Color(argb: localColorArgb)
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - 15, y: cy - 15, width: 30, height: 30)), with: .color(c.opacity(0.28)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - 6, y: cy - 6, width: 12, height: 12)), with: .color(c))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - 2.5, y: cy - 2.5, width: 5, height: 5)), with: .color(.white))
+        }
+
+        for remote in remotePointers {
+            let cx = rect.left + CGFloat(remote.x) * rect.width
+            let cy = rect.top + CGFloat(remote.y) * rect.height
+            let c = Color(argb: remote.colorArgb)
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - 16, y: cy - 16, width: 32, height: 32)), with: .color(c.opacity(0.28)))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - 6.5, y: cy - 6.5, width: 13, height: 13)), with: .color(c))
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - 2.5, y: cy - 2.5, width: 5, height: 5)), with: .color(.white))
+            let badge = Text(remote.displayName).font(.system(size: 10, weight: .bold)).foregroundColor(c)
+            ctx.draw(badge, at: CGPoint(x: cx + 10, y: cy - 10), anchor: .bottomLeading)
+        }
     }
 
     private func drawGrid(ctx: inout GraphicsContext, rect: BoardRect, spec: GridSpec, highlighted: GridCell?) {

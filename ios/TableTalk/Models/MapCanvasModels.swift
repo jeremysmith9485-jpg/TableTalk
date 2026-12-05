@@ -200,6 +200,51 @@ struct BoardRect: Equatable {
     let height: CGFloat
 }
 
+enum PeerColorPalette {
+    private static let colors: [UInt64] = [
+        0xFFEF4444,
+        0xFF3B82F6,
+        0xFF10B981,
+        0xFFF59E0B,
+        0xFFA855F7,
+        0xFF06B6D4,
+        0xFFF43F5E,
+        0xFF84CC16,
+    ]
+
+    static func colorForPeer(_ peerId: String) -> UInt64 {
+        guard !peerId.isEmpty else { return colors[0] }
+        var hash = 17
+        for scalar in peerId.unicodeScalars {
+            hash = hash &* 31 &+ Int(scalar.value)
+        }
+        let idx = ((hash % colors.count) + colors.count) % colors.count
+        return colors[idx]
+    }
+}
+
+struct RemotePointer: Identifiable, Equatable {
+    let peerId: String
+    var displayName: String
+    var x: Float
+    var y: Float
+    var colorArgb: UInt64
+    var active: Bool = true
+    var updatedAtMs: Int64 = 0
+    var seq: Int64 = 0
+    var id: String { peerId }
+}
+
+struct MapPingRipple: Identifiable, Equatable {
+    let id: String
+    let peerId: String
+    var displayName: String
+    var x: Float
+    var y: Float
+    var colorArgb: UInt64
+    var createdAtMs: Int64 = 0
+}
+
 struct StrokeBounds: Equatable {
     let minX: Float
     let minY: Float
@@ -218,12 +263,15 @@ struct MapCanvasState: Equatable {
     var strokes: [VectorStroke] = []
     var highlightedCell: GridCell? = nil
     var quickMapInitialized: Bool = false
-    var activeTool: MapTool = .freehand
+    var activeTool: MapTool = .pointer
     var selectedColorArgb: UInt64 = 0xFFEF4444
     var strokeWidthNorm: Float = 0.0048
     var snapToGrid: Bool = true
     var undoStack: [MapHistoryAction] = []
     var redoStack: [MapHistoryAction] = []
+    var remotePointers: [String: RemotePointer] = [:]
+    var activePings: [MapPingRipple] = []
+    var stateVersion: Int64 = 0
     var lastExportStatus: String? = nil
 }
 

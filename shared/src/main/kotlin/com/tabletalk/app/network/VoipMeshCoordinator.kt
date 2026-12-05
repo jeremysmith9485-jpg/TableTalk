@@ -38,12 +38,27 @@ interface RtcPeerSessionListener {
     fun onLocalIceCandidate(peerId: String, candidate: IceCandidateSpec)
     fun onConnectionStateChanged(peerId: String, state: PeerConnectionState)
     fun onNegotiationNeeded(peerId: String)
+    fun onDataChannelOpen(peerId: String, channelLabel: String) {}
+    fun onDataChannelMessage(peerId: String, channelLabel: String, payload: String) {}
+}
+
+interface VoipDataChannelListener {
+    fun onDataChannelOpen(peerId: String, channelLabel: String)
+    fun onDataChannelMessage(peerId: String, channelLabel: String, payload: String)
+    fun onPeerDisconnected(peerId: String)
+}
+
+interface MapDataChannelTransport {
+    fun sendDataToPeer(peerId: String, channelLabel: String, payload: String): Boolean
+    fun broadcastData(channelLabel: String, payload: String): Int
 }
 
 interface RtcPeerSession {
     fun configureMedia(sendAudio: Boolean, receiveAudio: Boolean, sendVideo: Boolean)
     fun applyVideoEncodingProfile(tier: VideoQualityTier, active: Boolean) {}
     fun applyMapVideoProfile(active: Boolean, maxFps: Int = 20, maxBitrateBps: Int = 2_000_000) {}
+    fun sendDataChannelMessage(channelLabel: String, payload: String): Boolean = false
+    fun isDataChannelOpen(channelLabel: String): Boolean = false
     fun createOffer(): SessionDescription?
     fun createAnswer(): SessionDescription?
     fun setLocalDescription(sdp: SessionDescription)
@@ -71,15 +86,20 @@ fun interface RtcPeerEngineFactory {
 class VoipMeshCoordinator(
     private val signaling: VoipSignalingTransport,
     private val engineFactory: RtcPeerEngineFactory,
-) : VoipSignalingListener {
+) : VoipSignalingListener, MapDataChannelTransport {
 
     companion object {
         const val MAX_TOTAL_VOIP_PEERS = 6
         const val MAX_REMOTE_VOICE_PEERS = MAX_TOTAL_VOIP_PEERS - 1
         const val MAX_ICE_RESTART_ATTEMPTS = 3
+        const val MAP_EPHEMERAL_CHANNEL = "map-ephemeral"
+        const val MAP_STATE_CHANNEL = "map-state"
         private const val SPEAK_ON_THRESHOLD_DB = -48f
         private const val SPEAK_OFF_THRESHOLD_DB = -54f
     }
+
+    @Volatile
+    var dataChannelListener: VoipDataChannelListener? = null
 
     private data class PeerSlot(
         val session: RtcPeerSession,
@@ -115,11 +135,42 @@ class VoipMeshCoordinator(
     private var audioOnlySaver: Boolean = false
     private var localCameraEnabled: Boolean = false
     private var mapCamSharing: Boolean = false
+    private var mapSyncActive: Boolean = false
     private var mapTargetFps: Int = 20
     private val adaptiveVideo = AdaptiveVideoController()
 
     private val _state = MutableStateFlow(VoipMeshUiState())
     val state: StateFlow<VoipMeshUiState> = _state.asStateFlow()
+
+    fun setMapSyncActive(active: Boolean) {
+        val toNegotiate = synchronized(lock) {
+            if (mapSyncActive == active) return
+            mapSyncActive = active
+            val added = reconcileSessionsLocked()
+            updateMediaConfigsLocked()
+            emitStateLocked()
+            added
+        }
+        for (peerId in toNegotiate) {
+            initiateOffer(peerId)
+        }
+    }
+
+    override fun sendDataToPeer(peerId: String, channelLabel: String, payload: String): Boolean {
+        val session = synchronized(lock) { peerSlots[peerId]?.session } ?: return false
+        return session.sendDataChannelMessage(channelLabel, payload)
+    }
+
+    override fun broadcastData(channelLabel: String, payload: String): Int {
+        val sessions = synchronized(lock) { peerSlots.values.map { it.session } }
+        var sentCount = 0
+        for (session in sessions) {
+            if (session.sendDataChannelMessage(channelLabel, payload)) {
+                sentCount++
+            }
+        }
+        return sentCount
+    }
 
     fun joinVoiceCall() {
         val (shouldPublish, toNegotiate) = synchronized(lock) {
@@ -351,7 +402,7 @@ class VoipMeshCoordinator(
     }
 
     override fun onPeerLeft(peerId: String) {
-        synchronized(lock) {
+        val removed = synchronized(lock) {
             val slot = peerSlots.remove(peerId)
             slot?.session?.close()
             currentRoom = currentRoom?.let { r ->
@@ -361,15 +412,25 @@ class VoipMeshCoordinator(
                 )
             }
             emitStateLocked()
+            slot != null
+        }
+        if (removed) {
+            dataChannelListener?.onPeerDisconnected(peerId)
         }
     }
 
     override fun onRoomClosed() {
-        synchronized(lock) {
+        val closedIds = synchronized(lock) {
+            val ids = peerSlots.keys.toList()
             inVoiceCall = false
+            mapSyncActive = false
             currentRoom = null
             closeAllSessionsLocked()
             emitStateLocked()
+            ids
+        }
+        for (id in closedIds) {
+            dataChannelListener?.onPeerDisconnected(id)
         }
     }
 
@@ -487,7 +548,7 @@ class VoipMeshCoordinator(
 
         val publishingMap = localRole == PeerRole.MAP_CAM || mapCamSharing
         val desired = LinkedHashMap<String, SharedTableParticipant>()
-        if (!inVoiceCall && !publishingMap) {
+        if (!inVoiceCall && !publishingMap && !mapSyncActive) {
             val camId = room.mapCamPeerId
             if (camId != null && camId != myId) {
                 room.participants.firstOrNull { it.id == camId }?.let { desired[it.id] = it }
@@ -533,7 +594,7 @@ class VoipMeshCoordinator(
         val participant = room.participants.firstOrNull { it.id == fromPeerId } ?: return null
         val publishingMap = localRole == PeerRole.MAP_CAM || mapCamSharing
         val receiveOnlyMapView = !inVoiceCall && !publishingMap && participant.peerRole == PeerRole.MAP_CAM
-        if (!inVoiceCall && !publishingMap && !receiveOnlyMapView) return null
+        if (!inVoiceCall && !publishingMap && !mapSyncActive && !receiveOnlyMapView) return null
         if (participant.peerRole != PeerRole.MAP_CAM) {
             val voiceCount = peerSlots.values.count { it.role != PeerRole.MAP_CAM }
             if (voiceCount >= MAX_REMOTE_VOICE_PEERS) return null
@@ -577,6 +638,14 @@ class VoipMeshCoordinator(
 
             override fun onNegotiationNeeded(peerId: String) {
                 initiateOffer(peerId)
+            }
+
+            override fun onDataChannelOpen(peerId: String, channelLabel: String) {
+                dataChannelListener?.onDataChannelOpen(peerId, channelLabel)
+            }
+
+            override fun onDataChannelMessage(peerId: String, channelLabel: String, payload: String) {
+                dataChannelListener?.onDataChannelMessage(peerId, channelLabel, payload)
             }
         }
         val session = engineFactory.createSession(p.id, iceServers, listener)

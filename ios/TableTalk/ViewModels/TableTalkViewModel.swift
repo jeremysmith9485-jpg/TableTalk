@@ -31,6 +31,7 @@ final class TableTalkViewModel: ObservableObject {
     let sharedTableClient: SharedTableClient
     let appleWebRtcEngine: AppleWebRtcEngine
     let voipCoordinator: VoipMeshCoordinator
+    let mapSyncChannel = MapSyncChannel()
     @Published private(set) var voipState = VoipMeshUiState()
     @Published private(set) var videoFrames: [String: CGImage] = [:]
     @Published private(set) var availableCameras: [CameraDeviceOption] = []
@@ -85,6 +86,8 @@ final class TableTalkViewModel: ObservableObject {
         )
         self.voipCoordinator = coordinator
         self.sharedTableClient.voipSignalingListener = coordinator
+        coordinator.dataChannelListener = self.mapSyncChannel
+        self.mapSyncChannel.transport = coordinator
         rtcEngine.onPeerAudioLevel = { [weak coordinator] peerId, db in
             coordinator?.updatePeerAudioLevel(peerId: peerId, rmsDb: db)
         }
@@ -112,9 +115,10 @@ final class TableTalkViewModel: ObservableObject {
             .sink { [weak self] next in
                 guard let self else { return }
                 self.voipState = next
+                self.syncMapRoomContext()
                 if (next.localRole == .mapCam || next.mapCamStreaming || next.mapCamPeerId != nil) &&
                     !self.mapCanvasState.quickMapInitialized {
-                    self.mapCanvasState.backgroundMode = .cameraFeed
+                    self.mapSyncChannel.setBackgroundMode(.cameraFeed)
                 }
                 self.updateDedicatedScreenBehavior(state: next, cfg: self.mapCamConfig, calibrating: self.calibratingMapCam)
             }
@@ -122,8 +126,18 @@ final class TableTalkViewModel: ObservableObject {
 
         self.sharedTableClient.$uiState
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
+            .sink { [weak self] tableState in
+                guard let self else { return }
+                self.voipCoordinator.setMapSyncActive(tableState.room != nil)
+                self.syncMapRoomContext()
+                self.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        self.mapSyncChannel.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] nextCanvas in
+                self?.mapCanvasState = nextCanvas
             }
             .store(in: &cancellables)
 
@@ -374,6 +388,8 @@ final class TableTalkViewModel: ObservableObject {
         calibratingMapCam = false
         appleWebRtcEngine.setMapCameraRunning(false)
         voipCoordinator.setMapCamSharing(false)
+        voipCoordinator.setMapSyncActive(false)
+        mapSyncChannel.resetRoomSession()
         leaveVoiceCall()
         sharedTableClient.leaveRoom()
         if settings.captureSource == .remoteTable {
@@ -483,120 +499,81 @@ final class TableTalkViewModel: ObservableObject {
         }
     }
 
+    private func syncMapRoomContext() {
+        let table = sharedTableClient.uiState
+        mapSyncChannel.updateRoomContext(
+            inRoom: table.room != nil,
+            localPeerId: table.myClientId,
+            displayName: settings.userName,
+            localRole: voipState.localRole,
+            hostPeerId: table.room?.hostId,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+    }
+
     func applyQuickMap(_ spec: GridSpec) {
-        let clamped = spec.clamped()
-        let prevTheme = mapCanvasState.gridSpec.canvasTheme
-        let curColor = mapCanvasState.selectedColorArgb
-        mapCanvasState.backgroundMode = .whiteboardGrid
-        mapCanvasState.gridSpec = clamped
-        if curColor == prevTheme.primaryInkArgb {
-            mapCanvasState.selectedColorArgb = clamped.canvasTheme.primaryInkArgb
-        }
-        mapCanvasState.quickMapInitialized = true
-        mapCanvasState.highlightedCell = nil
-        mapCanvasState.lastExportStatus = nil
+        mapSyncChannel.applyQuickMap(spec)
         showQuickMapSetup = false
     }
 
     func setMapBackgroundMode(_ mode: MapBackgroundMode) {
-        mapCanvasState.backgroundMode = mode
-        mapCanvasState.quickMapInitialized = true
-        mapCanvasState.lastExportStatus = nil
+        mapSyncChannel.setBackgroundMode(mode)
     }
 
     func updateGridSpec(_ spec: GridSpec) {
-        mapCanvasState.gridSpec = spec.clamped()
+        mapSyncChannel.updateGridSpec(spec)
     }
 
     func selectMapCell(_ cell: GridCell?) {
-        mapCanvasState.highlightedCell = cell
+        mapSyncChannel.selectCell(cell)
     }
 
     func selectMapTool(_ tool: MapTool) {
-        let allowed = MapWhiteboardEngine.canDraw(
-            inRoom: sharedTableClient.uiState.room != nil,
-            localRole: voipState.localRole,
-            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
-        )
-        mapCanvasState.activeTool = MapWhiteboardEngine.effectiveTool(tool, canDraw: allowed)
-        mapCanvasState.lastExportStatus = nil
+        mapSyncChannel.selectTool(tool)
     }
 
     func selectMapColor(_ colorArgb: UInt64) {
-        mapCanvasState.selectedColorArgb = colorArgb
-        mapCanvasState.lastExportStatus = nil
+        mapSyncChannel.selectColor(colorArgb)
     }
 
     func cycleMapStrokeWidth() {
-        let presets = MapInkPalette.widthPresets
-        let cur = mapCanvasState.strokeWidthNorm
-        let idx = presets.firstIndex { abs($0 - cur) < 0.001 } ?? 1
-        mapCanvasState.strokeWidthNorm = presets[(idx + 1) % presets.count]
+        mapSyncChannel.cycleStrokeWidth()
     }
 
     func toggleMapSnapToGrid() {
-        mapCanvasState.snapToGrid.toggle()
+        mapSyncChannel.toggleSnapToGrid()
     }
 
     func commitMapStroke(_ stroke: VectorStroke) {
-        var next = MapWhiteboardEngine.commitStroke(
-            state: mapCanvasState,
-            stroke: stroke,
-            inRoom: sharedTableClient.uiState.room != nil,
-            localRole: voipState.localRole,
-            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
-        )
-        next.lastExportStatus = nil
-        mapCanvasState = next
+        mapSyncChannel.commitStroke(stroke)
     }
 
     func eraseMapStroke(_ strokeId: String) {
-        var next = MapWhiteboardEngine.eraseStroke(
-            state: mapCanvasState,
-            strokeId: strokeId,
-            inRoom: sharedTableClient.uiState.room != nil,
-            localPeerId: sharedTableClient.uiState.myClientId,
-            localRole: voipState.localRole,
-            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
-        )
-        next.lastExportStatus = nil
-        mapCanvasState = next
+        mapSyncChannel.eraseStroke(strokeId)
     }
 
     func undoMapInk() {
-        var next = MapWhiteboardEngine.undo(
-            state: mapCanvasState,
-            inRoom: sharedTableClient.uiState.room != nil,
-            localPeerId: sharedTableClient.uiState.myClientId,
-            localRole: voipState.localRole,
-            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
-        )
-        next.lastExportStatus = nil
-        mapCanvasState = next
+        mapSyncChannel.undo()
     }
 
     func redoMapInk() {
-        var next = MapWhiteboardEngine.redo(
-            state: mapCanvasState,
-            inRoom: sharedTableClient.uiState.room != nil,
-            localPeerId: sharedTableClient.uiState.myClientId,
-            localRole: voipState.localRole,
-            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
-        )
-        next.lastExportStatus = nil
-        mapCanvasState = next
+        mapSyncChannel.redo()
     }
 
     func clearMapInk() {
-        var next = MapWhiteboardEngine.clearInk(
-            state: mapCanvasState,
-            inRoom: sharedTableClient.uiState.room != nil,
-            localPeerId: sharedTableClient.uiState.myClientId,
-            localRole: voipState.localRole,
-            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
-        )
-        next.lastExportStatus = nil
-        mapCanvasState = next
+        mapSyncChannel.clearInk()
+    }
+
+    func publishLocalPointer(_ pt: NormalizedPoint, active: Bool) {
+        mapSyncChannel.publishLocalPointer(x: pt.x, y: pt.y, active: active)
+    }
+
+    func emitMapPing(_ pt: NormalizedPoint) {
+        mapSyncChannel.publishPing(x: pt.x, y: pt.y)
+    }
+
+    func pruneMapEphemeral(nowMs: Int64) {
+        mapSyncChannel.pruneExpired(nowMs: nowMs)
     }
 
     func setAllowPlayersToDraw(_ allow: Bool) {
@@ -609,7 +586,7 @@ final class TableTalkViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let status = Self.renderAndSavePngSnapshot(state: snapshotState, cameraCg: camCg)
             DispatchQueue.main.async {
-                self?.mapCanvasState.lastExportStatus = status
+                self?.mapSyncChannel.setExportStatus(status)
             }
         }
     }

@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `8 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.2` complete**. **Next up:** Phase `3.3`.
+**Overall Progress:** `9 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.3` complete**. **Next up:** Phase `4.1`.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -19,7 +19,7 @@
 | **`2.3`** | Video Calls & Map Cam | **Done** | Live keystone/cropped Top-Down Map Cam (`1080p @ 15-24 fps`) + muted Dedicated Map-Cam join mode |
 | **`3.1`** | Quick-Map & Pointers | **Done** | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
 | **`3.2`** | Quick-Map & Pointers | **Done** | Whiteboard toolkit (Pen, Line, Circle/AoE, Cone, Eraser, Undo/Redo) & GM draw lock |
-| **`3.3`** | Quick-Map & Pointers | Pending | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
+| **`3.3`** | Quick-Map & Pointers | **Done** | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
 | **`4.1`** | Sheets, Notes & Mini-Sheet | Pending | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
 | **`4.2`** | Sheets, Notes & Mini-Sheet | Pending | Non-destructive vector ink markup layer (pencil/pen/highlighter/precision eraser) |
 | **`4.3`** | Sheets, Notes & Mini-Sheet | Pending | Tabbed Notes notebook (`+ Sketch Mode`), 1-tap `Sheet <-> Notes` / split view & Floating Mini-Sheet |
@@ -150,11 +150,11 @@ flowchart TD
 - [x] Verify: Rendering `200+` cached vector strokes maintains `60 fps` on Alexa Tab 8, and permission toggles sync across connected peers in `< 150 ms`.
 
 ### `3.3` — Real-Time Shared Player Pointers, Tap-to-Ping & DataChannel Sync
-- [ ] Implement `MapSyncChannel.kt` & `MapSyncChannel.swift` over dual WebRTC DataChannels:
+- [x] Implement `MapSyncChannel.kt` & `MapSyncChannel.swift` over dual WebRTC DataChannels:
   - Unreliable unordered `map-ephemeral` channel (`30 Hz` live named colored laser cursors + `1.8 s` expanding tap-to-ping rings) with zero head-of-line blocking.
   - Reliable ordered `map-state` channel (`GridSpec`, stroke add/erase/undo/clear, and automatic full-state snapshot hydration for late joiners).
-- [ ] Set **Pointer Mode** as default player tool on both camera and grid maps (touch/drag shows colored laser dot; double-tap/long-press emits ping ripple).
-- [ ] Verify: Multi-peer tests verify `< 40 ms` LAN pointer sync, late-joiner full snapshot recovery, and synchronized stroke undo/erase.
+- [x] Set **Pointer Mode** as default player tool on both camera and grid maps (touch/drag shows colored laser dot; double-tap/long-press emits ping ripple).
+- [x] Verify: Multi-peer tests verify `< 40 ms` LAN pointer sync, late-joiner full snapshot recovery, and synchronized stroke undo/erase.
 
 ---
 

@@ -14,10 +14,12 @@ import com.tabletalk.app.model.SharedTableParticipant
 import com.tabletalk.app.model.SharedTableRoomState
 import com.tabletalk.app.model.SignalingState
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.network.MapSyncChannel
 import com.tabletalk.app.network.RtcPeerEngineFactory
 import com.tabletalk.app.network.RtcPeerSession
 import com.tabletalk.app.network.RtcPeerSessionListener
 import com.tabletalk.app.network.SharedTableClient
+import com.tabletalk.app.network.VoipDataChannelListener
 import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.app.network.VoipSignalingListener
 import com.tabletalk.app.network.VoipSignalingTransport
@@ -45,6 +47,8 @@ class VoipMeshCoordinatorTest {
         var localSdp: SessionDescription? = null
         var remoteSdp: SessionDescription? = null
         val addedIce = ArrayList<IceCandidateSpec>()
+        val sentDataMessages = ArrayList<Pair<String, String>>()
+        val openDataChannels = HashSet<String>()
 
         override fun configureMedia(sendAudio: Boolean, receiveAudio: Boolean, sendVideo: Boolean) {
             lastSendAudio = sendAudio
@@ -88,6 +92,14 @@ class VoipMeshCoordinatorTest {
         override fun close() {
             closed = true
         }
+
+        override fun sendDataChannelMessage(channelLabel: String, payload: String): Boolean {
+            if (closed || channelLabel !in openDataChannels) return false
+            sentDataMessages.add(channelLabel to payload)
+            return true
+        }
+
+        override fun isDataChannelOpen(channelLabel: String): Boolean = !closed && channelLabel in openDataChannels
     }
 
     private class InMemoryBus {
@@ -439,5 +451,68 @@ class VoipMeshCoordinatorTest {
         val updatedRoom = initialRoom.copy(permissions = RoomPermissions(allowPlayersToDraw = true))
         p1.onRoomState("p-1", updatedRoom)
         assertTrue(p1.state.value.permissions.allowPlayersToDraw)
+    }
+
+    @Test
+    fun mapSyncActiveConnectsDataChannelsWithoutVoiceAndRoutesPayloads() {
+        val bus = InMemoryBus()
+        val gm = bus.createPeer("gm")
+        val p1 = bus.createPeer("p1")
+        val room = makeRoom(listOf("gm", "p1"), hostId = "gm")
+
+        val disconnectedEvents = ArrayList<String>()
+        val gmChannel = MapSyncChannel()
+        gmChannel.updateRoomContext(true, "gm", "GM", PeerRole.GM, "gm", allowPlayersToDraw = false)
+        gm.dataChannelListener = object : VoipDataChannelListener {
+            override fun onDataChannelOpen(peerId: String, channelLabel: String) {
+                gmChannel.onDataChannelOpen(peerId, channelLabel)
+            }
+
+            override fun onDataChannelMessage(peerId: String, channelLabel: String, payload: String) {
+                gmChannel.onDataChannelMessage(peerId, channelLabel, payload)
+            }
+
+            override fun onPeerDisconnected(peerId: String) {
+                disconnectedEvents.add(peerId)
+                gmChannel.onPeerDisconnected(peerId)
+            }
+        }
+        gmChannel.transport = gm
+
+        gm.onRoomState("gm", room)
+        p1.onRoomState("p1", room)
+
+        // Before mapSyncActive or joinVoiceCall, no peer slots exist for voice-only player p1
+        assertTrue(gm.state.value.peers.isEmpty())
+
+        gm.setMapSyncActive(true)
+        p1.setMapSyncActive(true)
+        bus.pumpAll()
+
+        // Connected without voice call: sendAudio=false, receiveAudio=false, sendVideo=false
+        val gmPeer = gm.state.value.peers["p1"]!!
+        assertFalse(gm.state.value.inVoiceCall)
+        assertFalse(gmPeer.sendAudio)
+        assertFalse(gmPeer.receiveAudio)
+        assertFalse(gmPeer.sendVideo)
+
+        val sessOnGm = bus.sessions.getValue("gm").getValue("p1")
+        sessOnGm.openDataChannels.add(VoipMeshCoordinator.MAP_STATE_CHANNEL)
+        sessOnGm.openDataChannels.add(VoipMeshCoordinator.MAP_EPHEMERAL_CHANNEL)
+        sessOnGm.listener.onDataChannelOpen("p1", VoipMeshCoordinator.MAP_STATE_CHANNEL)
+
+        assertTrue(sessOnGm.sentDataMessages.any { it.first == VoipMeshCoordinator.MAP_STATE_CHANNEL })
+
+        // Simulated remote pointer arrival and clean disconnect notification
+        sessOnGm.listener.onDataChannelMessage(
+            "p1",
+            VoipMeshCoordinator.MAP_EPHEMERAL_CHANNEL,
+            """{"t":"ptr","pid":"p1","n":"P1","x":0.4,"y":0.5,"c":4293870660,"a":true,"seq":1,"ts":1}""",
+        )
+        assertTrue(gmChannel.state.value.remotePointers.containsKey("p1"))
+
+        gm.onPeerLeft("p1")
+        assertEquals(listOf("p1"), disconnectedEvents)
+        assertFalse(gmChannel.state.value.remotePointers.containsKey("p1"))
     }
 }

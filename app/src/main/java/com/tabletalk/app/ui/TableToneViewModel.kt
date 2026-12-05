@@ -23,11 +23,10 @@ import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
-import com.tabletalk.app.model.MapInkPalette
 import com.tabletalk.app.model.MapSnapshotRenderer
 import com.tabletalk.app.model.MapTool
-import com.tabletalk.app.model.MapWhiteboardEngine
 import com.tabletalk.app.model.MicCaptureProfile
+import com.tabletalk.app.model.NormalizedPoint
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.RoomPermissions
@@ -36,6 +35,7 @@ import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.network.MapSyncChannel
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.service.TableToneAudioService
 import com.tabletalk.app.vision.CameraDeviceOption
@@ -89,8 +89,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _calibratingMapCam = MutableStateFlow(false)
     val calibratingMapCam: StateFlow<Boolean> = _calibratingMapCam.asStateFlow()
 
-    private val _mapCanvasState = MutableStateFlow(MapCanvasState())
-    val mapCanvasState: StateFlow<MapCanvasState> = _mapCanvasState.asStateFlow()
+    val mapSyncChannel = MapSyncChannel()
+    val mapCanvasState: StateFlow<MapCanvasState> = mapSyncChannel.state
 
     private val _showQuickMapSetup = MutableStateFlow(false)
     val showQuickMapSetup: StateFlow<Boolean> = _showQuickMapSetup.asStateFlow()
@@ -122,6 +122,15 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             sharedTableJob = viewModelScope.launch {
                 svc.sharedTableClient.uiState.collect { tableState ->
                     _sharedTable.value = tableState
+                    mapSyncChannel.updateRoomContext(
+                        inRoom = tableState.room != null,
+                        localPeerId = tableState.myClientId,
+                        displayName = _settings.value.userName,
+                        localRole = _voipState.value.localRole,
+                        hostPeerId = tableState.room?.hostId,
+                        allowPlayersToDraw = _voipState.value.permissions.allowPlayersToDraw,
+                    )
+                    svc.voipCoordinator.setMapSyncActive(tableState.room != null)
                     val voipOn = _settings.value.voipActive || _voipState.value.inVoiceCall
                     val isMapCam = _voipState.value.localRole == PeerRole.MAP_CAM
                     if (tableState.room != null && !tableState.isHost && !voipOn && !isMapCam) {
@@ -134,16 +143,26 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
+            svc.voipCoordinator.dataChannelListener = mapSyncChannel
+            mapSyncChannel.transport = svc.voipCoordinator
+
             voipJob?.cancel()
             voipJob = viewModelScope.launch {
                 svc.voipCoordinator.state.collect { voip ->
                     _voipState.value = voip
+                    val tableState = _sharedTable.value
+                    mapSyncChannel.updateRoomContext(
+                        inRoom = tableState.room != null,
+                        localPeerId = tableState.myClientId,
+                        displayName = _settings.value.userName,
+                        localRole = voip.localRole,
+                        hostPeerId = tableState.room?.hostId,
+                        allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+                    )
                     if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
-                        !_mapCanvasState.value.quickMapInitialized
+                        !mapSyncChannel.state.value.quickMapInitialized
                     ) {
-                        _mapCanvasState.value = _mapCanvasState.value.copy(
-                            backgroundMode = MapBackgroundMode.CAMERA_FEED,
-                        )
+                        mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
                     }
                 }
             }
@@ -164,6 +183,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            boundService?.voipCoordinator?.dataChannelListener = null
+            mapSyncChannel.transport = null
             boundService = null
         }
     }
@@ -458,6 +479,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         _calibratingMapCam.value = false
         boundService?.webRtcEngine?.setMapCameraRunning(false)
         boundService?.voipCoordinator?.setMapCamSharing(false)
+        boundService?.voipCoordinator?.setMapSyncActive(false)
+        mapSyncChannel.resetRoomSession()
         leaveVoiceCall()
         boundService?.sharedTableClient?.leaveRoom()
         if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
@@ -532,7 +555,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             svc.webRtcEngine.updateMapCamConfig(_mapCamConfig.value)
             svc.webRtcEngine.setMapCameraRunning(true)
             svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
-            _mapCanvasState.value = _mapCanvasState.value.copy(backgroundMode = MapBackgroundMode.CAMERA_FEED)
+            mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
         } else {
             svc.voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
             if (!_calibratingMapCam.value) {
@@ -546,132 +569,68 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun applyQuickMap(spec: GridSpec) {
-        val clamped = spec.clamped()
-        val prevTheme = _mapCanvasState.value.gridSpec.canvasTheme
-        val curColor = _mapCanvasState.value.selectedColorArgb
-        val nextColor = if (curColor == prevTheme.primaryInkArgb) clamped.canvasTheme.primaryInkArgb else curColor
-        _mapCanvasState.value = _mapCanvasState.value.copy(
-            backgroundMode = MapBackgroundMode.WHITEBOARD_GRID,
-            gridSpec = clamped,
-            selectedColorArgb = nextColor,
-            quickMapInitialized = true,
-            highlightedCell = null,
-            lastExportStatus = null,
-        )
+        mapSyncChannel.applyQuickMap(spec)
         _showQuickMapSetup.value = false
     }
 
     fun setMapBackgroundMode(mode: MapBackgroundMode) {
-        _mapCanvasState.value = _mapCanvasState.value.copy(
-            backgroundMode = mode,
-            quickMapInitialized = true,
-            lastExportStatus = null,
-        )
+        mapSyncChannel.setBackgroundMode(mode)
     }
 
     fun updateGridSpec(spec: GridSpec) {
-        _mapCanvasState.value = _mapCanvasState.value.copy(
-            gridSpec = spec.clamped(),
-        )
+        mapSyncChannel.updateGridSpec(spec)
     }
 
     fun selectMapCell(cell: GridCell?) {
-        _mapCanvasState.value = _mapCanvasState.value.copy(highlightedCell = cell)
+        mapSyncChannel.selectCell(cell)
     }
 
     fun selectMapTool(tool: MapTool) {
-        val voip = _voipState.value
-        val allowed = MapWhiteboardEngine.canDraw(
-            inRoom = _sharedTable.value.room != null,
-            localRole = voip.localRole,
-            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-        )
-        _mapCanvasState.value = _mapCanvasState.value.copy(
-            activeTool = MapWhiteboardEngine.effectiveTool(tool, allowed),
-            lastExportStatus = null,
-        )
+        mapSyncChannel.selectTool(tool)
     }
 
     fun selectMapColor(colorArgb: Long) {
-        _mapCanvasState.value = _mapCanvasState.value.copy(
-            selectedColorArgb = colorArgb,
-            lastExportStatus = null,
-        )
+        mapSyncChannel.selectColor(colorArgb)
     }
 
     fun cycleMapStrokeWidth() {
-        val presets = MapInkPalette.WIDTH_PRESETS
-        val cur = _mapCanvasState.value.strokeWidthNorm
-        val idx = presets.indexOfFirst { kotlin.math.abs(it - cur) < 0.001f }
-        val next = presets[(if (idx < 0) 1 else idx + 1) % presets.size]
-        _mapCanvasState.value = _mapCanvasState.value.copy(strokeWidthNorm = next)
+        mapSyncChannel.cycleStrokeWidth()
     }
 
     fun toggleMapSnapToGrid() {
-        _mapCanvasState.value = _mapCanvasState.value.copy(
-            snapToGrid = !_mapCanvasState.value.snapToGrid,
-        )
+        mapSyncChannel.toggleSnapToGrid()
     }
 
     fun commitMapStroke(stroke: VectorStroke) {
-        val voip = _voipState.value
-        val inRoom = _sharedTable.value.room != null
-        _mapCanvasState.value = MapWhiteboardEngine.commitStroke(
-            state = _mapCanvasState.value,
-            stroke = stroke,
-            inRoom = inRoom,
-            localRole = voip.localRole,
-            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-        ).copy(lastExportStatus = null)
+        mapSyncChannel.commitStroke(stroke)
     }
 
     fun eraseMapStroke(strokeId: String) {
-        val voip = _voipState.value
-        val shared = _sharedTable.value
-        _mapCanvasState.value = MapWhiteboardEngine.eraseStroke(
-            state = _mapCanvasState.value,
-            strokeId = strokeId,
-            inRoom = shared.room != null,
-            localPeerId = shared.myClientId,
-            localRole = voip.localRole,
-            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-        ).copy(lastExportStatus = null)
+        mapSyncChannel.eraseStroke(strokeId)
     }
 
     fun undoMapInk() {
-        val voip = _voipState.value
-        val shared = _sharedTable.value
-        _mapCanvasState.value = MapWhiteboardEngine.undo(
-            state = _mapCanvasState.value,
-            inRoom = shared.room != null,
-            localPeerId = shared.myClientId,
-            localRole = voip.localRole,
-            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-        ).copy(lastExportStatus = null)
+        mapSyncChannel.undo()
     }
 
     fun redoMapInk() {
-        val voip = _voipState.value
-        val shared = _sharedTable.value
-        _mapCanvasState.value = MapWhiteboardEngine.redo(
-            state = _mapCanvasState.value,
-            inRoom = shared.room != null,
-            localPeerId = shared.myClientId,
-            localRole = voip.localRole,
-            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-        ).copy(lastExportStatus = null)
+        mapSyncChannel.redo()
     }
 
     fun clearMapInk() {
-        val voip = _voipState.value
-        val shared = _sharedTable.value
-        _mapCanvasState.value = MapWhiteboardEngine.clearInk(
-            state = _mapCanvasState.value,
-            inRoom = shared.room != null,
-            localPeerId = shared.myClientId,
-            localRole = voip.localRole,
-            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-        ).copy(lastExportStatus = null)
+        mapSyncChannel.clearInk()
+    }
+
+    fun publishLocalPointer(pt: NormalizedPoint, active: Boolean) {
+        mapSyncChannel.publishLocalPointer(pt.x, pt.y, active)
+    }
+
+    fun emitMapPing(pt: NormalizedPoint) {
+        mapSyncChannel.publishPing(pt.x, pt.y)
+    }
+
+    fun pruneMapEphemeral(nowMs: Long) {
+        mapSyncChannel.pruneExpired(nowMs)
     }
 
     fun setAllowPlayersToDraw(allow: Boolean) {
@@ -680,7 +639,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun exportMapSnapshotPng() {
-        val snapshotState = _mapCanvasState.value
+        val snapshotState = mapSyncChannel.state.value
         val camSnap = _videoFrames.value["map_local"] ?: _videoFrames.value["map"]
         val app = getApplication<Application>()
         viewModelScope.launch {
@@ -696,7 +655,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     "PNG export failed: ${err.message ?: "I/O error"}"
                 }
             }
-            _mapCanvasState.value = _mapCanvasState.value.copy(lastExportStatus = status)
+            mapSyncChannel.setExportStatus(status)
         }
     }
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,11 +53,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,10 +104,15 @@ import com.tabletalk.app.model.MapTool
 import com.tabletalk.app.model.MapViewportTransform
 import com.tabletalk.app.model.MapWhiteboardEngine
 import com.tabletalk.app.model.NormalizedPoint
+import com.tabletalk.app.model.PeerColorPalette
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.StrokeKind
 import com.tabletalk.app.model.VectorStroke
+import com.tabletalk.app.network.MapSyncChannel
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -123,6 +133,9 @@ data class MapCanvasActions(
     val onClearInk: () -> Unit = {},
     val onExportPng: () -> Unit = {},
     val onToggleAllowPlayersToDraw: (Boolean) -> Unit = {},
+    val onLocalPointerMove: (NormalizedPoint, Boolean) -> Unit = { _, _ -> },
+    val onEmitPing: (NormalizedPoint) -> Unit = {},
+    val onPruneEphemeral: (Long) -> Unit = {},
 )
 
 /**
@@ -153,6 +166,27 @@ fun UnifiedMapCanvas(
     var draftStroke by remember { mutableStateOf<VectorStroke?>(null) }
     var draftReadout by remember { mutableStateOf<String?>(null) }
     var eraserCursorNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var localPointerNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var animNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val pointerScope = rememberCoroutineScope()
+
+    val hasActivePings = canvasState.activePings.isNotEmpty()
+    val hasRemotePointers = canvasState.remotePointers.isNotEmpty()
+    LaunchedEffect(hasActivePings, hasRemotePointers) {
+        while (hasActivePings) {
+            withFrameMillis {
+                val now = System.currentTimeMillis()
+                animNowMs = now
+                actions.onPruneEphemeral(now)
+            }
+        }
+        while (hasRemotePointers) {
+            delay(300L)
+            val now = System.currentTimeMillis()
+            animNowMs = now
+            actions.onPruneEphemeral(now)
+        }
+    }
 
     val canDraw = remember(inRoom, localRole, allowPlayersToDraw) {
         MapWhiteboardEngine.canDraw(
@@ -507,7 +541,7 @@ fun UnifiedMapCanvas(
                     text = if (localRole == PeerRole.MAP_CAM) {
                         "Map Cam view only · Audio & drawing disabled on dedicated camera device."
                     } else {
-                        "GM locked drawing · Pointer, cell highlight, and Zoom/Pan are active."
+                        "Pointer Mode · Drag to point laser, double-tap or hold to ping, 2-finger to zoom/pan."
                     },
                     fontSize = 11.sp,
                     color = palette.textSecondary,
@@ -576,6 +610,8 @@ fun UnifiedMapCanvas(
                         }
                     }
                     .pointerInput(Unit) {
+                        var lastTapMs = 0L
+                        var lastTapPos = Offset.Zero
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val activeToolAtStart = latestEffectiveTool
@@ -586,6 +622,9 @@ fun UnifiedMapCanvas(
                             val camAr = latestCameraAspect
 
                             var multiTouchStarted = false
+                            var movedPastSlop = false
+                            var longPressFired = false
+                            var longPressJob: Job? = null
                             var totalSinglePanPx = 0f
                             val startNorm = MapGridEngine.screenToBoard(
                                 sx = down.position.x,
@@ -598,7 +637,17 @@ fun UnifiedMapCanvas(
 
                             val erasedDuringDrag = HashSet<String>()
                             var workingStroke: VectorStroke? = null
-                            if (activeToolAtStart.isDrawingTool) {
+                            if (activeToolAtStart == MapTool.POINTER) {
+                                localPointerNorm = startNorm
+                                latestActions.onLocalPointerMove(startNorm, true)
+                                longPressJob = pointerScope.launch {
+                                    delay(420L)
+                                    if (!multiTouchStarted && !movedPastSlop) {
+                                        longPressFired = true
+                                        latestActions.onEmitPing(startNorm)
+                                    }
+                                }
+                            } else if (activeToolAtStart.isDrawingTool) {
                                 val kind = when (activeToolAtStart) {
                                     MapTool.FREEHAND -> StrokeKind.FREEHAND
                                     MapTool.LINE -> StrokeKind.LINE
@@ -653,10 +702,15 @@ fun UnifiedMapCanvas(
 
                                 if (pressed.size >= 2) {
                                     multiTouchStarted = true
+                                    longPressJob?.cancel()
                                     workingStroke = null
                                     draftStroke = null
                                     draftReadout = null
                                     eraserCursorNorm = null
+                                    if (localPointerNorm != null) {
+                                        localPointerNorm = null
+                                        latestActions.onLocalPointerMove(startNorm, false)
+                                    }
 
                                     val zoom = event.calculateZoom()
                                     val pan = event.calculatePan()
@@ -677,6 +731,10 @@ fun UnifiedMapCanvas(
                                     val change = pressed.first()
                                     val delta = change.position - lastPos
                                     totalSinglePanPx += hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
+                                    if (totalSinglePanPx >= 14f && !movedPastSlop) {
+                                        movedPastSlop = true
+                                        longPressJob?.cancel()
+                                    }
                                     lastPos = change.position
 
                                     val curVw = viewportSize.width.toFloat().coerceAtLeast(1f)
@@ -693,17 +751,8 @@ fun UnifiedMapCanvas(
 
                                     when (activeToolAtStart) {
                                         MapTool.POINTER -> {
-                                            if (viewportTransform.scale > 1.001f) {
-                                                viewportTransform = MapGridEngine.clampTransform(
-                                                    viewportTransform.copy(
-                                                        panX = viewportTransform.panX + delta.x,
-                                                        panY = viewportTransform.panY + delta.y,
-                                                    ),
-                                                    viewportW = curVw,
-                                                    viewportH = curVh,
-                                                    boardAspect = curAr,
-                                                )
-                                            }
+                                            localPointerNorm = curNorm
+                                            latestActions.onLocalPointerMove(curNorm, true)
                                             change.consume()
                                         }
                                         MapTool.FREEHAND -> {
@@ -819,11 +868,27 @@ fun UnifiedMapCanvas(
                                 }
                             }
 
+                            longPressJob?.cancel()
                             if (!multiTouchStarted) {
-                                if (activeToolAtStart == MapTool.POINTER && totalSinglePanPx < 10f) {
-                                    latestActions.onSelectCell(
-                                        MapGridEngine.hitTestCell(startNorm, latestCanvasState.gridSpec),
-                                    )
+                                if (activeToolAtStart == MapTool.POINTER) {
+                                    latestActions.onLocalPointerMove(startNorm, false)
+                                    if (totalSinglePanPx < 12f && !longPressFired) {
+                                        val now = System.currentTimeMillis()
+                                        val distFromPrevTap = hypot(
+                                            (down.position.x - lastTapPos.x).toDouble(),
+                                            (down.position.y - lastTapPos.y).toDouble(),
+                                        ).toFloat()
+                                        if ((now - lastTapMs) <= 320L && distFromPrevTap <= 40f) {
+                                            lastTapMs = 0L
+                                            latestActions.onEmitPing(startNorm)
+                                        } else {
+                                            lastTapMs = now
+                                            lastTapPos = down.position
+                                            latestActions.onSelectCell(
+                                                MapGridEngine.hitTestCell(startNorm, latestCanvasState.gridSpec),
+                                            )
+                                        }
+                                    }
                                 } else {
                                     val completed = workingStroke
                                     if (completed != null) {
@@ -854,6 +919,7 @@ fun UnifiedMapCanvas(
                             draftStroke = null
                             draftReadout = null
                             eraserCursorNorm = null
+                            localPointerNorm = null
                         }
                     },
             ) {
@@ -919,6 +985,102 @@ fun UnifiedMapCanvas(
                             radius = rPx,
                             center = cPx,
                             style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
+
+                    // Active 1.8 s expanding ping ripples
+                    for (ping in canvasState.activePings) {
+                        val age = (animNowMs - ping.createdAtMs).coerceIn(0L, MapSyncChannel.PING_DURATION_MS)
+                        val p = age.toFloat() / MapSyncChannel.PING_DURATION_MS.toFloat()
+                        val cPx = Offset(rect.left + ping.x * rect.width, rect.top + ping.y * rect.height)
+                        val pingColor = Color(ping.colorArgb)
+                        val outerR = (8.dp + 44.dp * p).toPx()
+                        drawCircle(
+                            color = pingColor.copy(alpha = (1f - p) * 0.85f),
+                            radius = outerR,
+                            center = cPx,
+                            style = Stroke(width = 2.8.dp.toPx()),
+                        )
+                        if (p > 0.15f) {
+                            val p2 = ((p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = pingColor.copy(alpha = (1f - p2) * 0.55f),
+                                radius = (6.dp + 32.dp * p2).toPx(),
+                                center = cPx,
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                        drawCircle(
+                            color = pingColor.copy(alpha = (1f - p * 0.7f)),
+                            radius = 5.dp.toPx(),
+                            center = cPx,
+                        )
+                    }
+
+                    // Local + remote live colored laser pointers
+                    localPointerNorm?.let { pt ->
+                        val cPx = Offset(rect.left + pt.x * rect.width, rect.top + pt.y * rect.height)
+                        val c = Color(PeerColorPalette.colorForPeer(localPeerId ?: "local"))
+                        drawCircle(color = c.copy(alpha = 0.28f), radius = 15.dp.toPx(), center = cPx)
+                        drawCircle(color = c, radius = 6.dp.toPx(), center = cPx)
+                        drawCircle(color = Color.White, radius = 2.5.dp.toPx(), center = cPx)
+                    }
+                    for (remote in canvasState.remotePointers.values) {
+                        val cPx = Offset(rect.left + remote.x * rect.width, rect.top + remote.y * rect.height)
+                        val c = Color(remote.colorArgb)
+                        drawCircle(color = c.copy(alpha = 0.28f), radius = 16.dp.toPx(), center = cPx)
+                        drawCircle(color = c, radius = 6.5.dp.toPx(), center = cPx)
+                        drawCircle(color = Color.White, radius = 2.5.dp.toPx(), center = cPx)
+                    }
+                }
+
+                // Floating player name labels next to remote pointers and active pings
+                val labelBoardRect = MapGridEngine.transformedBoardRect(
+                    viewportW = viewportSize.width.toFloat().coerceAtLeast(1f),
+                    viewportH = viewportSize.height.toFloat().coerceAtLeast(1f),
+                    boardAspect = boardAspect,
+                    transform = viewportTransform,
+                )
+                for (remote in canvasState.remotePointers.values) {
+                    val lx = (labelBoardRect.left + remote.x * labelBoardRect.width + 12f)
+                        .roundToInt()
+                        .coerceIn(4, (viewportSize.width - 96).coerceAtLeast(4))
+                    val ly = (labelBoardRect.top + remote.y * labelBoardRect.height - 24f)
+                        .roundToInt()
+                        .coerceIn(4, (viewportSize.height - 24).coerceAtLeast(4))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(remote.colorArgb).copy(alpha = 0.92f),
+                        modifier = Modifier.offset { IntOffset(lx, ly) },
+                    ) {
+                        Text(
+                            text = remote.displayName,
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                for (ping in canvasState.activePings) {
+                    val lx = (labelBoardRect.left + ping.x * labelBoardRect.width + 12f)
+                        .roundToInt()
+                        .coerceIn(4, (viewportSize.width - 96).coerceAtLeast(4))
+                    val ly = (labelBoardRect.top + ping.y * labelBoardRect.height + 6f)
+                        .roundToInt()
+                        .coerceIn(4, (viewportSize.height - 24).coerceAtLeast(4))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, Color(ping.colorArgb)),
+                        modifier = Modifier.offset { IntOffset(lx, ly) },
+                    ) {
+                        Text(
+                            text = "${ping.displayName} ping",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }

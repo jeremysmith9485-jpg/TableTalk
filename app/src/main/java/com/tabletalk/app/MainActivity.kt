@@ -272,6 +272,9 @@ class MainActivity : ComponentActivity() {
                         onClearInk = vm::clearMapInk,
                         onExportPng = vm::exportMapSnapshotPng,
                         onToggleAllowPlayersToDraw = vm::setAllowPlayersToDraw,
+                        onLocalPointerMove = vm::publishLocalPointer,
+                        onEmitPing = vm::emitMapPing,
+                        onPruneEphemeral = vm::pruneMapEphemeral,
                     ),
                     frameToImageBitmap = { snap ->
                         if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
