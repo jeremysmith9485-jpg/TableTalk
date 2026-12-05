@@ -27,3 +27,4 @@ ios/TableTalk.xcodeproj/project.xcworkspace/
 *.dmg
 server/signaling/node_modules/
 server/signaling/dist/
+/releases/
