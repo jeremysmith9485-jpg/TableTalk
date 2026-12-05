@@ -1,3 +1,4 @@
+#if os(iOS)
 import AudioToolbox
 import CoreAudio
 import Darwin
@@ -314,3 +315,4 @@ final class TableTalkRtcAudioDevice: NSObject, RTCAudioDevice {
         return (mach_absolute_time() * UInt64(timebase.numer)) / denom
     }
 }
+#endif

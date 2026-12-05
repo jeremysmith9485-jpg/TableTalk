@@ -23,6 +23,7 @@ if (NOT JNI_FOUND)
 endif()
 
 get_filename_component(TABLETALK_DSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../core/dsp" ABSOLUTE)
+get_filename_component(TABLETALK_VISION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../core/vision" ABSOLUTE)
 
 set(DESKTOP_SOURCES
     desktop_jni.cpp
@@ -38,11 +39,13 @@ add_library(tabletalk_desktop_audio SHARED
     ${DESKTOP_SOURCES}
     "${TABLETALK_DSP_DIR}/TableTalkDsp.cpp"
     "${TABLETALK_DSP_DIR}/TableTalkAec.cpp"
+    "${TABLETALK_VISION_DIR}/PerspectiveWarp.cpp"
 )
 
 target_include_directories(tabletalk_desktop_audio PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${TABLETALK_DSP_DIR}"
+    "${TABLETALK_VISION_DIR}"
     ${JNI_INCLUDE_DIRS}
 )
 

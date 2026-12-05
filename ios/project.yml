@@ -64,6 +64,7 @@ targets:
       - path: TableTalk/Network
       - path: TableTalk/ViewModels
       - path: TableTalk/Views
+      - path: TableTalk/Vision
       - path: TableTalk/Assets.xcassets
       - path: TableTalk/Audio/TableTalkAudioBridge.h
         buildPhase: none

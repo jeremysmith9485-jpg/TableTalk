@@ -10,7 +10,9 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory {
 
     var onPeerAudioLevel: ((String, Float) -> Void)?
 
+    #if os(iOS)
     private let audioDevice: TableTalkRtcAudioDevice
+    #endif
     private let factory: RTCPeerConnectionFactory
     private let sharedAudioSource: RTCAudioSource
     private let signalQueue = DispatchQueue(label: "com.tabletalk.voip.signal")
@@ -26,15 +28,22 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory {
         }
         Self.sslLock.unlock()
 
-        let device = TableTalkRtcAudioDevice(popNearEndTx: popNearEndTx, pushFarEndRx: pushFarEndRx)
-        self.audioDevice = device
         let encoderFactory = RTCDefaultVideoEncoderFactory()
         let decoderFactory = RTCDefaultVideoDecoderFactory()
+        #if os(iOS)
+        let device = TableTalkRtcAudioDevice(popNearEndTx: popNearEndTx, pushFarEndRx: pushFarEndRx)
+        self.audioDevice = device
         let pcFactory = RTCPeerConnectionFactory(
             encoderFactory: encoderFactory,
             decoderFactory: decoderFactory,
             audioDevice: device
         )
+        #else
+        let pcFactory = RTCPeerConnectionFactory(
+            encoderFactory: encoderFactory,
+            decoderFactory: decoderFactory
+        )
+        #endif
         self.factory = pcFactory
 
         let audioConstraints = RTCMediaConstraints(
@@ -70,7 +79,9 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory {
     }
 
     deinit {
+        #if os(iOS)
         _ = audioDevice.terminateDevice()
+        #endif
     }
 }
 
