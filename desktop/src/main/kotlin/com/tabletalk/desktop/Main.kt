@@ -1,6 +1,7 @@
 package com.tabletalk.desktop
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,8 +25,15 @@ import androidx.compose.ui.window.rememberWindowState
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.theme.TableTalkTheme
+import com.tabletalk.desktop.audio.DesktopNativeBridge
 import com.tabletalk.desktop.ui.DesktopHardwareCard
 import com.tabletalk.desktop.ui.DesktopViewModel
+import java.awt.SystemTray
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.time.Instant
+import javax.swing.JOptionPane
 
 private object TableTalkTrayIcon : Painter() {
     override val intrinsicSize: Size = Size(64f, 64f)
@@ -35,126 +43,185 @@ private object TableTalkTrayIcon : Painter() {
     }
 }
 
-fun main() = application {
-    val vm = remember { DesktopViewModel() }
-    DisposableEffect(Unit) {
-        onDispose { vm.dispose() }
+private fun startupLogFile(): File {
+    val base = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
+        ?: System.getProperty("user.home")
+    return File(File(base, "TableTalk"), "startup.log")
+}
+
+private fun writeStartupLog(message: String, error: Throwable? = null) {
+    runCatching {
+        val logFile = startupLogFile()
+        logFile.parentFile?.mkdirs()
+        val sb = StringBuilder()
+            .append('[')
+            .append(Instant.now())
+            .append("] ")
+            .append(message)
+            .append('\n')
+        if (error != null) {
+            val sw = StringWriter()
+            error.printStackTrace(PrintWriter(sw))
+            sb.append(sw.toString())
+            if (!sb.endsWith('\n')) sb.append('\n')
+        }
+        logFile.appendText(sb.toString())
     }
+}
 
-    val settings by vm.settings.collectAsState()
-    val telemetry by vm.telemetry.collectAsState()
-    val sharedTable by vm.sharedTable.collectAsState()
-    val loopbackHistory by vm.loopbackHistory.collectAsState()
-    val desktopConfig by vm.desktopConfig.collectAsState()
-    val endpoints by vm.endpoints.collectAsState()
+private fun showFatalErrorDialog(title: String, error: Throwable) {
+    writeStartupLog(title, error)
+    runCatching {
+        val logPath = startupLogFile().absolutePath
+        val detail = "${error::class.java.simpleName}: ${error.message ?: "Unknown error"}\n\nLog saved to:\n$logPath"
+        JOptionPane.showMessageDialog(null, detail, title, JOptionPane.ERROR_MESSAGE)
+    }
+}
 
-    var windowVisible by remember { mutableStateOf(true) }
-
-    Tray(
-        icon = TableTalkTrayIcon,
-        tooltip = if (telemetry.isRunning) "TableTalk · Listening" else "TableTalk · Standby",
-        onAction = { windowVisible = true },
-        menu = {
-            Item(if (telemetry.isRunning) "Stop Listening" else "Start Listening") {
-                vm.toggleEngine()
-            }
-            Item(if (settings.ancEnabled) "Disable Headphone ANC" else "Enable Headphone ANC") {
-                vm.toggleAncQuick()
-            }
-            Item(
-                if (settings.processingMode == ProcessingMode.KARAOKE) "Exit Karaoke Mode" else "Enter Karaoke Mode",
-            ) {
-                vm.toggleKaraokeMode()
-            }
-            Separator()
-            Item(if (windowVisible) "Hide Window to Tray" else "Show TableTalk Window") {
-                windowVisible = !windowVisible
-            }
-            Item("Quit TableTalk") {
-                vm.dispose()
-                exitApplication()
-            }
-        },
+fun main() {
+    Thread.setDefaultUncaughtExceptionHandler { t, e ->
+        writeStartupLog("Uncaught exception on ${t.name}", e)
+    }
+    writeStartupLog(
+        "Launching TableTalk Desktop: os=${System.getProperty("os.name")} " +
+            "arch=${System.getProperty("os.arch")} java=${System.getProperty("java.version")} " +
+            "nativeBridge=${DesktopNativeBridge.isAvailable}",
     )
 
-    if (windowVisible) {
-        val windowState = rememberWindowState(width = 1180.dp, height = 760.dp)
-        Window(
-            onCloseRequest = {
-                if (telemetry.isRunning) {
-                    windowVisible = false
-                } else {
-                    vm.dispose()
-                    exitApplication()
-                }
-            },
-            state = windowState,
-            title = "TableTalk v0.2.0 — Ultra-Low-Latency Tabletop Voice Console",
-            icon = TableTalkTrayIcon,
-            onPreviewKeyEvent = { event ->
-                if (event.type == KeyEventType.KeyDown && event.isCtrlPressed && event.isShiftPressed) {
-                    when (event.key) {
-                        Key.M -> {
-                            vm.toggleMuteOrEngine()
-                            true
+    try {
+        application {
+            val vm = remember { DesktopViewModel() }
+            DisposableEffect(Unit) {
+                onDispose { vm.dispose() }
+            }
+
+            val settings by vm.settings.collectAsState()
+            val telemetry by vm.telemetry.collectAsState()
+            val sharedTable by vm.sharedTable.collectAsState()
+            val loopbackHistory by vm.loopbackHistory.collectAsState()
+            val desktopConfig by vm.desktopConfig.collectAsState()
+            val endpoints by vm.endpoints.collectAsState()
+
+            var windowVisible by remember { mutableStateOf(true) }
+            val traySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
+
+            if (traySupported) {
+                Tray(
+                    icon = TableTalkTrayIcon,
+                    tooltip = if (telemetry.isRunning) "TableTalk · Listening" else "TableTalk · Standby",
+                    onAction = { windowVisible = true },
+                    menu = {
+                        Item(if (telemetry.isRunning) "Stop Listening" else "Start Listening") {
+                            vm.toggleEngine()
                         }
-                        Key.A -> {
+                        Item(if (settings.ancEnabled) "Disable Headphone ANC" else "Enable Headphone ANC") {
                             vm.toggleAncQuick()
-                            true
                         }
-                        Key.K -> {
+                        Item(
+                            if (settings.processingMode == ProcessingMode.KARAOKE) "Exit Karaoke Mode" else "Enter Karaoke Mode",
+                        ) {
                             vm.toggleKaraokeMode()
-                            true
                         }
-                        else -> false
-                    }
-                } else {
-                    false
-                }
-            },
-        ) {
-            TableTalkTheme(darkTheme = settings.darkThemeMode) {
-                TableToneApp(
-                    settings = settings,
-                    telemetry = telemetry,
-                    sharedTable = sharedTable,
-                    loopbackHistory = loopbackHistory,
-                    onToggleEngine = vm::toggleEngine,
-                    onUpdateSettings = vm::updateSettings,
-                    onSelectVocalProfile = vm::selectVocalProfile,
-                    onChangeBandGain = vm::changeEqBandGain,
-                    onChangeRightBandGain = vm::changeRightEqBandGain,
-                    onPlayTestChime = vm::playTestChime,
-                    onMeasureLoopback = vm::measureLoopback,
-                    onCalibrateAnc = vm::calibrateAnc,
-                    onApplyPixel8aPreset = vm::applyPixel8aPreset,
-                    onApplyAlexaTab8Preset = vm::applyAlexaTab8Preset,
-                    onSwitchToBtScoLowLag = vm::switchToBtScoLowLag,
-                    onApplyMinLagPreset = vm::applyMinLagPreset,
-                    onApplyBalancedPreset = vm::applyBalancedPreset,
-                    onToggleKaraokeMode = vm::toggleKaraokeMode,
-                    onApplyLoopbackRun = vm::applyLoopbackRun,
-                    onClearLoopbackHistory = vm::clearLoopbackHistory,
-                    onSetMediaVolumePercent = vm::setMediaVolumePercent,
-                    onRaiseMediaVolumeTo65 = vm::raiseMediaVolumeTo65,
-                    onHostTable = vm::hostSharedTable,
-                    onJoinTable = vm::joinSharedTable,
-                    onLeaveTable = vm::leaveSharedTable,
-                    onToggleListenerMute = vm::toggleListenerMute,
-                    appVersionName = "0.2.0",
-                    appVersionCode = 12,
-                    audioInspectorTitle = "Desktop Native Audio Engine",
-                    audioInspectorSubtitle = "WASAPI / ASIO / PipeWire / ALSA & JVM Fallback Inspector",
-                    platformHardwareCard = {
-                        DesktopHardwareCard(
-                            config = desktopConfig,
-                            endpoints = endpoints,
-                            onUpdateConfig = vm::updateDesktopConfig,
-                            onRefreshEndpoints = vm::refreshEndpoints,
-                        )
+                        Separator()
+                        Item(if (windowVisible) "Hide Window to Tray" else "Show TableTalk Window") {
+                            windowVisible = !windowVisible
+                        }
+                        Item("Quit TableTalk") {
+                            vm.dispose()
+                            exitApplication()
+                        }
                     },
                 )
             }
+
+            if (windowVisible) {
+                val windowState = rememberWindowState(width = 1180.dp, height = 760.dp)
+                Window(
+                    onCloseRequest = {
+                        if (telemetry.isRunning && traySupported) {
+                            windowVisible = false
+                        } else {
+                            vm.dispose()
+                            exitApplication()
+                        }
+                    },
+                    state = windowState,
+                    title = "TableTalk v0.2.0 — Ultra-Low-Latency Tabletop Voice Console",
+                    icon = TableTalkTrayIcon,
+                    onPreviewKeyEvent = { event ->
+                        if (event.type == KeyEventType.KeyDown && event.isCtrlPressed && event.isShiftPressed) {
+                            when (event.key) {
+                                Key.M -> {
+                                    vm.toggleMuteOrEngine()
+                                    true
+                                }
+                                Key.A -> {
+                                    vm.toggleAncQuick()
+                                    true
+                                }
+                                Key.K -> {
+                                    vm.toggleKaraokeMode()
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else {
+                            false
+                        }
+                    },
+                ) {
+                    LaunchedEffect(Unit) {
+                        window.toFront()
+                        window.requestFocus()
+                        writeStartupLog("Main window shown (${window.width}x${window.height})")
+                    }
+
+                    TableTalkTheme(darkTheme = settings.darkThemeMode) {
+                        TableToneApp(
+                            settings = settings,
+                            telemetry = telemetry,
+                            sharedTable = sharedTable,
+                            loopbackHistory = loopbackHistory,
+                            onToggleEngine = vm::toggleEngine,
+                            onUpdateSettings = vm::updateSettings,
+                            onSelectVocalProfile = vm::selectVocalProfile,
+                            onChangeBandGain = vm::changeEqBandGain,
+                            onChangeRightBandGain = vm::changeRightEqBandGain,
+                            onPlayTestChime = vm::playTestChime,
+                            onMeasureLoopback = vm::measureLoopback,
+                            onCalibrateAnc = vm::calibrateAnc,
+                            onApplyPixel8aPreset = vm::applyPixel8aPreset,
+                            onApplyAlexaTab8Preset = vm::applyAlexaTab8Preset,
+                            onSwitchToBtScoLowLag = vm::switchToBtScoLowLag,
+                            onApplyMinLagPreset = vm::applyMinLagPreset,
+                            onApplyBalancedPreset = vm::applyBalancedPreset,
+                            onToggleKaraokeMode = vm::toggleKaraokeMode,
+                            onApplyLoopbackRun = vm::applyLoopbackRun,
+                            onClearLoopbackHistory = vm::clearLoopbackHistory,
+                            onSetMediaVolumePercent = vm::setMediaVolumePercent,
+                            onRaiseMediaVolumeTo65 = vm::raiseMediaVolumeTo65,
+                            onHostTable = vm::hostSharedTable,
+                            onJoinTable = vm::joinSharedTable,
+                            onLeaveTable = vm::leaveSharedTable,
+                            onToggleListenerMute = vm::toggleListenerMute,
+                            appVersionName = "0.2.0",
+                            appVersionCode = 12,
+                            audioInspectorTitle = "Desktop Native Audio Engine",
+                            audioInspectorSubtitle = "WASAPI / ASIO / PipeWire / ALSA & JVM Fallback Inspector",
+                            platformHardwareCard = {
+                                DesktopHardwareCard(
+                                    config = desktopConfig,
+                                    endpoints = endpoints,
+                                    onUpdateConfig = vm::updateDesktopConfig,
+                                    onRefreshEndpoints = vm::refreshEndpoints,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
         }
+    } catch (t: Throwable) {
+        showFatalErrorDialog("TableTalk failed to start", t)
     }
 }
