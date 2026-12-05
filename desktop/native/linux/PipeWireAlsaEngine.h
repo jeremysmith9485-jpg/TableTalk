@@ -36,6 +36,8 @@ public:
     void pushRemoteSamples(const float* samples, int32_t count) override;
     void clearRemoteBuffer() override;
     int32_t popBroadcastMono(float* dst, int32_t maxCount) override;
+    void pushVoipFarEndBlock(const float* samples, int32_t count) override;
+    int32_t popVoipNearEndTx(float* dst, int32_t maxCount) override;
     DesktopTelemetry readTelemetry() override;
 
     // Public for PipeWire C callbacks
@@ -78,6 +80,8 @@ private:
     std::atomic<float> mSnapCompRedDb{0.0f};
     std::atomic<bool> mSnapClipping{false};
     std::atomic<bool> mSnapGuardClamped{false};
+    std::atomic<float> mSnapAecErleDb{0.0f};
+    std::atomic<bool> mSnapAecDoubleTalk{false};
 
     TableTalkDsp mDsp;
     RoomSimSynth mRoomSim;
@@ -86,11 +90,15 @@ private:
     LockFreeFloatRing<16384> mRemoteRing;
     LockFreeFloatRing<16384> mBroadcastRing;
     LockFreeFloatRing<16384> mVirtualMicRing;
+    LockFreeFloatRing<16384> mVoipFarEndRing;
+    LockFreeFloatRing<16384> mVoipNearEndTxRing;
 
     std::vector<float> mMonoScratch;
     std::vector<float> mChimeScratch;
     std::vector<float> mStereoOutScratch;
     std::vector<float> mAdaptiveCapScratch;
+    std::vector<float> mVoipFarScratch;
+    std::vector<float> mVoipTxScratch;
 
     void* mPwMainLoop = nullptr;
     std::thread mWorker;

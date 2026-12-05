@@ -168,6 +168,19 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
+    fun pushVoipFarEndBlock(samples: FloatArray, count: Int) {
+        if (count > 0 && running.get()) {
+            OboeNativeBridge.pushVoipFarEndBlock(samples, count)
+        }
+    }
+
+    fun popVoipNearEndTx(outArray: FloatArray, maxCount: Int): Int =
+        if (running.get() && maxCount > 0) {
+            OboeNativeBridge.popVoipNearEndTx(outArray, maxCount)
+        } else {
+            0
+        }
+
     fun stop() {
         val gen = generationCounter.incrementAndGet()
         lifecycleExecutor.execute {
@@ -263,6 +276,10 @@ class NativeAudioEngine(private val context: Context) {
             ancSecondaryIr = settings.ancSecondaryIr.toFloatArray(),
             neuralVoiceLock = settings.neuralVoiceLock,
             beamformingEnabled = settings.beamformingEnabled,
+            voipActive = settings.voipActive,
+            speakerphoneAecEnabled = settings.voipActive && settings.voipAecMode.resolveSpeakerphoneAec(outInfo.isHeadphones),
+            voipMixGainDb = settings.voipMixGainDb,
+            voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled,
         )
 
         if (!started) {
@@ -327,6 +344,10 @@ class NativeAudioEngine(private val context: Context) {
             ancSecondaryIr = settings.ancSecondaryIr.toFloatArray(),
             neuralVoiceLock = settings.neuralVoiceLock,
             beamformingEnabled = settings.beamformingEnabled,
+            voipActive = settings.voipActive,
+            speakerphoneAecEnabled = settings.voipActive && settings.voipAecMode.resolveSpeakerphoneAec(outInfo.isHeadphones),
+            voipMixGainDb = settings.voipMixGainDb,
+            voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled,
         )
     }
 
@@ -422,6 +443,9 @@ class NativeAudioEngine(private val context: Context) {
                 noiseFloorDb = nativeTel.noiseFloorDb,
                 ancLockDb = nativeTel.ancLockDb,
                 compGainReductionDb = nativeTel.compGainReductionDb,
+                aecErleDb = nativeTel.aecErleDb,
+                aecDoubleTalk = nativeTel.aecDoubleTalk,
+                voipAecActive = liveSettings.voipActive && liveSettings.voipAecMode.resolveSpeakerphoneAec(outInfo.isHeadphones),
                 totalLatencyMs = est.totalMs,
                 dspQuantumMs = est.dspQuantumMs,
                 outputBufferMs = est.outputBufferMs,

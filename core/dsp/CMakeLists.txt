@@ -13,6 +13,8 @@ add_library(
     STATIC
     TableTalkDsp.cpp
     TableTalkDsp.h
+    TableTalkAec.cpp
+    TableTalkAec.h
     TableTalkSimd.h
 )
 

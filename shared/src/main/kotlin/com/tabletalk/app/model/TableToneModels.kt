@@ -242,6 +242,24 @@ val EQ_BAND_SPECS = listOf(
     EqBandSpec(5, 5000f, "5 kHz", "Articulation", FilterType.HIGHSHELF, 0.71),
 )
 
+enum class VoipAecMode(val label: String) {
+    AUTO_BY_ROUTE("Auto (Speaker Only)"),
+    FORCE_ON("Always On"),
+    FORCE_OFF("Always Off"),
+    ;
+
+    fun resolveSpeakerphoneAec(headphonesConnected: Boolean): Boolean = when (this) {
+        AUTO_BY_ROUTE -> !headphonesConnected
+        FORCE_ON -> true
+        FORCE_OFF -> false
+    }
+
+    companion object {
+        fun fromName(name: String?): VoipAecMode =
+            entries.firstOrNull { it.name == name } ?: AUTO_BY_ROUTE
+    }
+}
+
 /**
  * Full user-configurable DSP & app preferences.
  */
@@ -281,6 +299,10 @@ data class DspSettings(
     val ancSecondaryIr: List<Float> = listOf(1.0f) + List(31) { 0.0f },
     val neuralVoiceLock: Boolean = true,
     val beamformingEnabled: Boolean = true,
+    val voipActive: Boolean = false,
+    val voipAecMode: VoipAecMode = VoipAecMode.AUTO_BY_ROUTE,
+    val voipMixGainDb: Float = 0.0f,
+    val voipLocalMonitorEnabled: Boolean = true,
     val darkThemeMode: Boolean = false,
     val keepScreenOn: Boolean = true,
     val serverOrigin: String = "https://tabletone.ai.studio",
@@ -314,6 +336,9 @@ data class AudioTelemetry(
     val noiseFloorDb: Float = -62f,
     val ancLockDb: Float = 0f,
     val compGainReductionDb: Float = 0f,
+    val aecErleDb: Float = 0f,
+    val aecDoubleTalk: Boolean = false,
+    val voipAecActive: Boolean = false,
     val totalLatencyMs: Float = 0f,
     val dspQuantumMs: Float = 2.0f,
     val outputBufferMs: Float = 2.0f,

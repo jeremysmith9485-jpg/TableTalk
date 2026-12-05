@@ -17,6 +17,8 @@ struct EngineTelemetry {
     float noiseFloorDb = -62.0f;
     float ancLockDb = 0.0f;
     float compGainReductionDb = 0.0f;
+    float aecErleDb = 0.0f;
+    bool aecDoubleTalk = false;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
     int32_t sampleRate = 48000;
@@ -68,6 +70,8 @@ public:
     void setBufferConfig(int32_t bufferProfile, int32_t manualBufferFrames, bool lockMinimumBuffer);
     void triggerTestChime();
     void pushRemoteAudio(const float* samples, int32_t count);
+    void pushVoipFarEndBlock(const float* samples, int32_t count);
+    int32_t popVoipNearEndTx(float* dst, int32_t maxCount);
     int32_t drainOutputMono(float* dst, int32_t maxCount);
     EngineTelemetry readTelemetry();
 
@@ -160,6 +164,8 @@ private:
     std::atomic<float> mTelemetryNoiseFloorDb{-62.0f};
     std::atomic<float> mTelemetryAncLockDb{0.0f};
     std::atomic<float> mTelemetryCompRedDb{0.0f};
+    std::atomic<float> mTelemetryAecErleDb{0.0f};
+    std::atomic<bool> mTelemetryAecDoubleTalk{false};
     std::atomic<bool> mTelemetryClipping{false};
     std::atomic<bool> mTelemetryFeedbackClamped{false};
 
@@ -168,6 +174,8 @@ private:
     RoomSimSynth mRoomSim;
     ChimeSynth mChime;
     float mInScratch[kMaxChunkFrames]{};
+    float mVoipFarScratch[kMaxChunkFrames]{};
+    float mVoipTxScratch[kMaxChunkFrames]{};
     float mMonoScratch[kMaxChunkFrames]{};
     float mStereoScratch[kMaxChunkFrames * 2]{};
     float mChimeScratch[kMaxChunkFrames]{};
@@ -180,6 +188,8 @@ private:
     // Lock-free rings between callbacks and network/UI threads
     AdaptiveAudioRing<16384> mMicInputRing;
     LockFreeFloatRing<16384> mRemoteInputRing;
+    LockFreeFloatRing<16384> mVoipFarEndRing;
+    LockFreeFloatRing<16384> mVoipNearEndTxRing;
     LockFreeFloatRing<16384> mOutputVisRing;
 };
 

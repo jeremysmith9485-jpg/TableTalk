@@ -38,6 +38,10 @@
         _ancSecondaryIr = [ir copy];
         _neuralVoiceLock = YES;
         _beamformingEnabled = YES;
+        _voipActive = NO;
+        _speakerphoneAecEnabled = NO;
+        _voipMixGainDb = 0.0f;
+        _voipLocalMonitorEnabled = YES;
     }
     return self;
 }
@@ -93,6 +97,10 @@ static tabletalk::DspParams ToMacCppParams(TableTalkDspParamsObjC* p) {
     for (NSUInteger i = 0; i < irCount; ++i) cpp.ancSecondaryIr[i] = p.ancSecondaryIr[i].floatValue;
     cpp.neuralVoiceLock = p.neuralVoiceLock;
     cpp.beamformingEnabled = p.beamformingEnabled;
+    cpp.voipActive = p.voipActive;
+    cpp.speakerphoneAecEnabled = p.speakerphoneAecEnabled;
+    cpp.voipMixGainDb = p.voipMixGainDb;
+    cpp.voipLocalMonitorEnabled = p.voipLocalMonitorEnabled;
     return cpp;
 }
 
@@ -164,6 +172,14 @@ static tabletalk::DspParams ToMacCppParams(TableTalkDspParamsObjC* p) {
     return _engine->drainOutputMono(destination, maxCount);
 }
 
+- (uint32_t)pushVoipFarEndSamples:(const float*)samples count:(uint32_t)count {
+    return _engine->pushVoipFarEndSamples(samples, count);
+}
+
+- (uint32_t)popVoipNearEndTx:(float*)destination maxCount:(uint32_t)maxCount {
+    return _engine->popVoipNearEndTx(destination, maxCount);
+}
+
 - (TableTalkTelemetryObjC*)readTelemetry {
     const auto t = _engine->readTelemetry();
     TableTalkTelemetryObjC* obj = [[TableTalkTelemetryObjC alloc] init];
@@ -174,6 +190,8 @@ static tabletalk::DspParams ToMacCppParams(TableTalkDspParamsObjC* p) {
     obj.noiseFloorDb = t.noiseFloorDb;
     obj.ancLockDb = t.ancLockDb;
     obj.compGainReductionDb = t.compGainReductionDb;
+    obj.aecErleDb = t.aecErleDb;
+    obj.aecDoubleTalk = t.aecDoubleTalk;
     obj.isClipping = t.isClipping;
     obj.feedbackGuardClamped = t.feedbackGuardClamped;
     obj.sampleRate = t.sampleRate;

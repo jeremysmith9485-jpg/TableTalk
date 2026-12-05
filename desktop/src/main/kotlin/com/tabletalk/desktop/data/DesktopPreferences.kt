@@ -9,6 +9,7 @@ import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.model.VoipAecMode
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.audio.DesktopDriverBackend
 import java.util.prefs.Preferences
@@ -69,6 +70,10 @@ class DesktopPreferences(
             ancSecondaryIr = ir,
             neuralVoiceLock = prefs.getBoolean("neuralVoiceLock", defaults.neuralVoiceLock),
             beamformingEnabled = prefs.getBoolean("beamformingEnabled", defaults.beamformingEnabled),
+            voipAecMode = VoipAecMode.entries.firstOrNull { it.name == prefs.get("voipAecMode", null) }
+                ?: defaults.voipAecMode,
+            voipMixGainDb = prefs.getFloat("voipMixGainDb", defaults.voipMixGainDb).coerceIn(-12f, 12f),
+            voipLocalMonitorEnabled = prefs.getBoolean("voipLocalMonitorEnabled", defaults.voipLocalMonitorEnabled),
             darkThemeMode = prefs.getBoolean("darkThemeMode", defaults.darkThemeMode),
             keepScreenOn = prefs.getBoolean("keepScreenOn", defaults.keepScreenOn),
             serverOrigin = prefs.get("serverOrigin", defaults.serverOrigin),
@@ -105,6 +110,9 @@ class DesktopPreferences(
         prefs.put("ancSecondaryIr", s.ancSecondaryIr.joinToString(","))
         prefs.putBoolean("neuralVoiceLock", s.neuralVoiceLock)
         prefs.putBoolean("beamformingEnabled", s.beamformingEnabled)
+        prefs.put("voipAecMode", s.voipAecMode.name)
+        prefs.putFloat("voipMixGainDb", s.voipMixGainDb)
+        prefs.putBoolean("voipLocalMonitorEnabled", s.voipLocalMonitorEnabled)
         prefs.putBoolean("darkThemeMode", s.darkThemeMode)
         prefs.putBoolean("keepScreenOn", s.keepScreenOn)
         prefs.put("serverOrigin", s.serverOrigin)

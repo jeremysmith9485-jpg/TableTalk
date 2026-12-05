@@ -55,6 +55,8 @@ public:
     virtual void pushRemoteSamples(const float* samples, int32_t count) = 0;
     virtual void clearRemoteBuffer() = 0;
     virtual int32_t popBroadcastMono(float* dst, int32_t maxCount) = 0;
+    virtual void pushVoipFarEndBlock(const float* samples, int32_t count) = 0;
+    virtual int32_t popVoipNearEndTx(float* dst, int32_t maxCount) = 0;
     virtual DesktopTelemetry readTelemetry() = 0;
 };
 

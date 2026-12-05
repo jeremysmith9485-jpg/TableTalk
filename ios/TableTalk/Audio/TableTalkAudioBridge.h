@@ -31,6 +31,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSArray<NSNumber*>* ancSecondaryIr;
 @property (nonatomic, assign) BOOL neuralVoiceLock;
 @property (nonatomic, assign) BOOL beamformingEnabled;
+@property (nonatomic, assign) BOOL voipActive;
+@property (nonatomic, assign) BOOL speakerphoneAecEnabled;
+@property (nonatomic, assign) float voipMixGainDb;
+@property (nonatomic, assign) BOOL voipLocalMonitorEnabled;
 @end
 
 @interface TableTalkEngineConfigObjC : NSObject
@@ -51,6 +55,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) float noiseFloorDb;
 @property (nonatomic, assign) float ancLockDb;
 @property (nonatomic, assign) float compGainReductionDb;
+@property (nonatomic, assign) float aecErleDb;
+@property (nonatomic, assign) BOOL aecDoubleTalk;
 @property (nonatomic, assign) BOOL isClipping;
 @property (nonatomic, assign) BOOL feedbackGuardClamped;
 
@@ -82,6 +88,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)triggerChime;
 - (uint32_t)pushRemoteSamples:(const float*)samples count:(uint32_t)count;
 - (uint32_t)drainOutputMono:(float*)destination maxCount:(uint32_t)maxCount;
+- (uint32_t)pushVoipFarEndSamples:(const float*)samples count:(uint32_t)count;
+- (uint32_t)popVoipNearEndTx:(float*)destination maxCount:(uint32_t)maxCount;
 - (TableTalkTelemetryObjC*)readTelemetry;
 
 @end

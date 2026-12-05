@@ -24,6 +24,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)triggerChime;
 - (uint32_t)pushRemoteSamples:(const float*)samples count:(uint32_t)count;
 - (uint32_t)drainOutputMono:(float*)destination maxCount:(uint32_t)maxCount;
+- (uint32_t)pushVoipFarEndSamples:(const float*)samples count:(uint32_t)count;
+- (uint32_t)popVoipNearEndTx:(float*)destination maxCount:(uint32_t)maxCount;
 - (TableTalkTelemetryObjC*)readTelemetry;
 
 @end

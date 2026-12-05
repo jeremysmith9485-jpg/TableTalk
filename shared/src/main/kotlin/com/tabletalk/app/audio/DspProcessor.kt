@@ -28,6 +28,8 @@ data class DspBlockMetrics(
     val compGainReductionDb: Float = 0f,
     val isClipping: Boolean,
     val feedbackGuardClamped: Boolean,
+    val aecErleDb: Float = 0f,
+    val aecDoubleTalk: Boolean = false,
 )
 
 /**
@@ -41,6 +43,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
     private val anc = AdaptiveAncCanceller()
     private val neuralMask = NeuralVoiceMask()
     private val beamformer = StereoBeamformer()
+    private val aec = TableTalkAec()
+    private val aecScratch = FloatArray(maxBlockFrames)
     val processedMono = FloatArray(maxBlockFrames)
 
     private var curInputGain = 1.0f
@@ -67,6 +71,7 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         anc.reset()
         neuralMask.reset()
         beamformer.reset()
+        aec.reset()
         curInputGain = 1.0f
         inputGainInitialized = false
         curOutGain = 1.0f
@@ -118,6 +123,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         headphonesConnected: Boolean,
         sampleRate: Int,
         scoMode: Boolean = false,
+        voipFarEndMono: FloatArray? = null,
+        voipNearEndTxOut: FloatArray? = null,
     ): DspBlockMetrics {
         val safeRate = max(8000, sampleRate)
         val count = min(frameCount, processedMono.size)
@@ -262,7 +269,17 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             ancPct <= 50 -> ancPct / 50f
             else -> 1f + 2f * ((ancPct - 50) / 50f)
         }
-        val ancActive = settings.ancEnabled && !guardActive && (ancPct > 0)
+        val speakerphoneAec = settings.voipActive &&
+            settings.voipAecMode.resolveSpeakerphoneAec(headphonesConnected)
+        val aecActive = speakerphoneAec && voipFarEndMono != null
+        val voipMixGainLin = 10.0.pow(settings.voipMixGainDb.coerceIn(-12f, 12f) / 20.0).toFloat()
+        if (aecActive) {
+            aec.processBlock(voipFarEndMono, inputMono, aecScratch, count, safeRate, enabled = true)
+        } else {
+            aec.processBlock(null, inputMono, aecScratch, min(count, 1), safeRate, enabled = false)
+        }
+
+        val ancActive = settings.ancEnabled && !guardActive && !speakerphoneAec && (ancPct > 0)
         val targetAncGain = if (ancActive) rawAncGain else 0f
         val ancPhiRad = (settings.ancPhaseDeg.coerceIn(-180f, 180f) * (PI / 180.0)).toFloat()
         val ancCosPhi = cos(ancPhiRad)
@@ -286,7 +303,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
         var maxCompRedDb = 0f
 
         for (i in 0 until count) {
-            val safeRaw = if (inputMono[i].isFinite()) inputMono[i] else 0f
+            val rawSrc = if (aecActive) aecScratch[i] else inputMono[i]
+            val safeRaw = if (rawSrc.isFinite()) rawSrc else 0f
             curInputGain += outGainCoeff * (targetInputGain - curInputGain)
             val preamped = safeRaw * curInputGain
             val antiNoise = anc.processSample(
@@ -347,10 +365,33 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
                 if (pilotPhase >= 2.0 * PI) pilotPhase -= 2.0 * PI
             }
 
+            if (!yL.isFinite()) yL = 0f
+            if (!yR.isFinite()) yR = 0f
+            val txMono = if (perEarActive) 0.5f * (yL + yR) else yL
+            if (voipNearEndTxOut != null) {
+                voipNearEndTxOut[i] = txMono.coerceIn(-peakCeil, peakCeil)
+            }
+
             if (settings.ancEnabled && settings.ancMuteVoice) {
                 yL = 0f
                 yR = 0f
             }
+
+            if (settings.voipActive) {
+                val farSample = if (voipFarEndMono != null && voipFarEndMono[i].isFinite()) {
+                    voipFarEndMono[i] * voipMixGainLin
+                } else 0f
+                if (speakerphoneAec) {
+                    yL = farSample
+                    yR = farSample
+                } else {
+                    val monL = if (settings.voipLocalMonitorEnabled) yL else 0f
+                    val monR = if (settings.voipLocalMonitorEnabled) yR else 0f
+                    yL = monL + farSample
+                    yR = monR + farSample
+                }
+            }
+
             yL = (yL + antiNoise).coerceIn(-peakCeil, peakCeil)
             yR = (yR + antiNoise).coerceIn(-peakCeil, peakCeil)
 
@@ -388,6 +429,8 @@ class DspProcessor(maxBlockFrames: Int = 2048) {
             compGainReductionDb = maxCompRedDb,
             isClipping = clipHoldSamplesRemaining > 0,
             feedbackGuardClamped = feedbackGuardClamped,
+            aecErleDb = if (aecActive) aec.erleDb else 0f,
+            aecDoubleTalk = if (aecActive) aec.isDoubleTalk else false,
         )
     }
 }

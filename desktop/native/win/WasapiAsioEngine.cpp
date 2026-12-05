@@ -323,6 +323,10 @@ bool WasapiAsioDriver::start(
     mDsp.reset();
     mRemoteRing.clear();
     mBroadcastRing.clear();
+    mVoipFarEndRing.clear();
+    mVoipNearEndTxRing.clear();
+    mSnapAecErleDb.store(0.0f, std::memory_order_relaxed);
+    mSnapAecDoubleTalk.store(false, std::memory_order_relaxed);
     mUnderruns.store(0, std::memory_order_relaxed);
     mStopRequested.store(false, std::memory_order_release);
     mRunning.store(true, std::memory_order_release);
@@ -363,6 +367,17 @@ int32_t WasapiAsioDriver::popBroadcastMono(float* dst, int32_t maxCount) {
     return static_cast<int32_t>(mBroadcastRing.pop(dst, static_cast<uint32_t>(maxCount)));
 }
 
+void WasapiAsioDriver::pushVoipFarEndBlock(const float* samples, int32_t count) {
+    if (samples && count > 0) {
+        mVoipFarEndRing.push(samples, static_cast<uint32_t>(count));
+    }
+}
+
+int32_t WasapiAsioDriver::popVoipNearEndTx(float* dst, int32_t maxCount) {
+    if (!dst || maxCount <= 0) return 0;
+    return static_cast<int32_t>(mVoipNearEndTxRing.pop(dst, static_cast<uint32_t>(maxCount)));
+}
+
 DesktopTelemetry WasapiAsioDriver::readTelemetry() {
     DesktopTelemetry t;
     t.running = mRunning.load(std::memory_order_acquire);
@@ -379,6 +394,8 @@ DesktopTelemetry WasapiAsioDriver::readTelemetry() {
     t.dsp.compGainReductionDb = mSnapCompRedDb.load(std::memory_order_relaxed);
     t.dsp.isClipping = mSnapClipping.load(std::memory_order_relaxed);
     t.dsp.feedbackGuardClamped = mSnapGuardClamped.load(std::memory_order_relaxed);
+    t.dsp.aecErleDb = mSnapAecErleDb.load(std::memory_order_relaxed);
+    t.dsp.aecDoubleTalk = mSnapAecDoubleTalk.load(std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(mMetaMutex);
     t.backendLabel = mBackendLabel;
@@ -403,6 +420,10 @@ void WasapiAsioDriver::processDspBlock(
         mMonoScratch.resize(static_cast<size_t>(frames));
         mChimeScratch.resize(static_cast<size_t>(frames));
     }
+    if (p.voipActive && static_cast<int32_t>(mVoipFarScratch.size()) < frames) {
+        mVoipFarScratch.resize(static_cast<size_t>(frames));
+        mVoipTxScratch.resize(static_cast<size_t>(frames));
+    }
 
     if (p.captureSource == 1) {
         mRoomSim.fillBlock(mMonoScratch.data(), frames, sampleRate);
@@ -411,6 +432,17 @@ void WasapiAsioDriver::processDspBlock(
         for (int32_t i = static_cast<int32_t>(popped); i < frames; ++i) mMonoScratch[i] = 0.0f;
     } else {
         std::memcpy(mMonoScratch.data(), captureMono, static_cast<size_t>(frames) * sizeof(float));
+    }
+
+    const float* voipFarPtr = nullptr;
+    float* voipTxPtr = nullptr;
+    if (p.voipActive) {
+        const uint32_t poppedFar = mVoipFarEndRing.pop(mVoipFarScratch.data(), static_cast<uint32_t>(frames));
+        for (int32_t i = static_cast<int32_t>(poppedFar); i < frames; ++i) {
+            mVoipFarScratch[static_cast<size_t>(i)] = 0.0f;
+        }
+        voipFarPtr = mVoipFarScratch.data();
+        voipTxPtr = mVoipTxScratch.data();
     }
 
     std::fill(mChimeScratch.begin(), mChimeScratch.begin() + frames, 0.0f);
@@ -424,12 +456,17 @@ void WasapiAsioDriver::processDspBlock(
         frames,
         p,
         sampleRate,
-        snap
+        snap,
+        voipFarPtr,
+        voipTxPtr
     );
 
     for (int32_t i = 0; i < frames; ++i) {
         stereoOut[i * 2] = std::max(-0.98f, std::min(0.98f, stereoOut[i * 2] + mChimeScratch[i]));
         stereoOut[i * 2 + 1] = std::max(-0.98f, std::min(0.98f, stereoOut[i * 2 + 1] + mChimeScratch[i]));
+    }
+    if (voipTxPtr != nullptr) {
+        mVoipNearEndTxRing.push(voipTxPtr, static_cast<uint32_t>(frames));
     }
     mBroadcastRing.push(mMonoScratch.data(), static_cast<uint32_t>(frames));
 
@@ -441,6 +478,8 @@ void WasapiAsioDriver::processDspBlock(
     mSnapCompRedDb.store(snap.compGainReductionDb, std::memory_order_relaxed);
     mSnapClipping.store(snap.isClipping, std::memory_order_relaxed);
     mSnapGuardClamped.store(snap.feedbackGuardClamped, std::memory_order_relaxed);
+    mSnapAecErleDb.store(snap.aecErleDb, std::memory_order_relaxed);
+    mSnapAecDoubleTalk.store(snap.aecDoubleTalk, std::memory_order_relaxed);
 }
 
 bool WasapiAsioDriver::tryRunAsio(const std::string& asioDeviceId) {

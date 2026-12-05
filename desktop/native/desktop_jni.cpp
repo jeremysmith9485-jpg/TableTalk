@@ -52,7 +52,11 @@ DspParams buildDspParams(
     jboolean ancCalibrated,
     jfloatArray ancSecondaryIr,
     jboolean neuralVoiceLock,
-    jboolean beamformingEnabled
+    jboolean beamformingEnabled,
+    jboolean voipActive,
+    jboolean speakerphoneAecEnabled,
+    jfloat voipMixGainDb,
+    jboolean voipLocalMonitorEnabled
 ) {
     DspParams p;
     p.captureSource = captureSource;
@@ -80,6 +84,10 @@ DspParams buildDspParams(
     p.ancCalibrated = (ancCalibrated == JNI_TRUE);
     p.neuralVoiceLock = (neuralVoiceLock == JNI_TRUE);
     p.beamformingEnabled = (beamformingEnabled == JNI_TRUE);
+    p.voipActive = (voipActive == JNI_TRUE);
+    p.speakerphoneAecEnabled = (speakerphoneAecEnabled == JNI_TRUE);
+    p.voipMixGainDb = voipMixGainDb;
+    p.voipLocalMonitorEnabled = (voipLocalMonitorEnabled == JNI_TRUE);
 
     if (eqGains) {
         jsize n = env->GetArrayLength(eqGains);
@@ -168,7 +176,11 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeStart(
     jboolean ancCalibrated,
     jfloatArray ancSecondaryIr,
     jboolean neuralVoiceLock,
-    jboolean beamformingEnabled
+    jboolean beamformingEnabled,
+    jboolean voipActive,
+    jboolean speakerphoneAecEnabled,
+    jfloat voipMixGainDb,
+    jboolean voipLocalMonitorEnabled
 ) {
     auto* drv = fromHandle(handle);
     if (!drv) return JNI_FALSE;
@@ -179,7 +191,8 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeStart(
         btKeepAwakeCarrier, zeroBacklogDrain, feedbackGuardActive, scoMode,
         ancEnabled, ancMode, ancStrengthPercent, ancDelayMs, ancPhaseDeg,
         ancCutoffHz, ancMuteVoice, ancCalibrated, ancSecondaryIr,
-        neuralVoiceLock, beamformingEnabled
+        neuralVoiceLock, beamformingEnabled,
+        voipActive, speakerphoneAecEnabled, voipMixGainDb, voipLocalMonitorEnabled
     );
     const bool ok = drv->start(
         static_cast<DriverBackend>(backendCode),
@@ -228,7 +241,11 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeUpdateParams(
     jboolean ancCalibrated,
     jfloatArray ancSecondaryIr,
     jboolean neuralVoiceLock,
-    jboolean beamformingEnabled
+    jboolean beamformingEnabled,
+    jboolean voipActive,
+    jboolean speakerphoneAecEnabled,
+    jfloat voipMixGainDb,
+    jboolean voipLocalMonitorEnabled
 ) {
     if (auto* drv = fromHandle(handle)) {
         DspParams params = buildDspParams(
@@ -238,7 +255,8 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeUpdateParams(
             btKeepAwakeCarrier, zeroBacklogDrain, feedbackGuardActive, scoMode,
             ancEnabled, ancMode, ancStrengthPercent, ancDelayMs, ancPhaseDeg,
             ancCutoffHz, ancMuteVoice, ancCalibrated, ancSecondaryIr,
-            neuralVoiceLock, beamformingEnabled
+            neuralVoiceLock, beamformingEnabled,
+            voipActive, speakerphoneAecEnabled, voipMixGainDb, voipLocalMonitorEnabled
         );
         drv->updateParams(params);
     }
@@ -287,17 +305,50 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativePopBroadcast(
     return popped;
 }
 
+JNIEXPORT void JNICALL
+Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativePushVoipFarEndBlock(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jfloatArray samples,
+    jint count
+) {
+    auto* drv = fromHandle(handle);
+    if (!drv || !samples || count <= 0) return;
+    std::vector<float> buf(static_cast<size_t>(count));
+    env->GetFloatArrayRegion(samples, 0, count, buf.data());
+    drv->pushVoipFarEndBlock(buf.data(), count);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativePopVoipNearEndTx(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jfloatArray dst,
+    jint maxCount
+) {
+    auto* drv = fromHandle(handle);
+    if (!drv || !dst || maxCount <= 0) return 0;
+    std::vector<float> buf(static_cast<size_t>(maxCount));
+    int32_t popped = drv->popVoipNearEndTx(buf.data(), maxCount);
+    if (popped > 0) {
+        env->SetFloatArrayRegion(dst, 0, popped, buf.data());
+    }
+    return popped;
+}
+
 JNIEXPORT jfloatArray JNICALL
 Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeReadTelemetryFloats(
     JNIEnv* env,
     jobject,
     jlong handle
 ) {
-    jfloatArray arr = env->NewFloatArray(13);
+    jfloatArray arr = env->NewFloatArray(15);
     auto* drv = fromHandle(handle);
     if (!drv) return arr;
     DesktopTelemetry t = drv->readTelemetry();
-    float vals[13] = {
+    float vals[15] = {
         t.running ? 1.0f : 0.0f,
         static_cast<float>(t.sampleRate),
         static_cast<float>(t.bufferFrames),
@@ -311,8 +362,10 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeReadTelemetryFloats(
         t.dsp.ancLockDb,
         t.dsp.compGainReductionDb,
         t.dsp.isClipping ? 1.0f : (t.dsp.feedbackGuardClamped ? 2.0f : 0.0f),
+        t.dsp.aecErleDb,
+        t.dsp.aecDoubleTalk ? 1.0f : 0.0f,
     };
-    env->SetFloatArrayRegion(arr, 0, 13, vals);
+    env->SetFloatArrayRegion(arr, 0, 15, vals);
     return arr;
 }
 

@@ -41,7 +41,11 @@ tabletalk::DspParams buildParams(
     jboolean ancCalibrated,
     jfloatArray ancSecondaryIrArr,
     jboolean neuralVoiceLock,
-    jboolean beamformingEnabled
+    jboolean beamformingEnabled,
+    jboolean voipActive,
+    jboolean speakerphoneAecEnabled,
+    jfloat voipMixGainDb,
+    jboolean voipLocalMonitorEnabled
 ) {
     tabletalk::DspParams p{};
     p.captureSource = captureSource;
@@ -69,6 +73,10 @@ tabletalk::DspParams buildParams(
     p.ancCalibrated = (ancCalibrated == JNI_TRUE);
     p.neuralVoiceLock = (neuralVoiceLock == JNI_TRUE);
     p.beamformingEnabled = (beamformingEnabled == JNI_TRUE);
+    p.voipActive = (voipActive == JNI_TRUE);
+    p.speakerphoneAecEnabled = (speakerphoneAecEnabled == JNI_TRUE);
+    p.voipMixGainDb = voipMixGainDb;
+    p.voipLocalMonitorEnabled = (voipLocalMonitorEnabled == JNI_TRUE);
 
     if (eqGainsArr != nullptr && env->GetArrayLength(eqGainsArr) >= 6) {
         jfloat* elems = env->GetFloatArrayElements(eqGainsArr, nullptr);
@@ -151,7 +159,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
     jboolean ancCalibrated,
     jfloatArray ancSecondaryIr,
     jboolean neuralVoiceLock,
-    jboolean beamformingEnabled
+    jboolean beamformingEnabled,
+    jboolean voipActive,
+    jboolean speakerphoneAecEnabled,
+    jfloat voipMixGainDb,
+    jboolean voipLocalMonitorEnabled
 ) {
     const auto params = buildParams(
         env,
@@ -182,7 +194,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeStart(
         ancCalibrated,
         ancSecondaryIr,
         neuralVoiceLock,
-        beamformingEnabled
+        beamformingEnabled,
+        voipActive,
+        speakerphoneAecEnabled,
+        voipMixGainDb,
+        voipLocalMonitorEnabled
     );
     const bool ok = getEngine()->start(
         sampleRateOverride,
@@ -239,7 +255,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
     jboolean ancCalibrated,
     jfloatArray ancSecondaryIr,
     jboolean neuralVoiceLock,
-    jboolean beamformingEnabled
+    jboolean beamformingEnabled,
+    jboolean voipActive,
+    jboolean speakerphoneAecEnabled,
+    jfloat voipMixGainDb,
+    jboolean voipLocalMonitorEnabled
 ) {
     if (!gEngine) return;
     const auto params = buildParams(
@@ -271,7 +291,11 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeUpdateParams(
         ancCalibrated,
         ancSecondaryIr,
         neuralVoiceLock,
-        beamformingEnabled
+        beamformingEnabled,
+        voipActive,
+        speakerphoneAecEnabled,
+        voipMixGainDb,
+        voipLocalMonitorEnabled
     );
     gEngine->updateParams(params);
 }
@@ -310,6 +334,36 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativePushRemoteAudio(
     }
 }
 
+JNIEXPORT void JNICALL
+Java_com_tabletalk_app_audio_OboeNativeBridge_nativePushVoipFarEndBlock(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jfloatArray samples,
+    jint count
+) {
+    if (!gEngine || samples == nullptr || count <= 0) return;
+    jfloat* ptr = env->GetFloatArrayElements(samples, nullptr);
+    if (ptr != nullptr) {
+        gEngine->pushVoipFarEndBlock(ptr, count);
+        env->ReleaseFloatArrayElements(samples, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_tabletalk_app_audio_OboeNativeBridge_nativePopVoipNearEndTx(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jfloatArray outArray,
+    jint maxCount
+) {
+    if (!gEngine || outArray == nullptr || maxCount <= 0) return 0;
+    jfloat* ptr = env->GetFloatArrayElements(outArray, nullptr);
+    if (ptr == nullptr) return 0;
+    const jint read = gEngine->popVoipNearEndTx(ptr, maxCount);
+    env->ReleaseFloatArrayElements(outArray, ptr, 0);
+    return read;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_tabletalk_app_audio_OboeNativeBridge_nativeDrainOutputMono(
     JNIEnv* env,
@@ -335,7 +389,7 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
     if (!gEngine || outFloats == nullptr || outInts == nullptr) return;
     const auto t = gEngine->readTelemetry();
 
-    jfloat floats[7] = {
+    jfloat floats[8] = {
         t.inputDb,
         t.outputDb,
         t.gateAttenuationDb,
@@ -343,8 +397,9 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
         t.measuredHwLatencyMs,
         t.ancLockDb,
         t.compGainReductionDb,
+        t.aecErleDb,
     };
-    jint ints[15] = {
+    jint ints[16] = {
         t.isRunning ? 1 : 0,
         t.needsRestart ? 1 : 0,
         t.isClipping ? 1 : 0,
@@ -360,14 +415,19 @@ Java_com_tabletalk_app_audio_OboeNativeBridge_nativeReadTelemetry(
         t.outputFormat,
         t.isSyncFullDuplex ? 1 : 0,
         (t.adpfRequested ? 1 : 0) | (t.unprocessedMicUsed ? 2 : 0),
+        t.aecDoubleTalk ? 1 : 0,
     };
 
     const jsize floatLen = env->GetArrayLength(outFloats);
-    const jsize copyFloats = (floatLen < 7) ? floatLen : 7;
+    const jsize copyFloats = (floatLen < 8) ? floatLen : 8;
     if (copyFloats > 0) {
         env->SetFloatArrayRegion(outFloats, 0, copyFloats, floats);
     }
-    env->SetIntArrayRegion(outInts, 0, 15, ints);
+    const jsize intLen = env->GetArrayLength(outInts);
+    const jsize copyInts = (intLen < 16) ? intLen : 16;
+    if (copyInts > 0) {
+        env->SetIntArrayRegion(outInts, 0, copyInts, ints);
+    }
 }
 
 } // extern "C"

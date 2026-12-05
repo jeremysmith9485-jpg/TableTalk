@@ -157,6 +157,25 @@ final class TableTalkViewModel: ObservableObject {
         bridge.triggerChime()
     }
 
+    @discardableResult
+    func pushVoipFarEndSamples(_ samples: [Float], count: Int? = nil) -> UInt32 {
+        let n = min(count ?? samples.count, samples.count)
+        guard n > 0 else { return 0 }
+        return samples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return 0 }
+            return bridge.pushVoipFarEndSamples(base, count: UInt32(n))
+        }
+    }
+
+    func popVoipNearEndTx(into destination: inout [Float], maxCount: Int? = nil) -> Int {
+        let n = min(maxCount ?? destination.count, destination.count)
+        guard n > 0 else { return 0 }
+        return Int(destination.withUnsafeMutableBufferPointer { buf -> UInt32 in
+            guard let base = buf.baseAddress else { return 0 }
+            return bridge.popVoipNearEndTx(base, maxCount: UInt32(n))
+        })
+    }
+
     func syncAncDelayToHardware() {
         let measuredMs = (telemetry.inputLatencyMs + telemetry.outputLatencyMs + telemetry.ioBufferMs)
             .clamped(to: 0.0...25.0)
@@ -344,6 +363,11 @@ final class TableTalkViewModel: ObservableObject {
         p.ancSecondaryIr = ir.map { NSNumber(value: $0) }
         p.neuralVoiceLock = settings.neuralVoiceLock
         p.beamformingEnabled = settings.beamformingEnabled
+        p.voipActive = settings.voipActive
+        p.speakerphoneAecEnabled = settings.voipActive &&
+            settings.voipAecMode.resolveSpeakerphoneAec(headphonesConnected: !telemetry.isSpeaker)
+        p.voipMixGainDb = settings.voipMixGainDb
+        p.voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled
         return p
     }
 
@@ -357,6 +381,7 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     private func pollAudioLoop() {
+        let previousSpeaker = telemetry.isSpeaker
         let raw = bridge.readTelemetry()
         let lookaheadMs: Float = (settings.processingMode == .neuralFocus) ? 5.33 : 0.0
         let airMs: Float = raw.isBluetooth
@@ -372,6 +397,10 @@ final class TableTalkViewModel: ObservableObject {
             noiseFloorDb: raw.noiseFloorDb,
             ancLockDb: raw.ancLockDb,
             compGainReductionDb: raw.compGainReductionDb,
+            aecErleDb: raw.aecErleDb,
+            aecDoubleTalk: raw.aecDoubleTalk,
+            voipAecActive: settings.voipActive &&
+                settings.voipAecMode.resolveSpeakerphoneAec(headphonesConnected: !raw.isSpeaker),
             totalLatencyMs: totalMs,
             ioBufferMs: raw.ioBufferMs,
             inputLatencyMs: raw.inputLatencyMs,
@@ -391,6 +420,10 @@ final class TableTalkViewModel: ObservableObject {
             activeOutputRouteLabel: raw.activeOutputRouteLabel,
             activeInputRouteLabel: raw.activeInputRouteLabel
         )
+
+        if raw.isRunning && settings.voipActive && raw.isSpeaker != previousSpeaker {
+            bridge.updateParams(makeParamsObjC())
+        }
 
         if raw.isRunning {
             let drained = Int(meterScratch.withUnsafeMutableBufferPointer { buf -> UInt32 in

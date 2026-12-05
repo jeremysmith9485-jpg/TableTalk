@@ -109,6 +109,16 @@ void OboeAudioEngine::pushRemoteAudio(const float* samples, int32_t count) {
     mRemoteInputRing.push(samples, static_cast<uint32_t>(count));
 }
 
+void OboeAudioEngine::pushVoipFarEndBlock(const float* samples, int32_t count) {
+    if (!samples || count <= 0) return;
+    mVoipFarEndRing.push(samples, static_cast<uint32_t>(count));
+}
+
+int32_t OboeAudioEngine::popVoipNearEndTx(float* dst, int32_t maxCount) {
+    if (!dst || maxCount <= 0) return 0;
+    return static_cast<int32_t>(mVoipNearEndTxRing.pop(dst, static_cast<uint32_t>(maxCount)));
+}
+
 int32_t OboeAudioEngine::drainOutputMono(float* dst, int32_t maxCount) {
     if (maxCount <= 0) return 0;
     return static_cast<int32_t>(mOutputVisRing.pop(dst, static_cast<uint32_t>(maxCount)));
@@ -466,6 +476,8 @@ bool OboeAudioEngine::start(
     }
 
     // CRITICAL: mark running BEFORE requestStart() so immediate SCHED_FIFO callbacks never return Stop!
+    mVoipFarEndRing.clear();
+    mVoipNearEndTxRing.clear();
     mRunning.store(true, std::memory_order_release);
 
     if (mInputStream) {
@@ -669,7 +681,23 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(
             }
         }
 
-        mDsp.processBlock(mInScratch, mMonoScratch, mStereoScratch, chunk, params, sr, lastMetrics);
+        const float* farPtr = nullptr;
+        float* txPtr = nullptr;
+        if (params.voipActive) {
+            const uint32_t maxVoipKeep = static_cast<uint32_t>(std::max(1024, sr / 8));
+            mVoipFarEndRing.trimToMax(maxVoipKeep);
+            const uint32_t gotFar = mVoipFarEndRing.pop(mVoipFarScratch, static_cast<uint32_t>(chunk));
+            if (static_cast<int32_t>(gotFar) < chunk) {
+                std::memset(mVoipFarScratch + gotFar, 0, static_cast<size_t>(chunk - gotFar) * sizeof(float));
+            }
+            farPtr = mVoipFarScratch;
+            txPtr = mVoipTxScratch;
+        }
+
+        mDsp.processBlock(mInScratch, mMonoScratch, mStereoScratch, chunk, params, sr, lastMetrics, farPtr, txPtr);
+        if (txPtr != nullptr) {
+            mVoipNearEndTxRing.push(mVoipTxScratch, static_cast<uint32_t>(chunk));
+        }
         std::memset(mChimeScratch, 0, static_cast<size_t>(chunk) * sizeof(float));
         mChime.mixInto(mChimeScratch, chunk, sr);
         for (int32_t i = 0; i < chunk; ++i) {
@@ -696,6 +724,8 @@ oboe::DataCallbackResult OboeAudioEngine::onAudioReady(
         mTelemetryNoiseFloorDb.store(lastMetrics.noiseFloorDb, std::memory_order_relaxed);
         mTelemetryAncLockDb.store(lastMetrics.ancLockDb, std::memory_order_relaxed);
         mTelemetryCompRedDb.store(lastMetrics.compGainReductionDb, std::memory_order_relaxed);
+        mTelemetryAecErleDb.store(lastMetrics.aecErleDb, std::memory_order_relaxed);
+        mTelemetryAecDoubleTalk.store(lastMetrics.aecDoubleTalk, std::memory_order_relaxed);
         mTelemetryClipping.store(lastMetrics.isClipping, std::memory_order_relaxed);
         mTelemetryFeedbackClamped.store(lastMetrics.feedbackGuardClamped, std::memory_order_relaxed);
     }
@@ -721,6 +751,8 @@ EngineTelemetry OboeAudioEngine::readTelemetry() {
     t.noiseFloorDb = mTelemetryNoiseFloorDb.load(std::memory_order_relaxed);
     t.ancLockDb = mTelemetryAncLockDb.load(std::memory_order_relaxed);
     t.compGainReductionDb = mTelemetryCompRedDb.load(std::memory_order_relaxed);
+    t.aecErleDb = mTelemetryAecErleDb.load(std::memory_order_relaxed);
+    t.aecDoubleTalk = mTelemetryAecDoubleTalk.load(std::memory_order_relaxed);
     t.isClipping = mTelemetryClipping.load(std::memory_order_relaxed);
     t.feedbackGuardClamped = mTelemetryFeedbackClamped.load(std::memory_order_relaxed);
     t.inputBurstFrames = mInputBurstFrames.load(std::memory_order_relaxed);

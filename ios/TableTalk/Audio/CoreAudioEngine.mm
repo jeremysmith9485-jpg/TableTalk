@@ -48,6 +48,16 @@ uint32_t CoreAudioEngine::drainOutputMono(float* dst, uint32_t maxCount) {
     return mOutputVisRing.pop(dst, maxCount);
 }
 
+uint32_t CoreAudioEngine::pushVoipFarEndSamples(const float* samples, uint32_t count) {
+    if (!samples || count == 0) return 0;
+    return mVoipFarEndRing.push(samples, count);
+}
+
+uint32_t CoreAudioEngine::popVoipNearEndTx(float* dst, uint32_t maxCount) {
+    if (!dst || maxCount == 0) return 0;
+    return mVoipTxRing.pop(dst, maxCount);
+}
+
 void CoreAudioEngine::setSampleRateAndRouteInfo(
     int32_t sampleRate,
     int32_t bufferFrames,
@@ -81,6 +91,8 @@ EngineTelemetry CoreAudioEngine::readTelemetry() const {
     t.noiseFloorDb = mNoiseFloorDb.load(std::memory_order_relaxed);
     t.ancLockDb = mAncLockDb.load(std::memory_order_relaxed);
     t.compGainReductionDb = mCompRedDb.load(std::memory_order_relaxed);
+    t.aecErleDb = mAecErleDb.load(std::memory_order_relaxed);
+    t.aecDoubleTalk = mAecDoubleTalk.load(std::memory_order_relaxed);
     t.isClipping = mIsClipping.load(std::memory_order_relaxed);
     t.feedbackGuardClamped = mFeedbackGuardClamped.load(std::memory_order_relaxed);
 
@@ -338,6 +350,10 @@ bool CoreAudioEngine::start(const EngineStartConfig& config) {
         mDsp.reset();
         mRemoteInputRing.clear();
         mOutputVisRing.clear();
+        mVoipFarEndRing.clear();
+        mVoipTxRing.clear();
+        mAecErleDb.store(0.0f, std::memory_order_relaxed);
+        mAecDoubleTalk.store(false, std::memory_order_relaxed);
         mXRunCount.store(0, std::memory_order_relaxed);
 
         st = AudioUnitInitialize(mAudioUnit);
@@ -445,6 +461,17 @@ OSStatus CoreAudioEngine::handleRender(
         }
     }
 
+    const float* voipFarPtr = nullptr;
+    float* voipTxPtr = nullptr;
+    if (params.voipActive) {
+        const uint32_t poppedFar = mVoipFarEndRing.pop(mVoipFarScratch, frames);
+        if (poppedFar < frames) {
+            std::memset(mVoipFarScratch + poppedFar, 0, (frames - poppedFar) * sizeof(float));
+        }
+        voipFarPtr = mVoipFarScratch;
+        voipTxPtr = mVoipTxScratch;
+    }
+
     DspTelemetrySnapshot metrics{};
     mDsp.processBlock(
         mInputScratch,
@@ -453,8 +480,14 @@ OSStatus CoreAudioEngine::handleRender(
         static_cast<int32_t>(frames),
         params,
         sampleRate,
-        metrics
+        metrics,
+        voipFarPtr,
+        voipTxPtr
     );
+
+    if (voipTxPtr != nullptr) {
+        mVoipTxRing.push(voipTxPtr, frames);
+    }
 
     // Generate chime cleanly in separate pre-allocated scratch buffer so both
     // mono monitor feed and stereo L/R output stay phase/pan coherent.
@@ -486,6 +519,8 @@ OSStatus CoreAudioEngine::handleRender(
     mNoiseFloorDb.store(metrics.noiseFloorDb, std::memory_order_relaxed);
     mAncLockDb.store(metrics.ancLockDb, std::memory_order_relaxed);
     mCompRedDb.store(metrics.compGainReductionDb, std::memory_order_relaxed);
+    mAecErleDb.store(metrics.aecErleDb, std::memory_order_relaxed);
+    mAecDoubleTalk.store(metrics.aecDoubleTalk, std::memory_order_relaxed);
     mIsClipping.store(metrics.isClipping, std::memory_order_relaxed);
     mFeedbackGuardClamped.store(metrics.feedbackGuardClamped, std::memory_order_relaxed);
 

@@ -37,6 +37,7 @@ endif()
 add_library(tabletalk_desktop_audio SHARED
     ${DESKTOP_SOURCES}
     "${TABLETALK_DSP_DIR}/TableTalkDsp.cpp"
+    "${TABLETALK_DSP_DIR}/TableTalkAec.cpp"
 )
 
 target_include_directories(tabletalk_desktop_audio PRIVATE

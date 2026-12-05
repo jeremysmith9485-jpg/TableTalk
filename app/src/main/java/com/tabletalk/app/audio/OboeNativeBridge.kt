@@ -31,10 +31,12 @@ object OboeNativeBridge {
         val unprocessedMicUsed: Boolean = false,
         val ancLockDb: Float = 0f,
         val compGainReductionDb: Float = 0f,
+        val aecErleDb: Float = 0f,
+        val aecDoubleTalk: Boolean = false,
     )
 
-    private val floatScratch = FloatArray(7)
-    private val intScratch = IntArray(15)
+    private val floatScratch = FloatArray(8)
+    private val intScratch = IntArray(16)
 
     fun start(
         sampleRateOverride: Int,
@@ -76,6 +78,10 @@ object OboeNativeBridge {
         ancSecondaryIr: FloatArray = FloatArray(32).apply { this[0] = 1.0f },
         neuralVoiceLock: Boolean = true,
         beamformingEnabled: Boolean = true,
+        voipActive: Boolean = false,
+        speakerphoneAecEnabled: Boolean = false,
+        voipMixGainDb: Float = 0f,
+        voipLocalMonitorEnabled: Boolean = true,
     ): Boolean = nativeStart(
         sampleRateOverride,
         bufferProfile,
@@ -116,6 +122,10 @@ object OboeNativeBridge {
         ancSecondaryIr,
         neuralVoiceLock,
         beamformingEnabled,
+        voipActive,
+        speakerphoneAecEnabled,
+        voipMixGainDb,
+        voipLocalMonitorEnabled,
     )
 
     fun stop() = nativeStop()
@@ -149,6 +159,10 @@ object OboeNativeBridge {
         ancSecondaryIr: FloatArray = FloatArray(32).apply { this[0] = 1.0f },
         neuralVoiceLock: Boolean = true,
         beamformingEnabled: Boolean = true,
+        voipActive: Boolean = false,
+        speakerphoneAecEnabled: Boolean = false,
+        voipMixGainDb: Float = 0f,
+        voipLocalMonitorEnabled: Boolean = true,
     ) = nativeUpdateParams(
         captureSource,
         processingMode,
@@ -178,6 +192,10 @@ object OboeNativeBridge {
         ancSecondaryIr,
         neuralVoiceLock,
         beamformingEnabled,
+        voipActive,
+        speakerphoneAecEnabled,
+        voipMixGainDb,
+        voipLocalMonitorEnabled,
     )
 
     fun setBufferConfig(
@@ -189,6 +207,11 @@ object OboeNativeBridge {
     fun triggerChime() = nativeTriggerChime()
 
     fun pushRemoteAudio(samples: FloatArray, count: Int) = nativePushRemoteAudio(samples, count)
+
+    fun pushVoipFarEndBlock(samples: FloatArray, count: Int) = nativePushVoipFarEndBlock(samples, count)
+
+    fun popVoipNearEndTx(outArray: FloatArray, maxCount: Int): Int =
+        nativePopVoipNearEndTx(outArray, maxCount)
 
     fun drainOutputMono(outArray: FloatArray, maxCount: Int): Int =
         nativeDrainOutputMono(outArray, maxCount)
@@ -239,6 +262,8 @@ object OboeNativeBridge {
             unprocessedMicUsed = unprocessedMicUsed,
             ancLockDb = floatScratch[5],
             compGainReductionDb = floatScratch[6],
+            aecErleDb = floatScratch[7],
+            aecDoubleTalk = intScratch[15] != 0,
         )
     }
 
@@ -282,6 +307,10 @@ object OboeNativeBridge {
         ancSecondaryIr: FloatArray,
         neuralVoiceLock: Boolean,
         beamformingEnabled: Boolean,
+        voipActive: Boolean,
+        speakerphoneAecEnabled: Boolean,
+        voipMixGainDb: Float,
+        voipLocalMonitorEnabled: Boolean,
     ): Boolean
 
     private external fun nativeStop()
@@ -315,6 +344,10 @@ object OboeNativeBridge {
         ancSecondaryIr: FloatArray,
         neuralVoiceLock: Boolean,
         beamformingEnabled: Boolean,
+        voipActive: Boolean,
+        speakerphoneAecEnabled: Boolean,
+        voipMixGainDb: Float,
+        voipLocalMonitorEnabled: Boolean,
     )
 
     private external fun nativeSetBufferConfig(
@@ -326,6 +359,10 @@ object OboeNativeBridge {
     private external fun nativeTriggerChime()
 
     private external fun nativePushRemoteAudio(samples: FloatArray, count: Int)
+
+    private external fun nativePushVoipFarEndBlock(samples: FloatArray, count: Int)
+
+    private external fun nativePopVoipNearEndTx(outArray: FloatArray, maxCount: Int): Int
 
     private external fun nativeDrainOutputMono(outArray: FloatArray, maxCount: Int): Int
 

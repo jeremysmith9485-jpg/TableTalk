@@ -1,5 +1,6 @@
 #pragma once
 
+#include "TableTalkAec.h"
 #include <atomic>
 #include <cstdint>
 #include <array>
@@ -46,6 +47,10 @@ struct DspParams {
     float ancSecondaryIr[kAncIrTaps] = {1.0f}; // Sub-rate (~3 kHz) earbud secondary-path FIR estimate
     bool neuralVoiceLock = true;     // Lock primary foreground speaker F0* pitch comb in NEURAL_FOCUS
     bool beamformingEnabled = true;  // Broadside Griffiths-Jim stereo mic beamformer when 2ch capture available
+    bool voipActive = false;         // Full-duplex VoIP call active (captures clean near-end TX + mixes far-end RX)
+    bool speakerphoneAecEnabled = false; // Route-aware C++17 AEC active on speakerphone (bypassed on headphones)
+    float voipMixGainDb = 0.0f;      // Far-end VoIP playback trim (-12..+12 dB)
+    bool voipLocalMonitorEnabled = true; // Mix denoised local voice monitor when wearing headphones during VoIP
 };
 
 struct DspTelemetrySnapshot {
@@ -57,6 +62,8 @@ struct DspTelemetrySnapshot {
     float compGainReductionDb = 0.0f;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
+    float aecErleDb = 0.0f;
+    bool aecDoubleTalk = false;
 };
 
 /**
@@ -624,7 +631,9 @@ public:
         int32_t frameCount,
         const DspParams& params,
         int32_t sampleRate,
-        DspTelemetrySnapshot& outMetrics
+        DspTelemetrySnapshot& outMetrics,
+        const float* voipFarEndMono = nullptr,
+        float* voipNearEndTxOut = nullptr
     );
 
 private:
@@ -634,6 +643,8 @@ private:
     AdaptiveAncCanceller mAnc;
     NeuralVoiceMask mNeuralMask;
     StereoBeamformer mBeamformer;
+    TableTalkAec mAec;
+    float mAecScratch[2048]{};
     float mCurInputGain = 1.0f;
     bool mInputGainInitialized = false;
     float mCurOutGain = 1.0f;

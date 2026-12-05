@@ -292,6 +292,30 @@ enum AncMode: Int, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum VoipAecMode: Int, Codable, CaseIterable, Identifiable {
+    case autoByRoute = 0
+    case forceOn = 1
+    case forceOff = 2
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .autoByRoute: return "Auto (Speakerphone AEC)"
+        case .forceOn: return "Always On"
+        case .forceOff: return "Bypass (Headphones)"
+        }
+    }
+
+    func resolveSpeakerphoneAec(headphonesConnected: Bool) -> Bool {
+        switch self {
+        case .autoByRoute: return !headphonesConnected
+        case .forceOn: return true
+        case .forceOff: return false
+        }
+    }
+}
+
 struct DspSettings: Codable, Equatable {
     var captureSource: CaptureSource = .phoneMic
     var micGainDb: Float = 12.0
@@ -324,6 +348,10 @@ struct DspSettings: Codable, Equatable {
     var ancSecondaryIr: [Float] = [1.0] + [Float](repeating: 0.0, count: 31)
     var neuralVoiceLock: Bool = true
     var beamformingEnabled: Bool = true
+    var voipActive: Bool = false
+    var voipAecMode: VoipAecMode = .autoByRoute
+    var voipMixGainDb: Float = 0.0
+    var voipLocalMonitorEnabled: Bool = true
     var zeroBacklogDrain: Bool = true
     var btKeepAwakeCarrier: Bool = false
     var darkThemeMode: Bool = false
@@ -367,6 +395,10 @@ struct DspSettings: Codable, Equatable {
         ancSecondaryIr = try c.decodeIfPresent([Float].self, forKey: .ancSecondaryIr) ?? d.ancSecondaryIr
         neuralVoiceLock = try c.decodeIfPresent(Bool.self, forKey: .neuralVoiceLock) ?? d.neuralVoiceLock
         beamformingEnabled = try c.decodeIfPresent(Bool.self, forKey: .beamformingEnabled) ?? d.beamformingEnabled
+        voipActive = d.voipActive
+        voipAecMode = try c.decodeIfPresent(VoipAecMode.self, forKey: .voipAecMode) ?? d.voipAecMode
+        voipMixGainDb = try c.decodeIfPresent(Float.self, forKey: .voipMixGainDb) ?? d.voipMixGainDb
+        voipLocalMonitorEnabled = try c.decodeIfPresent(Bool.self, forKey: .voipLocalMonitorEnabled) ?? d.voipLocalMonitorEnabled
         zeroBacklogDrain = try c.decodeIfPresent(Bool.self, forKey: .zeroBacklogDrain) ?? d.zeroBacklogDrain
         btKeepAwakeCarrier = try c.decodeIfPresent(Bool.self, forKey: .btKeepAwakeCarrier) ?? d.btKeepAwakeCarrier
         darkThemeMode = try c.decodeIfPresent(Bool.self, forKey: .darkThemeMode) ?? d.darkThemeMode
@@ -384,6 +416,9 @@ struct AudioTelemetry {
     var noiseFloorDb: Float = -62
     var ancLockDb: Float = 0
     var compGainReductionDb: Float = 0
+    var aecErleDb: Float = 0
+    var aecDoubleTalk: Bool = false
+    var voipAecActive: Bool = false
     var totalLatencyMs: Float = 0
     var ioBufferMs: Float = 2.7
     var inputLatencyMs: Float = 0

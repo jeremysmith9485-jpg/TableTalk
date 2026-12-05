@@ -3,6 +3,7 @@ package com.tabletalk.app
 import com.tabletalk.app.audio.AncCalibrator
 import com.tabletalk.app.audio.BiquadFilter
 import com.tabletalk.app.audio.DspProcessor
+import com.tabletalk.app.audio.TableTalkAec
 import com.tabletalk.app.model.AncMode
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.CaptureSource
@@ -10,6 +11,7 @@ import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.FilterType
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.model.VoipAecMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1540,4 +1542,186 @@ class DspProcessorTest {
     }
 
     private fun monoOnSqSafe(v: Float): Double = v.toDouble()
+
+    @Test
+    fun voipSpeakerphoneAec_achieves18dBErleAndPreservesDoubleTalk() {
+        val sr = 48000
+        val block = 128
+        val aec = TableTalkAec()
+
+        fun synthRoomEcho(farHist: FloatArray, n: Int): Float {
+            fun tap(d: Int): Float = if (n >= d) farHist[n - d] else 0f
+            return 0.45f * tap(576) - 0.25f * tap(1152) + 0.16f * tap(1824) - 0.10f * tap(2496) + 0.06f * tap(3120)
+        }
+
+        var rng = 0x2468ACE1
+        fun nextFloat(): Float {
+            rng = rng * 1664525 + 1013904223
+            return rng.toFloat() / 2147483648.0f
+        }
+
+        val convSamples = 57600
+        val dtSamples = 19200
+        val farHistory = FloatArray(convSamples + dtSamples)
+        val echoHist = FloatArray(convSamples)
+        val cleanedHist = FloatArray(convSamples)
+
+        for (b in 0 until convSamples / block) {
+            val farBlk = FloatArray(block)
+            val micBlk = FloatArray(block)
+            val outBlk = FloatArray(block)
+            for (i in 0 until block) {
+                val n = b * block + i
+                val t = n / sr.toDouble()
+                val env = (0.65 + 0.35 * sin(2.0 * PI * 3.1 * t)).toFloat()
+                val far = env * (
+                    0.14f * nextFloat() +
+                        0.08f * sin(2.0 * PI * 380.0 * t).toFloat() +
+                        0.06f * sin(2.0 * PI * 1450.0 * t).toFloat()
+                    )
+                farHistory[n] = far
+                farBlk[i] = far
+                micBlk[i] = synthRoomEcho(farHistory, n)
+                echoHist[n] = micBlk[i]
+            }
+            aec.processBlock(farBlk, micBlk, outBlk, block, sr, true)
+            for (i in 0 until block) {
+                cleanedHist[b * block + i] = outBlk[i]
+            }
+        }
+
+        var echoSq = 0.0
+        var errSq = 0.0
+        for (n in 40000 until convSamples) {
+            val refEcho = echoHist[n - TableTalkAec.HOP_SIZE]
+            val err = cleanedHist[n]
+            echoSq += (refEcho * refEcho).toDouble()
+            errSq += (err * err).toDouble()
+        }
+        val erleDb = 10.0 * kotlin.math.log10((echoSq + 1e-12) / (errSq + 1e-12))
+        assertTrue("Expected Kotlin TableTalkAec ERLE >= 18 dB, got $erleDb dB (reported ${aec.erleDb})", erleDb >= 18.0 && aec.erleDb >= 18f)
+
+        val dtNearRef = FloatArray(dtSamples)
+        val dtCleaned = FloatArray(dtSamples)
+        var sawDt = false
+        for (b in 0 until dtSamples / block) {
+            val farBlk = FloatArray(block)
+            val micBlk = FloatArray(block)
+            val outBlk = FloatArray(block)
+            for (i in 0 until block) {
+                val localN = b * block + i
+                val n = convSamples + localN
+                val t = n / sr.toDouble()
+                val env = (0.65 + 0.35 * sin(2.0 * PI * 3.1 * t)).toFloat()
+                val far = env * (
+                    0.14f * nextFloat() +
+                        0.08f * sin(2.0 * PI * 380.0 * t).toFloat() +
+                        0.06f * sin(2.0 * PI * 1450.0 * t).toFloat()
+                    )
+                val near = (0.14 * sin(2.0 * PI * 1100.0 * t)).toFloat()
+                farHistory[n] = far
+                farBlk[i] = far
+                micBlk[i] = synthRoomEcho(farHistory, n) + near
+                dtNearRef[localN] = near
+            }
+            aec.processBlock(farBlk, micBlk, outBlk, block, sr, true)
+            if (aec.isDoubleTalk) sawDt = true
+            for (i in 0 until block) {
+                dtCleaned[b * block + i] = outBlk[i]
+            }
+        }
+        assertTrue("Expected TableTalkAec doubleTalk flag during simultaneous speech", sawDt)
+
+        var refCos = 0.0
+        var refSin = 0.0
+        var outCos = 0.0
+        var outSin = 0.0
+        for (i in 4800 until dtSamples) {
+            val ph = 2.0 * PI * 1100.0 * i / sr.toDouble()
+            val c = kotlin.math.cos(ph)
+            val s = sin(ph)
+            refCos += dtNearRef[i - TableTalkAec.HOP_SIZE] * c
+            refSin += dtNearRef[i - TableTalkAec.HOP_SIZE] * s
+            outCos += dtCleaned[i] * c
+            outSin += dtCleaned[i] * s
+        }
+        val dtRefEng = refCos * refCos + refSin * refSin
+        val dtOutEng = outCos * outCos + outSin * outSin
+        val distortionDb = abs(10.0 * kotlin.math.log10((dtOutEng + 1e-12) / (dtRefEng + 1e-12)))
+        assertTrue("Expected double-talk 1.1 kHz distortion < 1.5 dB, got $distortionDb dB", distortionDb < 1.5)
+    }
+
+    @Test
+    fun voipHeadphonesRoute_bypassesAecAndKeepsCleanNearEndTx() {
+        val sr = 48000
+        val block = 128
+        val proc = DspProcessor(maxBlockFrames = block)
+        val hpSettings = DspSettings(
+            processingMode = ProcessingMode.LOW_LATENCY,
+            noiseReductionPercent = 50,
+            ancEnabled = true,
+            ancStrengthPercent = 60,
+            voipActive = true,
+            voipAecMode = VoipAecMode.AUTO_BY_ROUTE,
+            voipMixGainDb = 0f,
+            voipLocalMonitorEnabled = true,
+        )
+        val outStereo = FloatArray(block * 2)
+        val farBlk = FloatArray(block)
+        val inBlk = FloatArray(block)
+        val txBlk = FloatArray(block)
+        val txHist = ArrayList<Float>()
+        val monOnL = ArrayList<Float>()
+        val monOffL = ArrayList<Float>()
+        var lastErle = -1f
+
+        for (b in 0 until 80) {
+            for (i in 0 until block) {
+                val t = (b * block + i) / sr.toDouble()
+                inBlk[i] = (0.08 * sin(2.0 * PI * 1000.0 * t)).toFloat()
+                farBlk[i] = (0.12 * sin(2.0 * PI * 450.0 * t)).toFloat()
+            }
+            val s = if (b < 40) hpSettings else hpSettings.copy(voipLocalMonitorEnabled = false)
+            val metrics = proc.processBlock(
+                inputMono = inBlk,
+                frameCount = block,
+                outputStereoInterleaved = outStereo,
+                settings = s,
+                captureSource = CaptureSource.PHONE_MIC,
+                headphonesConnected = true,
+                sampleRate = sr,
+                voipFarEndMono = farBlk,
+                voipNearEndTxOut = txBlk,
+            )
+            lastErle = metrics.aecErleDb
+            for (i in 0 until block) {
+                if (b in 20 until 40) {
+                    txHist.add(txBlk[i])
+                    monOnL.add(outStereo[i * 2])
+                } else if (b >= 55) {
+                    monOffL.add(outStereo[i * 2])
+                }
+            }
+        }
+
+        fun toneEng(samples: List<Float>, freqHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (i in samples.indices) {
+                val ph = 2.0 * PI * freqHz * i / sr.toDouble()
+                c += samples[i] * kotlin.math.cos(ph)
+                s += samples[i] * sin(ph)
+            }
+            return c * c + s * s
+        }
+
+        assertEquals(0f, lastErle, 0.001f)
+        val txNear = toneEng(txHist, 1000.0)
+        val txBleed = toneEng(txHist, 450.0)
+        val spkOnNear = toneEng(monOnL, 1000.0)
+        val spkOffNear = toneEng(monOffL, 1000.0)
+        val spkOffFar = toneEng(monOffL, 450.0)
+        assertTrue("Expected clean TX near voice with negligible far bleed", txNear > 100.0 * txBleed)
+        assertTrue("Expected local monitor mute to suppress 1 kHz monitor while keeping 450 Hz VoIP", spkOffNear * 16.0 < spkOnNear && spkOffFar > 10.0)
+    }
 }

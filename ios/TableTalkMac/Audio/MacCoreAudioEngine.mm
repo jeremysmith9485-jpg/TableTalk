@@ -160,6 +160,10 @@ bool MacCoreAudioEngine::start(const MacEngineConfig& config) {
     mDsp.reset();
     mRemoteRing.clear();
     mVisRing.clear();
+    mVoipFarEndRing.clear();
+    mVoipTxRing.clear();
+    mAecErleDb.store(0.0f, std::memory_order_relaxed);
+    mAecDoubleTalk.store(false, std::memory_order_relaxed);
     mXRuns.store(0, std::memory_order_relaxed);
     mRtPolicyApplied = false;
 
@@ -306,6 +310,16 @@ uint32_t MacCoreAudioEngine::drainOutputMono(float* dst, uint32_t maxCount) {
     return mVisRing.pop(dst, maxCount);
 }
 
+uint32_t MacCoreAudioEngine::pushVoipFarEndSamples(const float* samples, uint32_t count) {
+    if (!samples || count == 0) return 0;
+    return mVoipFarEndRing.push(samples, count);
+}
+
+uint32_t MacCoreAudioEngine::popVoipNearEndTx(float* dst, uint32_t maxCount) {
+    if (!dst || maxCount == 0) return 0;
+    return mVoipTxRing.pop(dst, maxCount);
+}
+
 MacTelemetry MacCoreAudioEngine::readTelemetry() const {
     MacTelemetry t;
     t.isRunning = mRunning.load(std::memory_order_acquire);
@@ -315,6 +329,8 @@ MacTelemetry MacCoreAudioEngine::readTelemetry() const {
     t.noiseFloorDb = mNoiseFloorDb.load(std::memory_order_relaxed);
     t.ancLockDb = mAncLockDb.load(std::memory_order_relaxed);
     t.compGainReductionDb = mCompRedDb.load(std::memory_order_relaxed);
+    t.aecErleDb = mAecErleDb.load(std::memory_order_relaxed);
+    t.aecDoubleTalk = mAecDoubleTalk.load(std::memory_order_relaxed);
     t.isClipping = mClipping.load(std::memory_order_relaxed);
     t.feedbackGuardClamped = mGuardClamped.load(std::memory_order_relaxed);
     t.sampleRate = mSampleRate.load(std::memory_order_relaxed);
@@ -395,8 +411,33 @@ void MacCoreAudioEngine::handleOutput(UInt32 inNumberFrames, AudioBufferList* io
     std::fill(mChimeScratch, mChimeScratch + frames, 0.0f);
     mChime.mixInto(mChimeScratch, frames, sr);
 
+    const float* voipFarPtr = nullptr;
+    float* voipTxPtr = nullptr;
+    if (p.voipActive) {
+        uint32_t poppedFar = mVoipFarEndRing.pop(mVoipFarScratch, inNumberFrames);
+        if (poppedFar < inNumberFrames) {
+            std::memset(mVoipFarScratch + poppedFar, 0, (inNumberFrames - poppedFar) * sizeof(float));
+        }
+        voipFarPtr = mVoipFarScratch;
+        voipTxPtr = mVoipTxScratch;
+    }
+
     DspTelemetrySnapshot snap{};
-    mDsp.processBlock(mMonoScratch, mMonoScratch, mStereoScratch, frames, p, sr, snap);
+    mDsp.processBlock(
+        mMonoScratch,
+        mMonoScratch,
+        mStereoScratch,
+        frames,
+        p,
+        sr,
+        snap,
+        voipFarPtr,
+        voipTxPtr
+    );
+
+    if (voipTxPtr != nullptr) {
+        mVoipTxRing.push(voipTxPtr, inNumberFrames);
+    }
 
     float* left = static_cast<float*>(ioData->mBuffers[0].mData);
     float* right = (ioData->mNumberBuffers >= 2) ? static_cast<float*>(ioData->mBuffers[1].mData) : nullptr;
@@ -421,6 +462,8 @@ void MacCoreAudioEngine::handleOutput(UInt32 inNumberFrames, AudioBufferList* io
     mNoiseFloorDb.store(snap.noiseFloorDb, std::memory_order_relaxed);
     mAncLockDb.store(snap.ancLockDb, std::memory_order_relaxed);
     mCompRedDb.store(snap.compGainReductionDb, std::memory_order_relaxed);
+    mAecErleDb.store(snap.aecErleDb, std::memory_order_relaxed);
+    mAecDoubleTalk.store(snap.aecDoubleTalk, std::memory_order_relaxed);
     mClipping.store(snap.isClipping, std::memory_order_relaxed);
     mGuardClamped.store(snap.feedbackGuardClamped, std::memory_order_relaxed);
 }

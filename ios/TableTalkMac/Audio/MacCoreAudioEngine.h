@@ -34,6 +34,8 @@ struct MacTelemetry {
     float noiseFloorDb = -62.0f;
     float ancLockDb = 0.0f;
     float compGainReductionDb = 0.0f;
+    float aecErleDb = 0.0f;
+    bool aecDoubleTalk = false;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
 
@@ -74,6 +76,8 @@ public:
     void triggerChime();
     uint32_t pushRemoteSamples(const float* samples, uint32_t count);
     uint32_t drainOutputMono(float* dst, uint32_t maxCount);
+    uint32_t pushVoipFarEndSamples(const float* samples, uint32_t count);
+    uint32_t popVoipNearEndTx(float* dst, uint32_t maxCount);
     MacTelemetry readTelemetry() const;
 
 private:
@@ -121,12 +125,16 @@ private:
     AdaptiveAudioRing<65536> mCaptureRing;
     LockFreeFloatRing<16384> mRemoteRing;
     LockFreeFloatRing<16384> mVisRing;
+    LockFreeFloatRing<16384> mVoipFarEndRing;
+    LockFreeFloatRing<16384> mVoipTxRing;
 
     float mInScratch[kMaxFrames]{};
     float mCapMonoScratch[kMaxFrames]{};
     float mMonoScratch[kMaxFrames]{};
     float mChimeScratch[kMaxFrames]{};
     float mStereoScratch[kMaxFrames * 2]{};
+    float mVoipFarScratch[kMaxFrames]{};
+    float mVoipTxScratch[kMaxFrames]{};
 
     std::atomic<float> mInputDb{-85.0f};
     std::atomic<float> mOutputDb{-85.0f};
@@ -134,6 +142,8 @@ private:
     std::atomic<float> mNoiseFloorDb{-62.0f};
     std::atomic<float> mAncLockDb{0.0f};
     std::atomic<float> mCompRedDb{0.0f};
+    std::atomic<float> mAecErleDb{0.0f};
+    std::atomic<bool> mAecDoubleTalk{false};
     std::atomic<bool> mClipping{false};
     std::atomic<bool> mGuardClamped{false};
     std::atomic<int32_t> mSampleRate{48000};

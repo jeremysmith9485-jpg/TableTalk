@@ -13,6 +13,7 @@ import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
+import com.tabletalk.app.model.VoipAecMode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -86,6 +87,9 @@ class TableTonePreferences(context: Context) {
                 },
                 neuralVoiceLock = json.optBoolean("neuralVoiceLock", true),
                 beamformingEnabled = json.optBoolean("beamformingEnabled", true),
+                voipAecMode = parseEnum(json.optString("voipAecMode"), VoipAecMode.AUTO_BY_ROUTE),
+                voipMixGainDb = json.optDouble("voipMixGainDb", 0.0).toFloat().coerceIn(-12f, 12f),
+                voipLocalMonitorEnabled = json.optBoolean("voipLocalMonitorEnabled", true),
                 darkThemeMode = json.optBoolean("darkThemeMode", false),
                 keepScreenOn = json.optBoolean("keepScreenOn", true),
                 serverOrigin = json.optString("serverOrigin", "https://tabletone.ai.studio")
@@ -143,6 +147,9 @@ class TableTonePreferences(context: Context) {
             )
             put("neuralVoiceLock", settings.neuralVoiceLock)
             put("beamformingEnabled", settings.beamformingEnabled)
+            put("voipAecMode", settings.voipAecMode.name)
+            put("voipMixGainDb", settings.voipMixGainDb.toDouble())
+            put("voipLocalMonitorEnabled", settings.voipLocalMonitorEnabled)
             put("darkThemeMode", settings.darkThemeMode)
             put("keepScreenOn", settings.keepScreenOn)
             put("serverOrigin", settings.serverOrigin)

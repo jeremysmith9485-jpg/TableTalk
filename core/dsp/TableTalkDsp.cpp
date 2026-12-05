@@ -1526,6 +1526,7 @@ void TableTalkDsp::reset() {
     mAnc.reset();
     mNeuralMask.reset();
     mBeamformer.reset();
+    mAec.reset();
     mCurInputGain = 1.0f;
     mInputGainInitialized = false;
     mCurOutGain = 1.0f;
@@ -1560,7 +1561,9 @@ void TableTalkDsp::processBlock(
     int32_t frameCount,
     const DspParams& params,
     int32_t sampleRate,
-    DspTelemetrySnapshot& outMetrics
+    DspTelemetrySnapshot& outMetrics,
+    const float* voipFarEndMono,
+    float* voipNearEndTxOut
 ) {
     simd::enableFlushToZero();
     const int32_t safeRate = std::max(8000, sampleRate);
@@ -1657,11 +1660,20 @@ void TableTalkDsp::processBlock(
         : ((ancPct <= 50)
             ? (static_cast<float>(ancPct) / 50.0f)
             : (1.0f + 2.0f * (static_cast<float>(ancPct - 50) / 50.0f)));
-    const bool ancActive = params.ancEnabled && !params.feedbackGuardActive && (ancPct > 0);
+    const bool ancActive = params.ancEnabled &&
+                           !params.feedbackGuardActive &&
+                           !(params.voipActive && params.speakerphoneAecEnabled) &&
+                           (ancPct > 0);
     const float targetAncGain = ancActive ? rawAncGain : 0.0f;
     const float ancPhiRad = clampf(params.ancPhaseDeg, -180.0f, 180.0f) * static_cast<float>(kPi / 180.0);
     const float ancCosPhi = std::cos(ancPhiRad);
     const float ancSinPhi = std::sin(ancPhiRad);
+    const bool aecActive = params.voipActive && params.speakerphoneAecEnabled && (voipFarEndMono != nullptr);
+    const float voipMixGainLin = std::pow(10.0f, clampf(params.voipMixGainDb, -12.0f, 12.0f) / 20.0f);
+    if (!aecActive) {
+        float dummy = 0.0f;
+        mAec.processBlock(nullptr, &dummy, &dummy, 1, safeRate, false);
+    }
 
     if (!mInputGainInitialized || !std::isfinite(mCurInputGain)) {
         mCurInputGain = targetInputGain;
@@ -1729,7 +1741,13 @@ void TableTalkDsp::processBlock(
     };
 
     for (int32_t i = 0; i < frameCount; ++i) {
-        const float rawSample = std::isfinite(inputMono[i]) ? inputMono[i] : 0.0f;
+        const int32_t localIdx = i & 2047;
+        if (aecActive && localIdx == 0) {
+            const int32_t sub = std::min<int32_t>(2048, frameCount - i);
+            mAec.processBlock(voipFarEndMono + i, inputMono + i, mAecScratch, sub, safeRate, true);
+        }
+        const float micSample = aecActive ? mAecScratch[localIdx] : inputMono[i];
+        const float rawSample = std::isfinite(micSample) ? micSample : 0.0f;
         mCurInputGain += outGainCoeff * (targetInputGain - mCurInputGain);
         const float preamped = rawSample * mCurInputGain;
         const float antiNoise = mAnc.processSample(
@@ -1785,10 +1803,34 @@ void TableTalkDsp::processBlock(
             if (mPilotPhase >= 2.0 * kPi) mPilotPhase -= 2.0 * kPi;
         }
 
+        if (!std::isfinite(yL)) yL = 0.0f;
+        if (!std::isfinite(yR)) yR = 0.0f;
+        const float txMono = perEarActive ? (0.5f * (yL + yR)) : yL;
+        if (voipNearEndTxOut != nullptr) {
+            voipNearEndTxOut[i] = clampf(txMono, -peakCeil, peakCeil);
+        }
+
         if (params.ancEnabled && params.ancMuteVoice) {
             yL = 0.0f;
             yR = 0.0f;
         }
+        // Anti-noise sum applied after VoIP near-end TX tap & far-end mixing below
+
+        if (params.voipActive) {
+            const float farSample = (voipFarEndMono != nullptr && std::isfinite(voipFarEndMono[i]))
+                ? (voipFarEndMono[i] * voipMixGainLin)
+                : 0.0f;
+            if (params.speakerphoneAecEnabled) {
+                yL = farSample;
+                yR = farSample;
+            } else {
+                const float monL = params.voipLocalMonitorEnabled ? yL : 0.0f;
+                const float monR = params.voipLocalMonitorEnabled ? yR : 0.0f;
+                yL = monL + farSample;
+                yR = monR + farSample;
+            }
+        }
+
         yL = clampf(yL + antiNoise, -peakCeil, peakCeil);
         yR = clampf(yR + antiNoise, -peakCeil, peakCeil);
 
@@ -1821,6 +1863,8 @@ void TableTalkDsp::processBlock(
     outMetrics.compGainReductionDb = maxCompRedDb;
     outMetrics.isClipping = (mClipHoldSamples > 0);
     outMetrics.feedbackGuardClamped = guardClamped;
+    outMetrics.aecErleDb = aecActive ? mAec.getErleDb() : 0.0f;
+    outMetrics.aecDoubleTalk = aecActive ? mAec.isDoubleTalk() : false;
 }
 
 } // namespace tabletalk

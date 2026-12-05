@@ -25,6 +25,8 @@ struct EngineTelemetry {
     float noiseFloorDb = -62.0f;
     float ancLockDb = 0.0f;
     float compGainReductionDb = 0.0f;
+    float aecErleDb = 0.0f;
+    bool aecDoubleTalk = false;
     bool isClipping = false;
     bool feedbackGuardClamped = false;
 
@@ -65,6 +67,8 @@ public:
 
     uint32_t pushRemoteSamples(const float* samples, uint32_t count);
     uint32_t drainOutputMono(float* dst, uint32_t maxCount);
+    uint32_t pushVoipFarEndSamples(const float* samples, uint32_t count);
+    uint32_t popVoipNearEndTx(float* dst, uint32_t maxCount);
     EngineTelemetry readTelemetry() const;
 
     void setSampleRateAndRouteInfo(
@@ -116,10 +120,14 @@ private:
     float mMonoOutScratch[kMaxFrames]{};
     float mStereoOutScratch[kMaxFrames * 2]{};
     float mChimeScratch[kMaxFrames]{};
+    float mVoipFarScratch[kMaxFrames]{};
+    float mVoipTxScratch[kMaxFrames]{};
 
     // Lock-free SPSC rings for Shared Table remote ingress & UI visualizer egress
     LockFreeFloatRing<32768> mRemoteInputRing;
     LockFreeFloatRing<16384> mOutputVisRing;
+    LockFreeFloatRing<16384> mVoipFarEndRing;
+    LockFreeFloatRing<16384> mVoipTxRing;
 
     // Telemetry atomics updated by audio callback and session queries
     std::atomic<float> mInputDb{-85.0f};
@@ -128,6 +136,8 @@ private:
     std::atomic<float> mNoiseFloorDb{-62.0f};
     std::atomic<float> mAncLockDb{0.0f};
     std::atomic<float> mCompRedDb{0.0f};
+    std::atomic<float> mAecErleDb{0.0f};
+    std::atomic<bool> mAecDoubleTalk{false};
     std::atomic<bool> mIsClipping{false};
     std::atomic<bool> mFeedbackGuardClamped{false};
     std::atomic<int32_t> mXRunCount{0};

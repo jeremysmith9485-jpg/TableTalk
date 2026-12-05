@@ -66,6 +66,8 @@ class DesktopAudioEngine(
     private val roomSim = RoomSimSynthesizer()
     private val fftAnalyzer = FftAnalyzer()
     private val remoteJitterBuffer = RemoteJitterBuffer()
+    private val jvmVoipFarRing = SynchronizedFloatRing(16384)
+    private val jvmVoipTxRing = SynchronizedFloatRing(16384)
 
     val sharedTableClient = SharedTableClient(
         jitterBuffer = remoteJitterBuffer,
@@ -116,6 +118,10 @@ class DesktopAudioEngine(
                             noiseFloorDb = snap.noiseFloorDb,
                             ancLockDb = snap.ancLockDb,
                             compGainReductionDb = snap.compGainReductionDb,
+                            aecErleDb = snap.aecErleDb,
+                            aecDoubleTalk = snap.aecDoubleTalk,
+                            voipAecActive = currentSettings.voipActive &&
+                                currentSettings.voipAecMode.resolveSpeakerphoneAec(true),
                             isClipping = snap.isClipping,
                             feedbackGuardClamped = snap.feedbackGuardClamped,
                             sampleRate = snap.sampleRate,
@@ -180,7 +186,27 @@ class DesktopAudioEngine(
         jvmWorkerRunning = false
         jvmThread?.join(600L)
         jvmThread = null
+        jvmVoipFarRing.clear()
+        jvmVoipTxRing.clear()
         _telemetry.value = _telemetry.value.copy(isRunning = false)
+    }
+
+    fun pushVoipFarEndBlock(samples: FloatArray, count: Int) {
+        if (count <= 0) return
+        if (nativeHandle != 0L && jvmThread == null) {
+            DesktopNativeBridge.pushVoipFarEndBlock(nativeHandle, samples, count)
+        } else {
+            jvmVoipFarRing.push(samples, count)
+        }
+    }
+
+    fun popVoipNearEndTx(outArray: FloatArray, maxCount: Int): Int {
+        if (maxCount <= 0) return 0
+        return if (nativeHandle != 0L && jvmThread == null) {
+            DesktopNativeBridge.popVoipNearEndTx(nativeHandle, outArray, maxCount)
+        } else {
+            jvmVoipTxRing.pop(outArray, maxCount)
+        }
     }
 
     fun playTestChime() {
@@ -331,6 +357,8 @@ class DesktopAudioEngine(
             val outBytes = ByteArray(blockFrames * 4)
             val inMono = FloatArray(blockFrames)
             val outStereo = FloatArray(blockFrames * 2)
+            val voipFarScratch = FloatArray(blockFrames)
+            val voipTxScratch = FloatArray(blockFrames)
             val inBb = ByteBuffer.wrap(inBytes).order(ByteOrder.LITTLE_ENDIAN)
             val outBb = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
             val chimeLen = (sr * 0.25f).toInt()
@@ -360,6 +388,15 @@ class DesktopAudioEngine(
                         }
                     }
 
+                    val voipFarPtr = if (s.voipActive) {
+                        val poppedFar = jvmVoipFarRing.pop(voipFarScratch, blockFrames)
+                        for (i in poppedFar until blockFrames) voipFarScratch[i] = 0f
+                        voipFarScratch
+                    } else {
+                        null
+                    }
+                    val voipTxPtr = if (s.voipActive) voipTxScratch else null
+
                     val metrics = dsp.processBlock(
                         inputMono = inMono,
                         frameCount = blockFrames,
@@ -368,7 +405,12 @@ class DesktopAudioEngine(
                         captureSource = s.captureSource,
                         headphonesConnected = true,
                         sampleRate = sr,
+                        voipFarEndMono = voipFarPtr,
+                        voipNearEndTxOut = voipTxPtr,
                     )
+                    if (voipTxPtr != null) {
+                        jvmVoipTxRing.push(voipTxPtr, blockFrames)
+                    }
 
                     val cc = chimeCursor
                     if (cc >= 0) {
@@ -415,6 +457,9 @@ class DesktopAudioEngine(
                             noiseFloorDb = metrics.noiseFloorDb,
                             ancLockDb = metrics.ancLockDb,
                             compGainReductionDb = metrics.compGainReductionDb,
+                            aecErleDb = metrics.aecErleDb,
+                            aecDoubleTalk = metrics.aecDoubleTalk,
+                            voipAecActive = s.voipActive && s.voipAecMode.resolveSpeakerphoneAec(true),
                             isClipping = metrics.isClipping,
                             feedbackGuardClamped = metrics.feedbackGuardClamped,
                             spectrumBars = spectrum,
@@ -491,5 +536,44 @@ class DesktopAudioEngine(
             }
         }
         return list
+    }
+
+    private class SynchronizedFloatRing(capacity: Int) {
+        private val buffer = FloatArray(capacity.coerceAtLeast(256))
+        private var head = 0
+        private var tail = 0
+        private var count = 0
+
+        @Synchronized
+        fun push(samples: FloatArray, frameCount: Int) {
+            val n = min(frameCount, samples.size)
+            for (i in 0 until n) {
+                if (count == buffer.size) {
+                    tail = (tail + 1) % buffer.size
+                    count--
+                }
+                buffer[head] = samples[i]
+                head = (head + 1) % buffer.size
+                count++
+            }
+        }
+
+        @Synchronized
+        fun pop(dst: FloatArray, maxCount: Int): Int {
+            val toRead = minOf(maxCount, dst.size, count)
+            for (i in 0 until toRead) {
+                dst[i] = buffer[tail]
+                tail = (tail + 1) % buffer.size
+            }
+            count -= toRead
+            return toRead
+        }
+
+        @Synchronized
+        fun clear() {
+            head = 0
+            tail = 0
+            count = 0
+        }
     }
 }

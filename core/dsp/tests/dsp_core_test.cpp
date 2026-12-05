@@ -2,6 +2,7 @@
 #include "../TableTalkSimd.h"
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -41,7 +42,8 @@ int main() {
     }
 
     // 2. Verify TableTalkDsp crowd suppressor & ANC produce finite bounded output.
-    TableTalkDsp dsp;
+    auto dspPtr = std::make_unique<TableTalkDsp>();
+    TableTalkDsp& dsp = *dspPtr;
     dsp.reset();
     DspParams params{};
     params.processingMode = 1; // LOW_LATENCY
@@ -138,7 +140,237 @@ int main() {
         return 6;
     }
 
-    std::printf("tabletalk_dsp_test PASSED (inputDb=%.1f outputDb=%.1f ancLockDb=%.1f impLag=%d)\n",
-                metrics.inputDb, metrics.outputDb, metrics.ancLockDb, impPeakIdx - 10);
+    // 5. Verify TableTalkAec achieves >= 18 dB ERLE on a 5-tap simulated room RIR (12-65 ms @ 48 kHz)
+    auto aecPtr = std::make_unique<TableTalkAec>();
+    TableTalkAec& aec = *aecPtr;
+    aec.reset();
+
+    auto synthRoomEcho = [](const std::vector<float>& farBuf, int n) -> float {
+        auto tap = [&](int d) -> float { return (n >= d) ? farBuf[static_cast<size_t>(n - d)] : 0.0f; };
+        return 0.45f * tap(576) - 0.25f * tap(1152) + 0.16f * tap(1824) - 0.10f * tap(2496) + 0.06f * tap(3120);
+    };
+
+    uint32_t rng = 0x2468ACE1u;
+    auto nextFloat = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(static_cast<int32_t>(rng)) / 2147483648.0f;
+    };
+
+    constexpr int kConvSamples = 57600; // 1.2 s
+    std::vector<float> farHistory(static_cast<size_t>(kConvSamples + 24000), 0.0f);
+    std::vector<float> micEchoHist(static_cast<size_t>(kConvSamples), 0.0f);
+    std::vector<float> aecCleanedHist(static_cast<size_t>(kConvSamples), 0.0f);
+
+    int globalSample = 0;
+    for (int block = 0; block < kConvSamples / kBlock; ++block) {
+        float farBlk[kBlock]{};
+        float micBlk[kBlock]{};
+        float outBlk[kBlock]{};
+        for (int i = 0; i < kBlock; ++i) {
+            const int n = globalSample + i;
+            const double t = static_cast<double>(n) / kSr;
+            const float env = static_cast<float>(0.65 + 0.35 * std::sin(2.0 * kPi * 3.1 * t));
+            const float far = env * (
+                0.14f * nextFloat() +
+                0.08f * static_cast<float>(std::sin(2.0 * kPi * 380.0 * t)) +
+                0.06f * static_cast<float>(std::sin(2.0 * kPi * 1450.0 * t))
+            );
+            farHistory[static_cast<size_t>(n)] = far;
+            farBlk[i] = far;
+            micBlk[i] = synthRoomEcho(farHistory, n);
+            micEchoHist[static_cast<size_t>(n)] = micBlk[i];
+        }
+        aec.processBlock(farBlk, micBlk, outBlk, kBlock, kSr, true);
+        if (!checkFinite(outBlk, kBlock)) {
+            std::fprintf(stderr, "Non-finite TableTalkAec output during convergence\n");
+            return 7;
+        }
+        for (int i = 0; i < kBlock; ++i) {
+            aecCleanedHist[static_cast<size_t>(globalSample + i)] = outBlk[i];
+        }
+        globalSample += kBlock;
+    }
+
+    double echoSqSum = 0.0;
+    double errSqSum = 0.0;
+    for (int n = 40000; n < kConvSamples; ++n) {
+        const float refEcho = micEchoHist[static_cast<size_t>(n - TableTalkAec::kHopSize)];
+        const float err = aecCleanedHist[static_cast<size_t>(n)];
+        echoSqSum += static_cast<double>(refEcho) * refEcho;
+        errSqSum += static_cast<double>(err) * err;
+    }
+    const double measuredErleDb = 10.0 * std::log10((echoSqSum + 1e-12) / (errSqSum + 1e-12));
+    if (measuredErleDb < 18.0 || aec.getErleDb() < 18.0f) {
+        std::fprintf(stderr, "TableTalkAec ERLE too low: measured=%.2f dB, reported=%.2f dB\n",
+                     measuredErleDb, aec.getErleDb());
+        return 8;
+    }
+
+    // 6. Verify simultaneous double-talk (far echo + near 1.1 kHz speech) preserves near speech (< 1.5 dB distortion)
+    constexpr int kDtSamples = 19200; // 0.4 s
+    std::vector<float> dtNearRef(static_cast<size_t>(kDtSamples), 0.0f);
+    std::vector<float> dtCleaned(static_cast<size_t>(kDtSamples), 0.0f);
+    bool sawDoubleTalk = false;
+    for (int block = 0; block < kDtSamples / kBlock; ++block) {
+        float farBlk[kBlock]{};
+        float micBlk[kBlock]{};
+        float outBlk[kBlock]{};
+        for (int i = 0; i < kBlock; ++i) {
+            const int localN = block * kBlock + i;
+            const int n = kConvSamples + localN;
+            const double t = static_cast<double>(n) / kSr;
+            const float env = static_cast<float>(0.65 + 0.35 * std::sin(2.0 * kPi * 3.1 * t));
+            const float far = env * (
+                0.14f * nextFloat() +
+                0.08f * static_cast<float>(std::sin(2.0 * kPi * 380.0 * t)) +
+                0.06f * static_cast<float>(std::sin(2.0 * kPi * 1450.0 * t))
+            );
+            const float near = static_cast<float>(0.14 * std::sin(2.0 * kPi * 1100.0 * t));
+            farHistory[static_cast<size_t>(n)] = far;
+            farBlk[i] = far;
+            micBlk[i] = synthRoomEcho(farHistory, n) + near;
+            dtNearRef[static_cast<size_t>(localN)] = near;
+        }
+        aec.processBlock(farBlk, micBlk, outBlk, kBlock, kSr, true);
+        if (!checkFinite(outBlk, kBlock)) {
+            std::fprintf(stderr, "Non-finite TableTalkAec output during double-talk\n");
+            return 9;
+        }
+        if (aec.isDoubleTalk()) sawDoubleTalk = true;
+        for (int i = 0; i < kBlock; ++i) {
+            dtCleaned[static_cast<size_t>(block * kBlock + i)] = outBlk[i];
+        }
+    }
+
+    auto dftToneEnergy = [&](const std::vector<float>& buf, int startIdx, int endIdx, double freqHz) -> double {
+        double c = 0.0, s = 0.0;
+        for (int i = startIdx; i < endIdx; ++i) {
+            const double ph = 2.0 * kPi * freqHz * i / static_cast<double>(kSr);
+            c += static_cast<double>(buf[static_cast<size_t>(i)]) * std::cos(ph);
+            s += static_cast<double>(buf[static_cast<size_t>(i)]) * std::sin(ph);
+        }
+        return c * c + s * s;
+    };
+
+    // Compare 1.1 kHz near-end speech energy in cleaned output vs 1-hop aligned reference
+    double refCos = 0.0, refSin = 0.0;
+    for (int i = 4800; i < kDtSamples; ++i) {
+        const double ph = 2.0 * kPi * 1100.0 * i / static_cast<double>(kSr);
+        const float r = dtNearRef[static_cast<size_t>(i - TableTalkAec::kHopSize)];
+        refCos += static_cast<double>(r) * std::cos(ph);
+        refSin += static_cast<double>(r) * std::sin(ph);
+    }
+    const double dtRefEng = refCos * refCos + refSin * refSin;
+    const double dtOutEng = dftToneEnergy(dtCleaned, 4800, kDtSamples, 1100.0);
+    const double dtDistortionDb = std::abs(10.0 * std::log10((dtOutEng + 1e-12) / (dtRefEng + 1e-12)));
+    if (!sawDoubleTalk || dtDistortionDb >= 1.5) {
+        std::fprintf(stderr, "Double-talk protection failed: sawDt=%d distortion=%.2f dB\n",
+                     sawDoubleTalk ? 1 : 0, dtDistortionDb);
+        return 10;
+    }
+
+    // 7. Verify route-aware TableTalkDsp duplex VoIP (Headphones vs Speakerphone)
+    DspParams voipHp{};
+    voipHp.processingMode = 1; // LOW_LATENCY
+    voipHp.noiseReductionPercent = 50;
+    voipHp.ancEnabled = true;
+    voipHp.ancStrengthPercent = 60;
+    voipHp.voipActive = true;
+    voipHp.speakerphoneAecEnabled = false;
+    voipHp.voipMixGainDb = 0.0f;
+    voipHp.voipLocalMonitorEnabled = true;
+
+    dsp.reset();
+    std::vector<float> farBlk(kBlock), txBlk(kBlock);
+    std::vector<float> hpTxHist, hpMonOnL, hpMonOffL;
+    for (int block = 0; block < 80; ++block) {
+        for (int i = 0; i < kBlock; ++i) {
+            const double t = static_cast<double>(block * kBlock + i) / kSr;
+            in[i] = static_cast<float>(0.08 * std::sin(2.0 * kPi * 1000.0 * t));
+            farBlk[i] = static_cast<float>(0.12 * std::sin(2.0 * kPi * 450.0 * t));
+        }
+        voipHp.voipLocalMonitorEnabled = (block < 40);
+        dsp.processBlock(in.data(), outMono.data(), outStereo.data(), kBlock, voipHp, kSr, metrics, farBlk.data(), txBlk.data());
+        for (int i = 0; i < kBlock; ++i) {
+            if (block >= 20 && block < 40) {
+                hpTxHist.push_back(txBlk[i]);
+                hpMonOnL.push_back(outStereo[i * 2]);
+            } else if (block >= 55) {
+                hpMonOffL.push_back(outStereo[i * 2]);
+            }
+        }
+    }
+    const double txNearEng = dftToneEnergy(hpTxHist, 0, static_cast<int>(hpTxHist.size()), 1000.0);
+    const double txFarBleedEng = dftToneEnergy(hpTxHist, 0, static_cast<int>(hpTxHist.size()), 450.0);
+    const double spkOnNearEng = dftToneEnergy(hpMonOnL, 0, static_cast<int>(hpMonOnL.size()), 1000.0);
+    const double spkOffNearEng = dftToneEnergy(hpMonOffL, 0, static_cast<int>(hpMonOffL.size()), 1000.0);
+    const double spkOffFarEng = dftToneEnergy(hpMonOffL, 0, static_cast<int>(hpMonOffL.size()), 450.0);
+    if (metrics.aecErleDb != 0.0f || txFarBleedEng * 100.0 > txNearEng ||
+        spkOffNearEng * 16.0 > spkOnNearEng || spkOffFarEng < 10.0) {
+        std::fprintf(stderr, "Headphones duplex VoIP check failed (erle=%.2f txBleed=%g txNear=%g spkOn=%g spkOff=%g)\n",
+                     metrics.aecErleDb, txFarBleedEng, txNearEng, spkOnNearEng, spkOffNearEng);
+        return 11;
+    }
+
+    // 7b. Speakerphone route: ANC auto-disabled, stereo gets far-end only, voipTx cleans echo >= 18 dB
+    DspParams voipSpk{};
+    voipSpk.processingMode = 0; // UNPROCESSED so TableTalkAec proves pure echo cancellation end-to-end
+    voipSpk.voiceGainDb = 0.0f;
+    voipSpk.micGainDb = 0.0f;
+    voipSpk.ancEnabled = true;
+    voipSpk.ancStrengthPercent = 60;
+    voipSpk.voipActive = true;
+    voipSpk.speakerphoneAecEnabled = true;
+    voipSpk.voipMixGainDb = 0.0f;
+    voipSpk.voipLocalMonitorEnabled = true;
+
+    dsp.reset();
+    std::fill(farHistory.begin(), farHistory.end(), 0.0f);
+    std::vector<float> spkTxErr;
+    std::vector<float> spkEchoRef;
+    for (int block = 0; block < kConvSamples / kBlock; ++block) {
+        for (int i = 0; i < kBlock; ++i) {
+            const int n = block * kBlock + i;
+            const double t = static_cast<double>(n) / kSr;
+            const float env = static_cast<float>(0.65 + 0.35 * std::sin(2.0 * kPi * 3.1 * t));
+            const float far = env * (
+                0.14f * nextFloat() +
+                0.08f * static_cast<float>(std::sin(2.0 * kPi * 380.0 * t)) +
+                0.06f * static_cast<float>(std::sin(2.0 * kPi * 1450.0 * t))
+            );
+            farHistory[static_cast<size_t>(n)] = far;
+            farBlk[i] = far;
+            in[i] = synthRoomEcho(farHistory, n);
+        }
+        dsp.processBlock(in.data(), outMono.data(), outStereo.data(), kBlock, voipSpk, kSr, metrics, farBlk.data(), txBlk.data());
+        for (int i = 0; i < kBlock; ++i) {
+            if (std::abs(outStereo[i * 2] - farBlk[i]) > 1e-4f) {
+                std::fprintf(stderr, "Speakerphone stereo output leaked near-end or altered far-end!\n");
+                return 12;
+            }
+            const int n = block * kBlock + i;
+            if (n >= 40000) {
+                spkEchoRef.push_back(synthRoomEcho(farHistory, n - TableTalkAec::kHopSize));
+                spkTxErr.push_back(txBlk[i]);
+            }
+        }
+    }
+    double spkEchoSq = 0.0, spkTxSq = 0.0;
+    for (size_t i = 0; i < spkTxErr.size(); ++i) {
+        spkEchoSq += static_cast<double>(spkEchoRef[i]) * spkEchoRef[i];
+        spkTxSq += static_cast<double>(spkTxErr[i]) * spkTxErr[i];
+    }
+    const double spkErleDb = 10.0 * std::log10((spkEchoSq + 1e-12) / (spkTxSq + 1e-12));
+    if (metrics.ancLockDb != 0.0f || metrics.aecErleDb < 18.0f || spkErleDb < 18.0) {
+        std::fprintf(stderr, "Speakerphone duplex VoIP check failed (ancLock=%.2f dspErle=%.2f measErle=%.2f)\n",
+                     metrics.ancLockDb, metrics.aecErleDb, spkErleDb);
+        return 13;
+    }
+
+    std::printf(
+        "tabletalk_dsp_test PASSED (inputDb=%.1f outputDb=%.1f ancLockDb=%.1f impLag=%d aecErle=%.2fdB dtDist=%.2fdB spkErle=%.2fdB)\n",
+        metrics.inputDb, metrics.outputDb, metrics.ancLockDb, impPeakIdx - 10,
+        measuredErleDb, dtDistortionDb, spkErleDb
+    );
     return 0;
 }

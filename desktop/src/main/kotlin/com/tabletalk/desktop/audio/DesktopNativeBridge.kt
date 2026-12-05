@@ -50,6 +50,8 @@ data class NativeTelemetrySnapshot(
     val compGainReductionDb: Float = 0f,
     val isClipping: Boolean = false,
     val feedbackGuardClamped: Boolean = false,
+    val aecErleDb: Float = 0f,
+    val aecDoubleTalk: Boolean = false,
     val backendLabel: String = "",
     val inputLabel: String = "",
     val outputLabel: String = "",
@@ -115,8 +117,10 @@ object DesktopNativeBridge {
         handle: Long,
         config: DesktopAudioConfig,
         settings: DspSettings,
+        headphonesConnected: Boolean = true,
     ): Boolean {
         if (!isAvailable || handle == 0L) return false
+        val speakerphoneAec = settings.voipActive && settings.voipAecMode.resolveSpeakerphoneAec(headphonesConnected)
         return nativeStart(
             handle = handle,
             backendCode = config.driverBackend.code,
@@ -155,6 +159,10 @@ object DesktopNativeBridge {
             ancSecondaryIr = settings.ancSecondaryIr.toFloatArray(),
             neuralVoiceLock = settings.neuralVoiceLock,
             beamformingEnabled = settings.beamformingEnabled,
+            voipActive = settings.voipActive,
+            speakerphoneAecEnabled = speakerphoneAec,
+            voipMixGainDb = settings.voipMixGainDb,
+            voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled,
         )
     }
 
@@ -162,8 +170,13 @@ object DesktopNativeBridge {
         if (isAvailable && handle != 0L) nativeStop(handle)
     }
 
-    fun updateSettings(handle: Long, settings: DspSettings) {
+    fun updateSettings(
+        handle: Long,
+        settings: DspSettings,
+        headphonesConnected: Boolean = true,
+    ) {
         if (!isAvailable || handle == 0L) return
+        val speakerphoneAec = settings.voipActive && settings.voipAecMode.resolveSpeakerphoneAec(headphonesConnected)
         nativeUpdateParams(
             handle = handle,
             captureSource = when (settings.captureSource) {
@@ -198,6 +211,10 @@ object DesktopNativeBridge {
             ancSecondaryIr = settings.ancSecondaryIr.toFloatArray(),
             neuralVoiceLock = settings.neuralVoiceLock,
             beamformingEnabled = settings.beamformingEnabled,
+            voipActive = settings.voipActive,
+            speakerphoneAecEnabled = speakerphoneAec,
+            voipMixGainDb = settings.voipMixGainDb,
+            voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled,
         )
     }
 
@@ -216,6 +233,17 @@ object DesktopNativeBridge {
     fun popBroadcast(handle: Long, dst: FloatArray, maxCount: Int): Int {
         if (!isAvailable || handle == 0L) return 0
         return nativePopBroadcast(handle, dst, maxCount)
+    }
+
+    fun pushVoipFarEndBlock(handle: Long, samples: FloatArray, count: Int) {
+        if (isAvailable && handle != 0L && count > 0) {
+            nativePushVoipFarEndBlock(handle, samples, count)
+        }
+    }
+
+    fun popVoipNearEndTx(handle: Long, dst: FloatArray, maxCount: Int): Int {
+        if (!isAvailable || handle == 0L || maxCount <= 0) return 0
+        return nativePopVoipNearEndTx(handle, dst, maxCount)
     }
 
     fun readTelemetry(handle: Long): NativeTelemetrySnapshot {
@@ -238,6 +266,8 @@ object DesktopNativeBridge {
             compGainReductionDb = f[11],
             isClipping = (flags and 1) != 0,
             feedbackGuardClamped = (flags and 2) != 0,
+            aecErleDb = f.getOrElse(13) { 0f },
+            aecDoubleTalk = f.getOrElse(14) { 0f } > 0.5f,
             backendLabel = labels.getOrElse(0) { "" },
             inputLabel = labels.getOrElse(1) { "" },
             outputLabel = labels.getOrElse(2) { "" },
@@ -281,6 +311,10 @@ object DesktopNativeBridge {
         ancSecondaryIr: FloatArray,
         neuralVoiceLock: Boolean,
         beamformingEnabled: Boolean,
+        voipActive: Boolean,
+        speakerphoneAecEnabled: Boolean,
+        voipMixGainDb: Float,
+        voipLocalMonitorEnabled: Boolean,
     ): Boolean
 
     private external fun nativeStop(handle: Long)
@@ -314,12 +348,18 @@ object DesktopNativeBridge {
         ancSecondaryIr: FloatArray,
         neuralVoiceLock: Boolean,
         beamformingEnabled: Boolean,
+        voipActive: Boolean,
+        speakerphoneAecEnabled: Boolean,
+        voipMixGainDb: Float,
+        voipLocalMonitorEnabled: Boolean,
     )
 
     private external fun nativePlayChime(handle: Long)
     private external fun nativePushRemoteSamples(handle: Long, samples: FloatArray, count: Int)
     private external fun nativeClearRemote(handle: Long)
     private external fun nativePopBroadcast(handle: Long, dst: FloatArray, maxCount: Int): Int
+    private external fun nativePushVoipFarEndBlock(handle: Long, samples: FloatArray, count: Int)
+    private external fun nativePopVoipNearEndTx(handle: Long, dst: FloatArray, maxCount: Int): Int
     private external fun nativeReadTelemetryFloats(handle: Long): FloatArray
     private external fun nativeReadTelemetryLabels(handle: Long): Array<String>
 }

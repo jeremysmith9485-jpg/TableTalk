@@ -133,6 +133,10 @@ bool PipeWireAlsaDriver::start(
     mRemoteRing.clear();
     mBroadcastRing.clear();
     mVirtualMicRing.clear();
+    mVoipFarEndRing.clear();
+    mVoipNearEndTxRing.clear();
+    mSnapAecErleDb.store(0.0f, std::memory_order_relaxed);
+    mSnapAecDoubleTalk.store(false, std::memory_order_relaxed);
     mUnderruns.store(0, std::memory_order_relaxed);
     mStopRequested.store(false, std::memory_order_release);
     mRunning.store(true, std::memory_order_release);
@@ -185,6 +189,17 @@ int32_t PipeWireAlsaDriver::popBroadcastMono(float* dst, int32_t maxCount) {
     return static_cast<int32_t>(mBroadcastRing.pop(dst, static_cast<uint32_t>(maxCount)));
 }
 
+void PipeWireAlsaDriver::pushVoipFarEndBlock(const float* samples, int32_t count) {
+    if (samples && count > 0) {
+        mVoipFarEndRing.push(samples, static_cast<uint32_t>(count));
+    }
+}
+
+int32_t PipeWireAlsaDriver::popVoipNearEndTx(float* dst, int32_t maxCount) {
+    if (!dst || maxCount <= 0) return 0;
+    return static_cast<int32_t>(mVoipNearEndTxRing.pop(dst, static_cast<uint32_t>(maxCount)));
+}
+
 int32_t PipeWireAlsaDriver::popVirtualMicMono(float* dst, int32_t frames) {
     if (!dst || frames <= 0) return 0;
     uint32_t popped = mVirtualMicRing.pop(dst, static_cast<uint32_t>(frames));
@@ -208,6 +223,8 @@ DesktopTelemetry PipeWireAlsaDriver::readTelemetry() {
     t.dsp.compGainReductionDb = mSnapCompRedDb.load(std::memory_order_relaxed);
     t.dsp.isClipping = mSnapClipping.load(std::memory_order_relaxed);
     t.dsp.feedbackGuardClamped = mSnapGuardClamped.load(std::memory_order_relaxed);
+    t.dsp.aecErleDb = mSnapAecErleDb.load(std::memory_order_relaxed);
+    t.dsp.aecDoubleTalk = mSnapAecDoubleTalk.load(std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(mMetaMutex);
     t.backendLabel = mBackendLabel;
@@ -232,6 +249,10 @@ void PipeWireAlsaDriver::processDspBlock(
         mMonoScratch.resize(static_cast<size_t>(frames));
         mChimeScratch.resize(static_cast<size_t>(frames));
     }
+    if (p.voipActive && static_cast<int32_t>(mVoipFarScratch.size()) < frames) {
+        mVoipFarScratch.resize(static_cast<size_t>(frames));
+        mVoipTxScratch.resize(static_cast<size_t>(frames));
+    }
 
     if (p.captureSource == 1) {
         mRoomSim.fillBlock(mMonoScratch.data(), frames, sampleRate);
@@ -242,12 +263,36 @@ void PipeWireAlsaDriver::processDspBlock(
         std::memcpy(mMonoScratch.data(), captureMono, static_cast<size_t>(frames) * sizeof(float));
     }
 
+    const float* voipFarPtr = nullptr;
+    float* voipTxPtr = nullptr;
+    if (p.voipActive) {
+        uint32_t poppedFar = mVoipFarEndRing.pop(mVoipFarScratch.data(), static_cast<uint32_t>(frames));
+        for (int32_t i = static_cast<int32_t>(poppedFar); i < frames; ++i) {
+            mVoipFarScratch[static_cast<size_t>(i)] = 0.0f;
+        }
+        voipFarPtr = mVoipFarScratch.data();
+        voipTxPtr = mVoipTxScratch.data();
+    }
+
     std::fill(mChimeScratch.begin(), mChimeScratch.begin() + frames, 0.0f);
     mChime.mixInto(mChimeScratch.data(), frames, sampleRate);
 
     DspTelemetrySnapshot snap{};
-    mDsp.processBlock(mMonoScratch.data(), mMonoScratch.data(), stereoOut, frames, p, sampleRate, snap);
+    mDsp.processBlock(
+        mMonoScratch.data(),
+        mMonoScratch.data(),
+        stereoOut,
+        frames,
+        p,
+        sampleRate,
+        snap,
+        voipFarPtr,
+        voipTxPtr
+    );
 
+    if (voipTxPtr != nullptr) {
+        mVoipNearEndTxRing.push(voipTxPtr, static_cast<uint32_t>(frames));
+    }
     mVirtualMicRing.push(mMonoScratch.data(), static_cast<uint32_t>(frames));
     mBroadcastRing.push(mMonoScratch.data(), static_cast<uint32_t>(frames));
 
@@ -264,6 +309,8 @@ void PipeWireAlsaDriver::processDspBlock(
     mSnapCompRedDb.store(snap.compGainReductionDb, std::memory_order_relaxed);
     mSnapClipping.store(snap.isClipping, std::memory_order_relaxed);
     mSnapGuardClamped.store(snap.feedbackGuardClamped, std::memory_order_relaxed);
+    mSnapAecErleDb.store(snap.aecErleDb, std::memory_order_relaxed);
+    mSnapAecDoubleTalk.store(snap.aecDoubleTalk, std::memory_order_relaxed);
 }
 
 void PipeWireAlsaDriver::onPipeWireCapture(const float* monoSamples, int32_t frames, int32_t sampleRate) {

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		AD0000000000000000000001 /* TableTalkDsp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000001 /* TableTalkDsp.cpp */; };
+		AD0000000000000000000002 /* TableTalkAec.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000025 /* TableTalkAec.cpp */; };
 		AD0000000000000000000003 /* CoreAudioEngine.mm in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000003 /* CoreAudioEngine.mm */; };
 		AD0000000000000000000005 /* TableTalkAudioBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000005 /* TableTalkAudioBridge.mm */; };
 		AD0000000000000000000009 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000009 /* Assets.xcassets */; };
@@ -32,6 +33,8 @@
 		AA0000000000000000000005 /* TableTalk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TableTalk.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC0000000000000000000001 /* TableTalkDsp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = TableTalkDsp.cpp; path = ../core/dsp/TableTalkDsp.cpp; sourceTree = SOURCE_ROOT; };
 		AC0000000000000000000002 /* TableTalkDsp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = TableTalkDsp.h; path = ../core/dsp/TableTalkDsp.h; sourceTree = SOURCE_ROOT; };
+		AC0000000000000000000025 /* TableTalkAec.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = TableTalkAec.cpp; path = ../core/dsp/TableTalkAec.cpp; sourceTree = SOURCE_ROOT; };
+		AC0000000000000000000026 /* TableTalkAec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = TableTalkAec.h; path = ../core/dsp/TableTalkAec.h; sourceTree = SOURCE_ROOT; };
 		AC0000000000000000000003 /* CoreAudioEngine.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = CoreAudioEngine.mm; sourceTree = "<group>"; };
 		AC0000000000000000000004 /* CoreAudioEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CoreAudioEngine.h; sourceTree = "<group>"; };
 		AC0000000000000000000005 /* TableTalkAudioBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = TableTalkAudioBridge.mm; sourceTree = "<group>"; };
@@ -111,6 +114,8 @@
 			children = (
 				AC0000000000000000000001 /* TableTalkDsp.cpp */,
 				AC0000000000000000000002 /* TableTalkDsp.h */,
+				AC0000000000000000000025 /* TableTalkAec.cpp */,
+				AC0000000000000000000026 /* TableTalkAec.h */,
 			);
 			name = SharedDSP;
 			sourceTree = "<group>";
@@ -245,6 +250,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AD0000000000000000000001 /* TableTalkDsp.cpp in Sources */,
+				AD0000000000000000000002 /* TableTalkAec.cpp in Sources */,
 				AD0000000000000000000003 /* CoreAudioEngine.mm in Sources */,
 				AD0000000000000000000005 /* TableTalkAudioBridge.mm in Sources */,
 				AD0000000000000000000010 /* TableTalkApp.swift in Sources */,
