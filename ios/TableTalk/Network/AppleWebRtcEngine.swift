@@ -217,7 +217,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         return ciContext.createCGImage(scaled, from: scaled.extent)
     }
 
-    static func renderThumbnail(i420: RTCI420Buffer) -> CGImage? {
+    static func renderThumbnail(i420: any RTCI420BufferProtocol) -> CGImage? {
         let srcW = Int(i420.width)
         let srcH = Int(i420.height)
         guard srcW >= 2, srcH >= 2 else { return nil }
