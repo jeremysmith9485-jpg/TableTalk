@@ -82,6 +82,7 @@ import com.tabletalk.app.network.QrCodeGenerator
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.components.CallVideoStrip
 import com.tabletalk.app.ui.components.MapCamCalibrationOverlay
+import com.tabletalk.app.ui.components.MapCanvasActions
 import com.tabletalk.app.ui.components.QuickMapSetupSheet
 import com.tabletalk.app.ui.components.SegmentedSelector
 import com.tabletalk.app.ui.components.TableToneCard
@@ -139,6 +140,7 @@ fun SharedTableSection(
     onApplyQuickMap: (GridSpec) -> Unit = {},
     onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit = {},
     onSelectMapCell: (GridCell?) -> Unit = {},
+    mapCanvasActions: MapCanvasActions = MapCanvasActions(),
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -390,10 +392,16 @@ fun SharedTableSection(
                     cameraBitmap = camBmp,
                     calibratingKeystone = false,
                     showKeystoneButton = false,
-                    onSelectBackgroundMode = onSelectMapBackgroundMode,
-                    onOpenGridSetup = { onSetShowQuickMapSetup(true) },
-                    onToggleKeystone = {},
-                    onSelectCell = onSelectMapCell,
+                    inRoom = false,
+                    localPeerId = "local",
+                    localRole = PeerRole.GM,
+                    allowPlayersToDraw = true,
+                    actions = mapCanvasActions.copy(
+                        onSelectBackgroundMode = onSelectMapBackgroundMode,
+                        onOpenGridSetup = { onSetShowQuickMapSetup(true) },
+                        onToggleKeystone = {},
+                        onSelectCell = onSelectMapCell,
+                    ),
                 )
             } else {
                 OutlinedButton(
@@ -812,10 +820,16 @@ fun SharedTableSection(
                     cameraBitmap = cameraBitmap,
                     calibratingKeystone = calibratingMapCam,
                     showKeystoneButton = showMapSection || voipState.localRole != PeerRole.MAP_CAM,
-                    onSelectBackgroundMode = onSelectMapBackgroundMode,
-                    onOpenGridSetup = { onSetShowQuickMapSetup(!showQuickMapSetup) },
-                    onToggleKeystone = { onSetCalibratingMapCam(!calibratingMapCam) },
-                    onSelectCell = onSelectMapCell,
+                    inRoom = true,
+                    localPeerId = sharedTable.myClientId,
+                    localRole = voipState.localRole,
+                    allowPlayersToDraw = voipState.permissions.allowPlayersToDraw,
+                    actions = mapCanvasActions.copy(
+                        onSelectBackgroundMode = onSelectMapBackgroundMode,
+                        onOpenGridSetup = { onSetShowQuickMapSetup(!showQuickMapSetup) },
+                        onToggleKeystone = { onSetCalibratingMapCam(!calibratingMapCam) },
+                        onSelectCell = onSelectMapCell,
+                    ),
                 )
             }
 

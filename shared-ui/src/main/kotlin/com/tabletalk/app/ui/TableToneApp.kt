@@ -67,6 +67,7 @@ import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.screens.AmplifierSection
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.app.ui.components.MapCanvasActions
 import com.tabletalk.app.ui.screens.EqualizerSection
 import com.tabletalk.app.ui.screens.SharedTableSection
 import com.tabletalk.app.ui.screens.TabletopGuideSection
@@ -144,6 +145,7 @@ fun TableToneApp(
     onApplyQuickMap: (GridSpec) -> Unit = {},
     onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit = {},
     onSelectMapCell: (GridCell?) -> Unit = {},
+    mapCanvasActions: MapCanvasActions = MapCanvasActions(),
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
@@ -431,6 +433,7 @@ fun TableToneApp(
                                     onApplyQuickMap = onApplyQuickMap,
                                     onSelectMapBackgroundMode = onSelectMapBackgroundMode,
                                     onSelectMapCell = onSelectMapCell,
+                                    mapCanvasActions = mapCanvasActions,
                                     frameToImageBitmap = frameToImageBitmap,
                                     onShareInvite = onShareInvite,
                                 )
@@ -537,6 +540,7 @@ fun TableToneApp(
                                     onApplyQuickMap = onApplyQuickMap,
                                     onSelectMapBackgroundMode = onSelectMapBackgroundMode,
                                     onSelectMapCell = onSelectMapCell,
+                                    mapCanvasActions = mapCanvasActions,
                                     frameToImageBitmap = frameToImageBitmap,
                                     onShareInvite = onShareInvite,
                                 )
@@ -644,6 +648,7 @@ fun TableToneApp(
                                 onApplyQuickMap = onApplyQuickMap,
                                 onSelectMapBackgroundMode = onSelectMapBackgroundMode,
                                 onSelectMapCell = onSelectMapCell,
+                                mapCanvasActions = mapCanvasActions,
                                 frameToImageBitmap = frameToImageBitmap,
                                 onShareInvite = onShareInvite,
                             )

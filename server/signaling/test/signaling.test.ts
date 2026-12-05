@@ -207,19 +207,42 @@ test("WebSocket signaling enforces 6 voice peer cap, muted map_cam role, targete
     const iceMsg = await gm.nextJson((m) => m.type === "rtc:ice");
     assert.equal(iceMsg.fromPeerId, players[0].clientId);
 
-    // Non-host permission mutation rejected; host permission mutation succeeds
+    // Non-host permission mutation rejected; host permission mutation syncs across connected peers in < 150 ms
     players[0].ws.send(JSON.stringify({ type: "room:permissions", allowPlayersToDraw: true }));
     const permErr = await players[0].nextJson((m) => m.type === "room:error");
     assert.match(String(permErr.message), /Only the GM\/Host/i);
 
+    const permStartMs = performance.now();
     gm.ws.send(JSON.stringify({ type: "room:permissions", allowPlayersToDraw: true }));
-    const permState = await players[0].nextJson(
+    const [permP0, permP4] = await Promise.all([
+      players[0].nextJson(
+        (m) =>
+          m.type === "room:state" &&
+          ((m.room as Record<string, unknown>).permissions as Record<string, unknown>)
+            .allowPlayersToDraw === true
+      ),
+      players[4].nextJson(
+        (m) =>
+          m.type === "room:state" &&
+          ((m.room as Record<string, unknown>).permissions as Record<string, unknown>)
+            .allowPlayersToDraw === true
+      ),
+    ]);
+    const permLatencyMs = performance.now() - permStartMs;
+    assert.ok(permP0 && permP4);
+    assert.ok(permLatencyMs < 150, `Expected permission sync < 150 ms, got ${permLatencyMs} ms`);
+
+    const lockStartMs = performance.now();
+    gm.ws.send(JSON.stringify({ type: "room:permissions", allowPlayersToDraw: false }));
+    const lockedP0 = await players[0].nextJson(
       (m) =>
         m.type === "room:state" &&
         ((m.room as Record<string, unknown>).permissions as Record<string, unknown>)
-          .allowPlayersToDraw === true
+          .allowPlayersToDraw === false
     );
-    assert.ok(permState);
+    const lockLatencyMs = performance.now() - lockStartMs;
+    assert.ok(lockedP0);
+    assert.ok(lockLatencyMs < 150, `Expected lock sync < 150 ms, got ${lockLatencyMs} ms`);
 
     // Legacy 0xA2 binary audio from host reaches unmuted player, NOT map_cam
     const dummyAdpcm = Buffer.alloc(16, 0x42);

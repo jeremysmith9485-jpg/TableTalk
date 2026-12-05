@@ -28,6 +28,7 @@ import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.TableToneViewModel
+import com.tabletalk.app.ui.components.MapCanvasActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 
 /**
@@ -259,6 +260,19 @@ class MainActivity : ComponentActivity() {
                     onApplyQuickMap = vm::applyQuickMap,
                     onSelectMapBackgroundMode = vm::setMapBackgroundMode,
                     onSelectMapCell = vm::selectMapCell,
+                    mapCanvasActions = MapCanvasActions(
+                        onSelectTool = vm::selectMapTool,
+                        onSelectColor = vm::selectMapColor,
+                        onCycleStrokeWidth = vm::cycleMapStrokeWidth,
+                        onToggleSnapToGrid = vm::toggleMapSnapToGrid,
+                        onCommitStroke = vm::commitMapStroke,
+                        onEraseStroke = vm::eraseMapStroke,
+                        onUndo = vm::undoMapInk,
+                        onRedo = vm::redoMapInk,
+                        onClearInk = vm::clearMapInk,
+                        onExportPng = vm::exportMapSnapshotPng,
+                        onToggleAllowPlayersToDraw = vm::setAllowPlayersToDraw,
+                    ),
                     frameToImageBitmap = { snap ->
                         if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                             Bitmap.createBitmap(snap.argbPixels, snap.width, snap.height, Bitmap.Config.ARGB_8888)

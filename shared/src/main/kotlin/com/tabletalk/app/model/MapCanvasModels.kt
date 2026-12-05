@@ -31,15 +31,55 @@ enum class CanvasTheme(
     val label: String,
     val backgroundArgb: Long,
     val defaultGridArgb: Long,
+    val primaryInkArgb: Long,
 ) {
-    PARCHMENT("parchment", "Parchment", 0xFFF4EAD5L, 0xFF786246L),
-    DARK_SLATE("dark_slate", "Dark Slate", 0xFF18202CL, 0xFF94A3B8L),
-    WHITEBOARD("whiteboard", "White", 0xFFFAFAFAL, 0xFF64748BL),
+    PARCHMENT("parchment", "Parchment", 0xFFF4EAD5L, 0xFF786246L, 0xFF111827L),
+    DARK_SLATE("dark_slate", "Dark Slate", 0xFF18202CL, 0xFF94A3B8L, 0xFFF8FAFCL),
+    WHITEBOARD("whiteboard", "White", 0xFFFAFAFAL, 0xFF64748BL, 0xFF111827L),
     ;
 
     companion object {
         fun fromWire(value: String?): CanvasTheme =
             entries.firstOrNull { it.wireValue == value } ?: PARCHMENT
+    }
+}
+
+enum class MapTool(val wireValue: String, val label: String) {
+    POINTER("pointer", "Pointer"),
+    FREEHAND("freehand", "Pen"),
+    LINE("line", "Wall"),
+    CIRCLE_AOE("circle_aoe", "Circle"),
+    CONE_AOE("cone_aoe", "Cone"),
+    ERASER("eraser", "Eraser"),
+    ;
+
+    val isDrawingTool: Boolean
+        get() = this == FREEHAND || this == LINE || this == CIRCLE_AOE || this == CONE_AOE
+
+    companion object {
+        fun fromWire(value: String?): MapTool =
+            entries.firstOrNull { it.wireValue == value } ?: POINTER
+    }
+}
+
+data class MapInkSwatch(
+    val label: String,
+    val argb: Long,
+)
+
+object MapInkPalette {
+    val WIDTH_PRESETS: List<Float> = listOf(0.0028f, 0.0048f, 0.0085f)
+
+    fun swatchesFor(theme: CanvasTheme): List<MapInkSwatch> {
+        val primaryLabel = if (theme == CanvasTheme.DARK_SLATE) "Chalk" else "Ink"
+        return listOf(
+            MapInkSwatch(primaryLabel, theme.primaryInkArgb),
+            MapInkSwatch("Crimson", 0xFFEF4444L),
+            MapInkSwatch("Cobalt", 0xFF2563EBL),
+            MapInkSwatch("Emerald", 0xFF10B981L),
+            MapInkSwatch("Amber", 0xFFF59E0BL),
+            MapInkSwatch("Arcane", 0xFFA855F7L),
+        )
     }
 }
 
@@ -121,12 +161,31 @@ data class BoardRect(
     val height: Float,
 )
 
+data class StrokeBounds(
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float,
+)
+
+sealed interface MapHistoryAction {
+    data class AddStroke(val stroke: VectorStroke) : MapHistoryAction
+    data class RemoveStrokes(val strokes: List<VectorStroke>) : MapHistoryAction
+}
+
 data class MapCanvasState(
     val backgroundMode: MapBackgroundMode = MapBackgroundMode.WHITEBOARD_GRID,
     val gridSpec: GridSpec = GridSpec(),
     val strokes: List<VectorStroke> = emptyList(),
     val highlightedCell: GridCell? = null,
     val quickMapInitialized: Boolean = false,
+    val activeTool: MapTool = MapTool.FREEHAND,
+    val selectedColorArgb: Long = 0xFFEF4444L,
+    val strokeWidthNorm: Float = 0.0048f,
+    val snapToGrid: Boolean = true,
+    val undoStack: List<MapHistoryAction> = emptyList(),
+    val redoStack: List<MapHistoryAction> = emptyList(),
+    val lastExportStatus: String? = null,
 )
 
 object MapCanvasCodec {

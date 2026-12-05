@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `7 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1` complete**. **Next up:** Phase `3.2`.
+**Overall Progress:** `8 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.2` complete**. **Next up:** Phase `3.3`.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -17,8 +17,8 @@
 | **`2.1`** | Video Calls & Map Cam | **Done** | Shared 4-corner `HomographySolver` + `core/vision/PerspectiveWarp` & paper cleanup |
 | **`2.2`** | Video Calls & Map Cam | **Done** | Adaptive face cams (`720p -> 360p -> 180p -> auto-pause`) with strict audio-first priority |
 | **`2.3`** | Video Calls & Map Cam | **Done** | Live keystone/cropped Top-Down Map Cam (`1080p @ 15-24 fps`) + muted Dedicated Map-Cam join mode |
-| **`3.1`** | Quick-Map & Pointers | Done | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
-| **`3.2`** | Quick-Map & Pointers | Pending | Whiteboard toolkit (Pen, Line, Circle/AoE, Cone, Eraser, Undo/Redo) & GM draw lock |
+| **`3.1`** | Quick-Map & Pointers | **Done** | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
+| **`3.2`** | Quick-Map & Pointers | **Done** | Whiteboard toolkit (Pen, Line, Circle/AoE, Cone, Eraser, Undo/Redo) & GM draw lock |
 | **`3.3`** | Quick-Map & Pointers | Pending | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
 | **`4.1`** | Sheets, Notes & Mini-Sheet | Pending | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
 | **`4.2`** | Sheets, Notes & Mini-Sheet | Pending | Non-destructive vector ink markup layer (pencil/pen/highlighter/precision eraser) |
@@ -145,9 +145,9 @@ flowchart TD
 - [x] Verify: `:shared` unit tests validate normalized grid hit-testing and stroke coordinate round-tripping across Phone (`390x844`), Alexa Tab 8 (`1340x800`), and Desktop (`1180x760`) viewports.
 
 ### `3.2` — Whiteboard Drawing Toolkit & GM Permission Toggle
-- [ ] Implement compact whiteboard tools on both Compose and SwiftUI: Freehand Pen, Straight Wall Line (with optional grid snap), Circle/Radius AoE (cell radius readout), Cone Template, Stroke Eraser, 6 high-contrast ink swatches, Undo/Redo, Clear Ink, and local PNG snapshot export.
-- [ ] Add room-level `allowPlayersToDraw: Boolean` flag (default `false`): 1-tap GM lock/unlock button; players see Pointer/Ping + Zoom/Pan when locked, and can draw/erase their own strokes when unlocked.
-- [ ] Verify: Rendering `200+` cached vector strokes maintains `60 fps` on Alexa Tab 8, and permission toggles sync across connected peers in `< 150 ms`.
+- [x] Implement compact whiteboard tools on both Compose and SwiftUI: Freehand Pen, Straight Wall Line (with optional grid snap), Circle/Radius AoE (cell radius readout), Cone Template, Stroke Eraser, 6 high-contrast ink swatches, Undo/Redo, Clear Ink, and local PNG snapshot export.
+- [x] Add room-level `allowPlayersToDraw: Boolean` flag (default `false`): 1-tap GM lock/unlock button; players see Pointer/Ping + Zoom/Pan when locked, and can draw/erase their own strokes when unlocked.
+- [x] Verify: Rendering `200+` cached vector strokes maintains `60 fps` on Alexa Tab 8, and permission toggles sync across connected peers in `< 150 ms`.
 
 ### `3.3` — Real-Time Shared Player Pointers, Tap-to-Ping & DataChannel Sync
 - [ ] Implement `MapSyncChannel.kt` & `MapSyncChannel.swift` over dual WebRTC DataChannels:

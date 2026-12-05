@@ -412,4 +412,32 @@ class VoipMeshCoordinatorTest {
         client.handleJsonMessageForTest("""{"type":"peer:left","peerId":"c2"}""")
         assertEquals(listOf("c2"), leftPeers)
     }
+
+    @Test
+    fun gmPermissionToggleUpdatesOptimisticallyAndRejectsNonGm() {
+        val bus = InMemoryBus()
+        val gm = bus.createPeer("p-gm")
+        val p1 = bus.createPeer("p-1")
+        val initialRoom = makeRoom(listOf("p-gm", "p-1"), hostId = "p-gm")
+        gm.onRoomState("p-gm", initialRoom)
+        p1.onRoomState("p-1", initialRoom)
+
+        assertFalse(gm.state.value.permissions.allowPlayersToDraw)
+        assertFalse(p1.state.value.permissions.allowPlayersToDraw)
+
+        // Non-GM attempt is ignored
+        p1.setRoomPermissions(RoomPermissions(allowPlayersToDraw = true))
+        assertTrue(bus.transports["p-1"]!!.sentPermissions.isEmpty())
+        assertFalse(p1.state.value.permissions.allowPlayersToDraw)
+
+        // GM toggle updates local state immediately and emits signaling update
+        gm.setRoomPermissions(RoomPermissions(allowPlayersToDraw = true))
+        assertTrue(gm.state.value.permissions.allowPlayersToDraw)
+        assertEquals(listOf(RoomPermissions(allowPlayersToDraw = true)), bus.transports["p-gm"]!!.sentPermissions)
+
+        // Server broadcast confirms to p1
+        val updatedRoom = initialRoom.copy(permissions = RoomPermissions(allowPlayersToDraw = true))
+        p1.onRoomState("p-1", updatedRoom)
+        assertTrue(p1.state.value.permissions.allowPlayersToDraw)
+    }
 }

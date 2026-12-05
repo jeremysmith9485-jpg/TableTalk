@@ -304,9 +304,13 @@ class VoipMeshCoordinator(
     }
 
     fun setRoomPermissions(permissions: RoomPermissions) {
-        val isGm = synchronized(lock) { localRole == PeerRole.GM }
-        if (!isGm) return
-        signaling.sendRoomPermissions(permissions)
+        val updated = synchronized(lock) {
+            if (localRole != PeerRole.GM) return
+            currentRoom = currentRoom?.copy(permissions = permissions)
+            emitStateLocked()
+            permissions
+        }
+        signaling.sendRoomPermissions(updated)
     }
 
     fun requestPeerRole(role: PeerRole, targetPeerId: String? = null) {

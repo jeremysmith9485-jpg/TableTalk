@@ -319,11 +319,17 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
 
     func setRoomPermissions(_ permissions: RoomPermissions) {
         lock.lock()
-        let isGm = localRole == .gm
-        lock.unlock()
-        if isGm {
-            signaling.sendRoomPermissions(permissions)
+        guard localRole == .gm else {
+            lock.unlock()
+            return
         }
+        if var room = currentRoom {
+            room.permissions = permissions
+            currentRoom = room
+        }
+        emitStateLocked()
+        lock.unlock()
+        signaling.sendRoomPermissions(permissions)
     }
 
     func requestPeerRole(_ role: PeerRole, targetPeerId: String? = nil) {

@@ -25,6 +25,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.ui.TableToneApp
+import com.tabletalk.app.ui.components.MapCanvasActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 import com.tabletalk.desktop.audio.DesktopNativeBridge
 import com.tabletalk.desktop.ui.DesktopHardwareCard
@@ -240,6 +241,19 @@ fun main() {
                             onApplyQuickMap = vm::applyQuickMap,
                             onSelectMapBackgroundMode = vm::setMapBackgroundMode,
                             onSelectMapCell = vm::selectMapCell,
+                            mapCanvasActions = MapCanvasActions(
+                                onSelectTool = vm::selectMapTool,
+                                onSelectColor = vm::selectMapColor,
+                                onCycleStrokeWidth = vm::cycleMapStrokeWidth,
+                                onToggleSnapToGrid = vm::toggleMapSnapToGrid,
+                                onCommitStroke = vm::commitMapStroke,
+                                onEraseStroke = vm::eraseMapStroke,
+                                onUndo = vm::undoMapInk,
+                                onRedo = vm::redoMapInk,
+                                onClearInk = vm::clearMapInk,
+                                onExportPng = vm::exportMapSnapshotPng,
+                                onToggleAllowPlayersToDraw = vm::setAllowPlayersToDraw,
+                            ),
                             frameToImageBitmap = { snap ->
                                 if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                                     BufferedImage(snap.width, snap.height, BufferedImage.TYPE_INT_ARGB).apply {

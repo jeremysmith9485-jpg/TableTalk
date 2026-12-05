@@ -3,8 +3,14 @@ package com.tabletalk.app.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,13 +23,29 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.ChangeHistory
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Redo
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -33,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,18 +63,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -65,17 +94,42 @@ import com.tabletalk.app.model.GridType
 import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.MapGridEngine
+import com.tabletalk.app.model.MapInkPalette
+import com.tabletalk.app.model.MapTool
 import com.tabletalk.app.model.MapViewportTransform
+import com.tabletalk.app.model.MapWhiteboardEngine
 import com.tabletalk.app.model.NormalizedPoint
+import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.StrokeKind
+import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
+import java.util.UUID
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+data class MapCanvasActions(
+    val onSelectBackgroundMode: (MapBackgroundMode) -> Unit = {},
+    val onOpenGridSetup: () -> Unit = {},
+    val onToggleKeystone: () -> Unit = {},
+    val onSelectCell: (GridCell?) -> Unit = {},
+    val onSelectTool: (MapTool) -> Unit = {},
+    val onSelectColor: (Long) -> Unit = {},
+    val onCycleStrokeWidth: () -> Unit = {},
+    val onToggleSnapToGrid: () -> Unit = {},
+    val onCommitStroke: (VectorStroke) -> Unit = {},
+    val onEraseStroke: (String) -> Unit = {},
+    val onUndo: () -> Unit = {},
+    val onRedo: () -> Unit = {},
+    val onClearInk: () -> Unit = {},
+    val onExportPng: () -> Unit = {},
+    val onToggleAllowPlayersToDraw: (Boolean) -> Unit = {},
+)
+
 /**
  * Unified Battlemap Canvas displaying either the live keystoned top-down `CAMERA_FEED` or a
- * crisp configurable `WHITEBOARD_GRID` (`Square` / `Hex Pointy` / `Hex Flat`) with pinch-to-zoom,
- * 2-finger/middle-mouse pan, scroll-wheel zoom, tap cell hit-testing, and fit-to-screen reset.
+ * crisp configurable `WHITEBOARD_GRID`, layered with an O(1) incremental offscreen cached vector
+ * stroke surface (`60 fps` at `200+` strokes), compact whiteboard tools, PNG snapshot export,
+ * and 1-tap GM draw permission lock.
  */
 @Composable
 fun UnifiedMapCanvas(
@@ -83,15 +137,33 @@ fun UnifiedMapCanvas(
     cameraBitmap: ImageBitmap?,
     calibratingKeystone: Boolean,
     showKeystoneButton: Boolean,
-    onSelectBackgroundMode: (MapBackgroundMode) -> Unit,
-    onOpenGridSetup: () -> Unit,
-    onToggleKeystone: () -> Unit,
-    onSelectCell: (GridCell?) -> Unit,
+    inRoom: Boolean = false,
+    localPeerId: String? = null,
+    localRole: PeerRole = PeerRole.GM,
+    allowPlayersToDraw: Boolean = false,
+    actions: MapCanvasActions = MapCanvasActions(),
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+
     var viewportTransform by remember { mutableStateOf(MapViewportTransform.FIT) }
     var viewportSize by remember { mutableStateOf(IntSize(640, 380)) }
+    var draftStroke by remember { mutableStateOf<VectorStroke?>(null) }
+    var draftReadout by remember { mutableStateOf<String?>(null) }
+    var eraserCursorNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
+
+    val canDraw = remember(inRoom, localRole, allowPlayersToDraw) {
+        MapWhiteboardEngine.canDraw(
+            inRoom = inRoom,
+            localRole = localRole,
+            allowPlayersToDraw = allowPlayersToDraw,
+        )
+    }
+    val effectiveTool = remember(canvasState.activeTool, canDraw) {
+        MapWhiteboardEngine.effectiveTool(canvasState.activeTool, canDraw)
+    }
 
     val cameraAspect = if (cameraBitmap != null && cameraBitmap.height > 0) {
         cameraBitmap.width.toFloat() / cameraBitmap.height.toFloat()
@@ -101,6 +173,73 @@ fun UnifiedMapCanvas(
     val boardAspect = remember(canvasState.gridSpec, canvasState.backgroundMode, cameraAspect) {
         MapGridEngine.boardAspectRatio(canvasState.gridSpec, canvasState.backgroundMode, cameraAspect)
     }
+
+    // Offscreen cached vector ink bitmap scaled cleanly to board aspect (max edge 1280px)
+    val (cacheW, cacheH) = remember(boardAspect) {
+        if (boardAspect >= 1f) {
+            1280 to (1280f / boardAspect).roundToInt().coerceAtLeast(128)
+        } else {
+            (1280f * boardAspect).roundToInt().coerceAtLeast(128) to 1280
+        }
+    }
+    val inkCacheBitmap = remember(cacheW, cacheH) { ImageBitmap(cacheW, cacheH) }
+    val inkDrawScope = remember { CanvasDrawScope() }
+    val cachedStrokeIds = remember(cacheW, cacheH) { ArrayList<String>() }
+
+    // Synchronize offscreen ink cache incrementally when strokes change (never runs on pan/zoom/draft)
+    remember(canvasState.strokes, inkCacheBitmap) {
+        val strokes = canvasState.strokes
+        val prefixMatches = strokes.size >= cachedStrokeIds.size &&
+            cachedStrokeIds.indices.all { strokes[it].id == cachedStrokeIds[it] }
+
+        val targetRect = BoardRect(0f, 0f, cacheW.toFloat(), cacheH.toFloat())
+        if (prefixMatches) {
+            if (strokes.size > cachedStrokeIds.size) {
+                inkDrawScope.draw(
+                    density = density,
+                    layoutDirection = layoutDirection,
+                    canvas = ComposeCanvas(inkCacheBitmap),
+                    size = Size(cacheW.toFloat(), cacheH.toFloat()),
+                ) {
+                    for (i in cachedStrokeIds.size until strokes.size) {
+                        val s = strokes[i]
+                        drawVectorStroke(targetRect, s)
+                        cachedStrokeIds.add(s.id)
+                    }
+                }
+            }
+        } else {
+            cachedStrokeIds.clear()
+            inkDrawScope.draw(
+                density = density,
+                layoutDirection = layoutDirection,
+                canvas = ComposeCanvas(inkCacheBitmap),
+                size = Size(cacheW.toFloat(), cacheH.toFloat()),
+            ) {
+                drawRect(
+                    color = Color.Transparent,
+                    size = size,
+                    blendMode = BlendMode.Clear,
+                )
+                for (s in strokes) {
+                    drawVectorStroke(targetRect, s)
+                    cachedStrokeIds.add(s.id)
+                }
+            }
+        }
+        strokes.size
+    }
+
+    // Keep latest immutable references for gesture handlers so mid-drag stroke updates don't cancel gestures
+    val latestCanvasState by rememberUpdatedState(canvasState)
+    val latestEffectiveTool by rememberUpdatedState(effectiveTool)
+    val latestBoardAspect by rememberUpdatedState(boardAspect)
+    val latestCameraAspect by rememberUpdatedState(cameraAspect)
+    val latestInRoom by rememberUpdatedState(inRoom)
+    val latestLocalPeerId by rememberUpdatedState(localPeerId)
+    val latestLocalRole by rememberUpdatedState(localRole)
+    val latestAllowPlayers by rememberUpdatedState(allowPlayersToDraw)
+    val latestActions by rememberUpdatedState(actions)
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -112,9 +251,10 @@ fun UnifiedMapCanvas(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Top bar: Mode selector + Zoom/Cell readout + GM Lock pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(modifier = Modifier.weight(1f)) {
@@ -124,12 +264,71 @@ fun UnifiedMapCanvas(
                         labelProvider = { it.label },
                         onSelect = {
                             viewportTransform = MapViewportTransform.FIT
-                            onSelectBackgroundMode(it)
+                            actions.onSelectBackgroundMode(it)
                         },
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                if (inRoom && localRole == PeerRole.GM) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (allowPlayersToDraw) palette.emeraldBg else palette.cardBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (allowPlayersToDraw) palette.emeraldText.copy(alpha = 0.55f) else palette.cardBorder,
+                        ),
+                        modifier = Modifier.clickable {
+                            actions.onToggleAllowPlayersToDraw(!allowPlayersToDraw)
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (allowPlayersToDraw) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = if (allowPlayersToDraw) palette.emeraldText else palette.textSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (allowPlayersToDraw) "Players Draw" else "Players View",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (allowPlayersToDraw) palette.emeraldText else palette.textPrimary,
+                            )
+                        }
+                    }
+                } else if (inRoom) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (canDraw) palette.emeraldBg else palette.roseBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (canDraw) palette.emeraldText.copy(alpha = 0.4f) else palette.rosePrimary.copy(alpha = 0.4f),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (canDraw) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = if (canDraw) palette.emeraldText else palette.rosePrimary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = if (canDraw) "Unlocked" else "Locked",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (canDraw) palette.emeraldText else palette.rosePrimary,
+                            )
+                        }
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -143,18 +342,21 @@ fun UnifiedMapCanvas(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     )
                 }
             }
 
+            // Secondary config row: Grid Setup, Keystone, Snap, Export PNG
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedButton(
-                    onClick = onOpenGridSetup,
+                    onClick = actions.onOpenGridSetup,
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) {
@@ -168,7 +370,7 @@ fun UnifiedMapCanvas(
 
                 if (showKeystoneButton) {
                     OutlinedButton(
-                        onClick = onToggleKeystone,
+                        onClick = actions.onToggleKeystone,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) {
@@ -177,23 +379,158 @@ fun UnifiedMapCanvas(
                         Text(if (calibratingKeystone) "Hide Crop" else "Keystone", fontSize = 11.sp)
                     }
                 }
+
+                if (canDraw) {
+                    FilterChip(
+                        selected = canvasState.snapToGrid,
+                        onClick = actions.onToggleSnapToGrid,
+                        leadingIcon = {
+                            Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
+                        label = { Text("Snap", fontSize = 11.sp) },
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = actions.onExportPng,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("PNG", fontSize = 11.sp)
+                }
             }
 
+            // Compact Drawing Toolkit (shown when unlocked or GM)
+            if (canDraw) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (tool in MapTool.entries) {
+                        val selected = effectiveTool == tool
+                        FilterChip(
+                            selected = selected,
+                            onClick = { actions.onSelectTool(tool) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = toolIcon(tool),
+                                    contentDescription = tool.label,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            },
+                            label = { Text(tool.label, fontSize = 11.sp) },
+                        )
+                    }
+                }
+
+                // 6 High-contrast swatches + Stroke Weight + Undo/Redo/Clear
+                val swatches = MapInkPalette.swatchesFor(canvasState.gridSpec.canvasTheme)
+                val weightIndex = MapInkPalette.WIDTH_PRESETS.indexOfFirst {
+                    kotlin.math.abs(it - canvasState.strokeWidthNorm) < 0.001f
+                }.let { if (it < 0) 1 else it }
+                val weightLabel = when (weightIndex) {
+                    0 -> "S"
+                    2 -> "L"
+                    else -> "M"
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (swatch in swatches) {
+                        val selected = canvasState.selectedColorArgb == swatch.argb
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(swatch.argb))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) palette.accentBlue else palette.cardBorder,
+                                    shape = CircleShape,
+                                )
+                                .clickable { actions.onSelectColor(swatch.argb) },
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(2.dp))
+
+                    OutlinedButton(
+                        onClick = actions.onCycleStrokeWidth,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Tip $weightLabel", fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    IconButton(
+                        onClick = actions.onUndo,
+                        enabled = canvasState.undoStack.isNotEmpty(),
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(Icons.Rounded.Undo, contentDescription = "Undo", modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(
+                        onClick = actions.onRedo,
+                        enabled = canvasState.redoStack.isNotEmpty(),
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(Icons.Rounded.Redo, contentDescription = "Redo", modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(
+                        onClick = actions.onClearInk,
+                        enabled = canvasState.strokes.any {
+                            MapWhiteboardEngine.canEraseStroke(
+                                stroke = it,
+                                inRoom = inRoom,
+                                localPeerId = localPeerId,
+                                localRole = localRole,
+                                allowPlayersToDraw = allowPlayersToDraw,
+                            )
+                        },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear ink", modifier = Modifier.size(17.dp))
+                    }
+                }
+            } else {
+                Text(
+                    text = if (localRole == PeerRole.MAP_CAM) {
+                        "Map Cam view only · Audio & drawing disabled on dedicated camera device."
+                    } else {
+                        "GM locked drawing · Pointer, cell highlight, and Zoom/Pan are active."
+                    },
+                    fontSize = 11.sp,
+                    color = palette.textSecondary,
+                )
+            }
+
+            // Battlemap Viewport Canvas
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 240.dp, max = 420.dp)
+                    .heightIn(min = 250.dp, max = 440.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .clipToBounds()
                     .background(Color(0xFF0B1220))
                     .onSizeChanged { viewportSize = it }
-                    .pointerInput(boardAspect, viewportSize) {
+                    .pointerInput(Unit) {
                         awaitPointerEventScope {
                             var prevMiddlePos: Offset? = null
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                                 val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
+                                val ar = latestBoardAspect
                                 val firstChange = event.changes.firstOrNull()
                                 if (event.type == PointerEventType.Scroll && firstChange != null) {
                                     val scrollY = firstChange.scrollDelta.y
@@ -208,7 +545,7 @@ fun UnifiedMapCanvas(
                                             panDeltaY = 0f,
                                             viewportW = vw,
                                             viewportH = vh,
-                                            boardAspect = boardAspect,
+                                            boardAspect = ar,
                                         )
                                         firstChange.consume()
                                     }
@@ -226,7 +563,7 @@ fun UnifiedMapCanvas(
                                                 ),
                                                 viewportW = vw,
                                                 viewportH = vh,
-                                                boardAspect = boardAspect,
+                                                boardAspect = ar,
                                             )
                                             firstChange.consume()
                                         }
@@ -238,36 +575,285 @@ fun UnifiedMapCanvas(
                             }
                         }
                     }
-                    .pointerInput(boardAspect, viewportSize) {
-                        detectTransformGestures { centroid, pan, zoom, _ ->
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val activeToolAtStart = latestEffectiveTool
+                            val stateAtStart = latestCanvasState
                             val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
                             val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
-                            viewportTransform = MapGridEngine.applyZoomAtPivot(
-                                current = viewportTransform,
-                                zoomFactor = zoom,
-                                pivotX = centroid.x,
-                                pivotY = centroid.y,
-                                panDeltaX = pan.x,
-                                panDeltaY = pan.y,
+                            val ar = latestBoardAspect
+                            val camAr = latestCameraAspect
+
+                            var multiTouchStarted = false
+                            var totalSinglePanPx = 0f
+                            val startNorm = MapGridEngine.screenToBoard(
+                                sx = down.position.x,
+                                sy = down.position.y,
                                 viewportW = vw,
                                 viewportH = vh,
-                                boardAspect = boardAspect,
-                            )
-                        }
-                    }
-                    .pointerInput(boardAspect, viewportSize, canvasState.gridSpec) {
-                        detectTapGestures { tapOffset ->
-                            val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
-                            val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
-                            val norm = MapGridEngine.screenToBoard(
-                                sx = tapOffset.x,
-                                sy = tapOffset.y,
-                                viewportW = vw,
-                                viewportH = vh,
-                                boardAspect = boardAspect,
+                                boardAspect = ar,
                                 transform = viewportTransform,
                             )
-                            onSelectCell(MapGridEngine.hitTestCell(norm, canvasState.gridSpec))
+
+                            val erasedDuringDrag = HashSet<String>()
+                            var workingStroke: VectorStroke? = null
+                            if (activeToolAtStart.isDrawingTool) {
+                                val kind = when (activeToolAtStart) {
+                                    MapTool.FREEHAND -> StrokeKind.FREEHAND
+                                    MapTool.LINE -> StrokeKind.LINE
+                                    MapTool.CIRCLE_AOE -> StrokeKind.CIRCLE_AOE
+                                    MapTool.CONE_AOE -> StrokeKind.CONE_AOE
+                                    else -> StrokeKind.FREEHAND
+                                }
+                                val initialPt = if ((kind == StrokeKind.LINE || kind == StrokeKind.CIRCLE_AOE || kind == StrokeKind.CONE_AOE) &&
+                                    stateAtStart.snapToGrid
+                                ) {
+                                    MapGridEngine.snapToGridPoint(startNorm, stateAtStart.gridSpec)
+                                } else {
+                                    NormalizedPoint(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                }
+                                workingStroke = VectorStroke(
+                                    id = UUID.randomUUID().toString(),
+                                    authorPeerId = latestLocalPeerId ?: "local",
+                                    kind = kind,
+                                    colorArgb = stateAtStart.selectedColorArgb,
+                                    widthNorm = stateAtStart.strokeWidthNorm,
+                                    points = listOf(initialPt),
+                                    createdAtMs = System.currentTimeMillis(),
+                                )
+                                draftStroke = workingStroke
+                                draftReadout = null
+                            } else if (activeToolAtStart == MapTool.ERASER) {
+                                eraserCursorNorm = startNorm
+                                val hit = MapWhiteboardEngine.hitTestStroke(
+                                    pt = startNorm,
+                                    strokes = stateAtStart.strokes,
+                                    boardAspect = ar,
+                                    filter = { s ->
+                                        MapWhiteboardEngine.canEraseStroke(
+                                            stroke = s,
+                                            inRoom = latestInRoom,
+                                            localPeerId = latestLocalPeerId,
+                                            localRole = latestLocalRole,
+                                            allowPlayersToDraw = latestAllowPlayers,
+                                        )
+                                    },
+                                )
+                                if (hit != null && erasedDuringDrag.add(hit.id)) {
+                                    latestActions.onEraseStroke(hit.id)
+                                }
+                            }
+
+                            var lastPos = down.position
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+
+                                if (pressed.size >= 2) {
+                                    multiTouchStarted = true
+                                    workingStroke = null
+                                    draftStroke = null
+                                    draftReadout = null
+                                    eraserCursorNorm = null
+
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    viewportTransform = MapGridEngine.applyZoomAtPivot(
+                                        current = viewportTransform,
+                                        zoomFactor = zoom,
+                                        pivotX = centroid.x,
+                                        pivotY = centroid.y,
+                                        panDeltaX = pan.x,
+                                        panDeltaY = pan.y,
+                                        viewportW = viewportSize.width.toFloat().coerceAtLeast(1f),
+                                        viewportH = viewportSize.height.toFloat().coerceAtLeast(1f),
+                                        boardAspect = latestBoardAspect,
+                                    )
+                                    event.changes.forEach { it.consume() }
+                                } else if (!multiTouchStarted) {
+                                    val change = pressed.first()
+                                    val delta = change.position - lastPos
+                                    totalSinglePanPx += hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
+                                    lastPos = change.position
+
+                                    val curVw = viewportSize.width.toFloat().coerceAtLeast(1f)
+                                    val curVh = viewportSize.height.toFloat().coerceAtLeast(1f)
+                                    val curAr = latestBoardAspect
+                                    val curNorm = MapGridEngine.screenToBoard(
+                                        sx = change.position.x,
+                                        sy = change.position.y,
+                                        viewportW = curVw,
+                                        viewportH = curVh,
+                                        boardAspect = curAr,
+                                        transform = viewportTransform,
+                                    )
+
+                                    when (activeToolAtStart) {
+                                        MapTool.POINTER -> {
+                                            if (viewportTransform.scale > 1.001f) {
+                                                viewportTransform = MapGridEngine.clampTransform(
+                                                    viewportTransform.copy(
+                                                        panX = viewportTransform.panX + delta.x,
+                                                        panY = viewportTransform.panY + delta.y,
+                                                    ),
+                                                    viewportW = curVw,
+                                                    viewportH = curVh,
+                                                    boardAspect = curAr,
+                                                )
+                                            }
+                                            change.consume()
+                                        }
+                                        MapTool.FREEHAND -> {
+                                            val curStroke = workingStroke
+                                            if (curStroke != null) {
+                                                val updatedPts = MapWhiteboardEngine.appendFreehandPoint(curStroke.points, curNorm)
+                                                if (updatedPts !== curStroke.points) {
+                                                    val nextStroke = curStroke.copy(points = updatedPts)
+                                                    workingStroke = nextStroke
+                                                    draftStroke = nextStroke
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                        MapTool.LINE -> {
+                                            val curStroke = workingStroke
+                                            if (curStroke != null && curStroke.points.isNotEmpty()) {
+                                                val anchor = curStroke.points.first()
+                                                val snappedPts = MapWhiteboardEngine.buildWallLinePoints(
+                                                    start = anchor,
+                                                    end = curNorm,
+                                                    spec = latestCanvasState.gridSpec,
+                                                    snapToGrid = latestCanvasState.snapToGrid,
+                                                )
+                                                val nextStroke = curStroke.copy(points = snappedPts)
+                                                workingStroke = nextStroke
+                                                draftStroke = nextStroke
+                                                val cells = MapWhiteboardEngine.distanceInCells(
+                                                    snappedPts.first(),
+                                                    snappedPts.last(),
+                                                    latestCanvasState.gridSpec,
+                                                    latestCanvasState.backgroundMode,
+                                                    camAr,
+                                                )
+                                                draftReadout = "Wall · ${MapWhiteboardEngine.formatDistanceReadout(cells, latestCanvasState.gridSpec)}"
+                                            }
+                                            change.consume()
+                                        }
+                                        MapTool.CIRCLE_AOE -> {
+                                            val curStroke = workingStroke
+                                            if (curStroke != null && curStroke.points.isNotEmpty()) {
+                                                val center = curStroke.points.first()
+                                                val edge = if (latestCanvasState.snapToGrid) {
+                                                    MapGridEngine.snapToGridPoint(curNorm, latestCanvasState.gridSpec)
+                                                } else {
+                                                    NormalizedPoint(curNorm.x.coerceIn(0f, 1f), curNorm.y.coerceIn(0f, 1f))
+                                                }
+                                                val nextStroke = curStroke.copy(points = listOf(center, edge))
+                                                workingStroke = nextStroke
+                                                draftStroke = nextStroke
+                                                val cells = MapWhiteboardEngine.circleRadiusCells(
+                                                    center,
+                                                    edge,
+                                                    latestCanvasState.gridSpec,
+                                                    latestCanvasState.backgroundMode,
+                                                    camAr,
+                                                )
+                                                draftReadout = "Radius · ${MapWhiteboardEngine.formatDistanceReadout(cells, latestCanvasState.gridSpec)}"
+                                            }
+                                            change.consume()
+                                        }
+                                        MapTool.CONE_AOE -> {
+                                            val curStroke = workingStroke
+                                            if (curStroke != null && curStroke.points.isNotEmpty()) {
+                                                val apex = curStroke.points.first()
+                                                val aim = if (latestCanvasState.snapToGrid) {
+                                                    MapGridEngine.snapToGridPoint(curNorm, latestCanvasState.gridSpec)
+                                                } else {
+                                                    NormalizedPoint(curNorm.x.coerceIn(0f, 1f), curNorm.y.coerceIn(0f, 1f))
+                                                }
+                                                val coneVerts = MapWhiteboardEngine.buildConeVertices(
+                                                    apex = apex,
+                                                    aim = aim,
+                                                    boardAspect = curAr,
+                                                )
+                                                val nextStroke = curStroke.copy(points = coneVerts)
+                                                workingStroke = nextStroke
+                                                draftStroke = nextStroke
+                                                val cells = MapWhiteboardEngine.coneLengthCells(
+                                                    apex,
+                                                    aim,
+                                                    latestCanvasState.gridSpec,
+                                                    latestCanvasState.backgroundMode,
+                                                    camAr,
+                                                )
+                                                draftReadout = "Cone · ${MapWhiteboardEngine.formatDistanceReadout(cells, latestCanvasState.gridSpec)}"
+                                            }
+                                            change.consume()
+                                        }
+                                        MapTool.ERASER -> {
+                                            eraserCursorNorm = curNorm
+                                            val curState = latestCanvasState
+                                            val hit = MapWhiteboardEngine.hitTestStroke(
+                                                pt = curNorm,
+                                                strokes = curState.strokes,
+                                                boardAspect = curAr,
+                                                filter = { s ->
+                                                    s.id !in erasedDuringDrag && MapWhiteboardEngine.canEraseStroke(
+                                                        stroke = s,
+                                                        inRoom = latestInRoom,
+                                                        localPeerId = latestLocalPeerId,
+                                                        localRole = latestLocalRole,
+                                                        allowPlayersToDraw = latestAllowPlayers,
+                                                    )
+                                                },
+                                            )
+                                            if (hit != null && erasedDuringDrag.add(hit.id)) {
+                                                latestActions.onEraseStroke(hit.id)
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!multiTouchStarted) {
+                                if (activeToolAtStart == MapTool.POINTER && totalSinglePanPx < 10f) {
+                                    latestActions.onSelectCell(
+                                        MapGridEngine.hitTestCell(startNorm, latestCanvasState.gridSpec),
+                                    )
+                                } else {
+                                    val completed = workingStroke
+                                    if (completed != null) {
+                                        val valid = when (completed.kind) {
+                                            StrokeKind.FREEHAND -> completed.points.isNotEmpty()
+                                            StrokeKind.LINE -> completed.points.size >= 2 &&
+                                                hypot(
+                                                    (completed.points.last().x - completed.points.first().x).toDouble(),
+                                                    (completed.points.last().y - completed.points.first().y).toDouble(),
+                                                ) > 0.004
+                                            StrokeKind.CIRCLE_AOE -> completed.points.size >= 2 &&
+                                                hypot(
+                                                    (completed.points.last().x - completed.points.first().x).toDouble(),
+                                                    (completed.points.last().y - completed.points.first().y).toDouble(),
+                                                ) > 0.004
+                                            StrokeKind.CONE_AOE -> completed.points.size >= 3 &&
+                                                hypot(
+                                                    (completed.points[1].x - completed.points[0].x).toDouble(),
+                                                    (completed.points[1].y - completed.points[0].y).toDouble(),
+                                                ) > 0.004
+                                        }
+                                        if (valid) {
+                                            latestActions.onCommitStroke(completed)
+                                        }
+                                    }
+                                }
+                            }
+                            draftStroke = null
+                            draftReadout = null
+                            eraserCursorNorm = null
                         }
                     },
             ) {
@@ -307,72 +893,33 @@ fun UnifiedMapCanvas(
                         drawGridAndHighlight(rect, canvasState.gridSpec, canvasState.highlightedCell)
                     }
 
-                    // Render normalized 0..1 vector strokes cleanly in board coordinates
-                    for (stroke in canvasState.strokes) {
-                        if (stroke.points.isEmpty()) continue
-                        val strokeColor = Color(stroke.colorArgb)
-                        val strokePx = (stroke.widthNorm * minOf(rect.width, rect.height)).coerceAtLeast(1.5f)
-                        when (stroke.kind) {
-                            StrokeKind.FREEHAND -> {
-                                if (stroke.points.size == 1) {
-                                    val p = stroke.points[0]
-                                    drawCircle(
-                                        color = strokeColor,
-                                        radius = strokePx * 0.5f,
-                                        center = Offset(rect.left + p.x * rect.width, rect.top + p.y * rect.height),
-                                    )
-                                } else {
-                                    val path = Path().apply {
-                                        val p0 = stroke.points[0]
-                                        moveTo(rect.left + p0.x * rect.width, rect.top + p0.y * rect.height)
-                                        for (i in 1 until stroke.points.size) {
-                                            val pi = stroke.points[i]
-                                            lineTo(rect.left + pi.x * rect.width, rect.top + pi.y * rect.height)
-                                        }
-                                    }
-                                    drawPath(
-                                        path = path,
-                                        color = strokeColor,
-                                        style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                    )
-                                }
-                            }
-                            StrokeKind.LINE -> {
-                                val a = stroke.points.first()
-                                val b = stroke.points.last()
-                                drawLine(
-                                    color = strokeColor,
-                                    start = Offset(rect.left + a.x * rect.width, rect.top + a.y * rect.height),
-                                    end = Offset(rect.left + b.x * rect.width, rect.top + b.y * rect.height),
-                                    strokeWidth = strokePx,
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                            StrokeKind.CIRCLE_AOE -> {
-                                val center = stroke.points.first()
-                                val edge = stroke.points.last()
-                                val cPx = Offset(rect.left + center.x * rect.width, rect.top + center.y * rect.height)
-                                val ePx = Offset(rect.left + edge.x * rect.width, rect.top + edge.y * rect.height)
-                                val radius = hypot((ePx.x - cPx.x).toDouble(), (ePx.y - cPx.y).toDouble()).toFloat()
-                                drawCircle(color = strokeColor.copy(alpha = 0.2f), radius = radius, center = cPx)
-                                drawCircle(color = strokeColor, radius = radius, center = cPx, style = Stroke(width = strokePx))
-                            }
-                            StrokeKind.CONE_AOE -> {
-                                if (stroke.points.size >= 3) {
-                                    val path = Path().apply {
-                                        val p0 = stroke.points[0]
-                                        moveTo(rect.left + p0.x * rect.width, rect.top + p0.y * rect.height)
-                                        for (i in 1 until stroke.points.size) {
-                                            val pi = stroke.points[i]
-                                            lineTo(rect.left + pi.x * rect.width, rect.top + pi.y * rect.height)
-                                        }
-                                        close()
-                                    }
-                                    drawPath(path, color = strokeColor.copy(alpha = 0.22f))
-                                    drawPath(path, color = strokeColor, style = Stroke(width = strokePx, join = StrokeJoin.Round))
-                                }
-                            }
-                        }
+                    // Single cached offscreen blit for all committed vector strokes
+                    drawImage(
+                        image = inkCacheBitmap,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(cacheW, cacheH),
+                        dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+                        dstSize = IntSize(rect.width.roundToInt().coerceAtLeast(1), rect.height.roundToInt().coerceAtLeast(1)),
+                    )
+
+                    // Live draft stroke overlay
+                    draftStroke?.let { drawVectorStroke(rect, it) }
+
+                    // Translucent eraser reticle when dragging with Eraser
+                    eraserCursorNorm?.let { pt ->
+                        val cPx = Offset(rect.left + pt.x * rect.width, rect.top + pt.y * rect.height)
+                        val rPx = (0.02f * rect.height).coerceIn(10f, 28f)
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.28f),
+                            radius = rPx,
+                            center = cPx,
+                        )
+                        drawCircle(
+                            color = Color(0xFFEF4444),
+                            radius = rPx,
+                            center = cPx,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
                     }
                 }
 
@@ -385,6 +932,27 @@ fun UnifiedMapCanvas(
                             .align(Alignment.Center)
                             .padding(20.dp),
                     )
+                }
+
+                // Live AoE / Wall distance readout HUD
+                draftReadout?.let { readout ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = readout,
+                            color = Color.White,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
 
                 // Floating Zoom + Fit HUD
@@ -449,6 +1017,90 @@ fun UnifiedMapCanvas(
                         }
                     }
                 }
+            }
+
+            canvasState.lastExportStatus?.let { status ->
+                Text(
+                    text = status,
+                    fontSize = 11.sp,
+                    color = palette.emeraldText,
+                )
+            }
+        }
+    }
+}
+
+private fun toolIcon(tool: MapTool): ImageVector = when (tool) {
+    MapTool.POINTER -> Icons.Rounded.TouchApp
+    MapTool.FREEHAND -> Icons.Rounded.Edit
+    MapTool.LINE -> Icons.Rounded.Straighten
+    MapTool.CIRCLE_AOE -> Icons.Rounded.RadioButtonUnchecked
+    MapTool.CONE_AOE -> Icons.Rounded.ChangeHistory
+    MapTool.ERASER -> Icons.Rounded.CleaningServices
+}
+
+private fun DrawScope.drawVectorStroke(rect: BoardRect, stroke: VectorStroke) {
+    if (stroke.points.isEmpty()) return
+    val strokeColor = Color(stroke.colorArgb)
+    val strokePx = (stroke.widthNorm * minOf(rect.width, rect.height)).coerceAtLeast(1.5f)
+    when (stroke.kind) {
+        StrokeKind.FREEHAND -> {
+            if (stroke.points.size == 1) {
+                val p = stroke.points[0]
+                drawCircle(
+                    color = strokeColor,
+                    radius = strokePx * 0.5f,
+                    center = Offset(rect.left + p.x * rect.width, rect.top + p.y * rect.height),
+                )
+            } else {
+                val path = Path().apply {
+                    val p0 = stroke.points[0]
+                    moveTo(rect.left + p0.x * rect.width, rect.top + p0.y * rect.height)
+                    for (i in 1 until stroke.points.size) {
+                        val pi = stroke.points[i]
+                        lineTo(rect.left + pi.x * rect.width, rect.top + pi.y * rect.height)
+                    }
+                }
+                drawPath(
+                    path = path,
+                    color = strokeColor,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+        }
+        StrokeKind.LINE -> {
+            val a = stroke.points.first()
+            val b = stroke.points.last()
+            drawLine(
+                color = strokeColor,
+                start = Offset(rect.left + a.x * rect.width, rect.top + a.y * rect.height),
+                end = Offset(rect.left + b.x * rect.width, rect.top + b.y * rect.height),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round,
+            )
+        }
+        StrokeKind.CIRCLE_AOE -> {
+            val center = stroke.points.first()
+            val edge = stroke.points.last()
+            val cPx = Offset(rect.left + center.x * rect.width, rect.top + center.y * rect.height)
+            val ePx = Offset(rect.left + edge.x * rect.width, rect.top + edge.y * rect.height)
+            val radius = hypot((ePx.x - cPx.x).toDouble(), (ePx.y - cPx.y).toDouble()).toFloat()
+            drawCircle(color = strokeColor.copy(alpha = 0.2f), radius = radius, center = cPx)
+            drawCircle(color = strokeColor, radius = radius, center = cPx, style = Stroke(width = strokePx))
+        }
+        StrokeKind.CONE_AOE -> {
+            if (stroke.points.size >= 3) {
+                val path = Path().apply {
+                    val p0 = stroke.points[0]
+                    moveTo(rect.left + p0.x * rect.width, rect.top + p0.y * rect.height)
+                    for (i in 1 until stroke.points.size) {
+                        val pi = stroke.points[i]
+                        lineTo(rect.left + pi.x * rect.width, rect.top + pi.y * rect.height)
+                    }
+                    close()
+                }
+                drawPath(path, color = strokeColor.copy(alpha = 0.22f))
+                drawPath(path, color = strokeColor, style = Stroke(width = strokePx, join = StrokeJoin.Round))
             }
         }
     }

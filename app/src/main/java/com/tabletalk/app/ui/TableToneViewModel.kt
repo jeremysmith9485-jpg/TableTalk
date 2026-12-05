@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Environment
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -14,6 +15,7 @@ import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.BtRouteProfile
 import com.tabletalk.app.model.BufferProfile
+import com.tabletalk.app.model.CanvasTheme
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.GridCell
@@ -21,22 +23,31 @@ import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
+import com.tabletalk.app.model.MapInkPalette
+import com.tabletalk.app.model.MapSnapshotRenderer
+import com.tabletalk.app.model.MapTool
+import com.tabletalk.app.model.MapWhiteboardEngine
 import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
+import com.tabletalk.app.model.RoomPermissions
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.service.TableToneAudioService
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Coordinates TableTalk's persisted DSP preferences, loopback history,
@@ -535,11 +546,17 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun applyQuickMap(spec: GridSpec) {
+        val clamped = spec.clamped()
+        val prevTheme = _mapCanvasState.value.gridSpec.canvasTheme
+        val curColor = _mapCanvasState.value.selectedColorArgb
+        val nextColor = if (curColor == prevTheme.primaryInkArgb) clamped.canvasTheme.primaryInkArgb else curColor
         _mapCanvasState.value = _mapCanvasState.value.copy(
             backgroundMode = MapBackgroundMode.WHITEBOARD_GRID,
-            gridSpec = spec.clamped(),
+            gridSpec = clamped,
+            selectedColorArgb = nextColor,
             quickMapInitialized = true,
             highlightedCell = null,
+            lastExportStatus = null,
         )
         _showQuickMapSetup.value = false
     }
@@ -548,6 +565,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         _mapCanvasState.value = _mapCanvasState.value.copy(
             backgroundMode = mode,
             quickMapInitialized = true,
+            lastExportStatus = null,
         )
     }
 
@@ -559,6 +577,127 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectMapCell(cell: GridCell?) {
         _mapCanvasState.value = _mapCanvasState.value.copy(highlightedCell = cell)
+    }
+
+    fun selectMapTool(tool: MapTool) {
+        val voip = _voipState.value
+        val allowed = MapWhiteboardEngine.canDraw(
+            inRoom = _sharedTable.value.room != null,
+            localRole = voip.localRole,
+            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+        )
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            activeTool = MapWhiteboardEngine.effectiveTool(tool, allowed),
+            lastExportStatus = null,
+        )
+    }
+
+    fun selectMapColor(colorArgb: Long) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            selectedColorArgb = colorArgb,
+            lastExportStatus = null,
+        )
+    }
+
+    fun cycleMapStrokeWidth() {
+        val presets = MapInkPalette.WIDTH_PRESETS
+        val cur = _mapCanvasState.value.strokeWidthNorm
+        val idx = presets.indexOfFirst { kotlin.math.abs(it - cur) < 0.001f }
+        val next = presets[(if (idx < 0) 1 else idx + 1) % presets.size]
+        _mapCanvasState.value = _mapCanvasState.value.copy(strokeWidthNorm = next)
+    }
+
+    fun toggleMapSnapToGrid() {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            snapToGrid = !_mapCanvasState.value.snapToGrid,
+        )
+    }
+
+    fun commitMapStroke(stroke: VectorStroke) {
+        val voip = _voipState.value
+        val inRoom = _sharedTable.value.room != null
+        _mapCanvasState.value = MapWhiteboardEngine.commitStroke(
+            state = _mapCanvasState.value,
+            stroke = stroke,
+            inRoom = inRoom,
+            localRole = voip.localRole,
+            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+        ).copy(lastExportStatus = null)
+    }
+
+    fun eraseMapStroke(strokeId: String) {
+        val voip = _voipState.value
+        val shared = _sharedTable.value
+        _mapCanvasState.value = MapWhiteboardEngine.eraseStroke(
+            state = _mapCanvasState.value,
+            strokeId = strokeId,
+            inRoom = shared.room != null,
+            localPeerId = shared.myClientId,
+            localRole = voip.localRole,
+            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+        ).copy(lastExportStatus = null)
+    }
+
+    fun undoMapInk() {
+        val voip = _voipState.value
+        val shared = _sharedTable.value
+        _mapCanvasState.value = MapWhiteboardEngine.undo(
+            state = _mapCanvasState.value,
+            inRoom = shared.room != null,
+            localPeerId = shared.myClientId,
+            localRole = voip.localRole,
+            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+        ).copy(lastExportStatus = null)
+    }
+
+    fun redoMapInk() {
+        val voip = _voipState.value
+        val shared = _sharedTable.value
+        _mapCanvasState.value = MapWhiteboardEngine.redo(
+            state = _mapCanvasState.value,
+            inRoom = shared.room != null,
+            localPeerId = shared.myClientId,
+            localRole = voip.localRole,
+            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+        ).copy(lastExportStatus = null)
+    }
+
+    fun clearMapInk() {
+        val voip = _voipState.value
+        val shared = _sharedTable.value
+        _mapCanvasState.value = MapWhiteboardEngine.clearInk(
+            state = _mapCanvasState.value,
+            inRoom = shared.room != null,
+            localPeerId = shared.myClientId,
+            localRole = voip.localRole,
+            allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+        ).copy(lastExportStatus = null)
+    }
+
+    fun setAllowPlayersToDraw(allow: Boolean) {
+        val coordinator = boundService?.voipCoordinator ?: return
+        coordinator.setRoomPermissions(RoomPermissions(allowPlayersToDraw = allow))
+    }
+
+    fun exportMapSnapshotPng() {
+        val snapshotState = _mapCanvasState.value
+        val camSnap = _videoFrames.value["map_local"] ?: _videoFrames.value["map"]
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pngBytes = MapSnapshotRenderer.renderAndEncodePng(snapshotState, camSnap)
+                    val baseDir = app.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: app.filesDir
+                    val outDir = File(baseDir, "TableTalk").apply { mkdirs() }
+                    val outFile = File(outDir, "tabletalk_map_${System.currentTimeMillis()}.png")
+                    outFile.writeBytes(pngBytes)
+                    "Saved PNG: ${outFile.name}"
+                }.getOrElse { err ->
+                    "PNG export failed: ${err.message ?: "I/O error"}"
+                }
+            }
+            _mapCanvasState.value = _mapCanvasState.value.copy(lastExportStatus = status)
+        }
     }
 
     fun toggleListenerMute() {

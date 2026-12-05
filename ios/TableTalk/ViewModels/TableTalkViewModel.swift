@@ -1,6 +1,8 @@
 import AVFoundation
 import Combine
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -482,16 +484,24 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func applyQuickMap(_ spec: GridSpec) {
+        let clamped = spec.clamped()
+        let prevTheme = mapCanvasState.gridSpec.canvasTheme
+        let curColor = mapCanvasState.selectedColorArgb
         mapCanvasState.backgroundMode = .whiteboardGrid
-        mapCanvasState.gridSpec = spec.clamped()
+        mapCanvasState.gridSpec = clamped
+        if curColor == prevTheme.primaryInkArgb {
+            mapCanvasState.selectedColorArgb = clamped.canvasTheme.primaryInkArgb
+        }
         mapCanvasState.quickMapInitialized = true
         mapCanvasState.highlightedCell = nil
+        mapCanvasState.lastExportStatus = nil
         showQuickMapSetup = false
     }
 
     func setMapBackgroundMode(_ mode: MapBackgroundMode) {
         mapCanvasState.backgroundMode = mode
         mapCanvasState.quickMapInitialized = true
+        mapCanvasState.lastExportStatus = nil
     }
 
     func updateGridSpec(_ spec: GridSpec) {
@@ -500,6 +510,254 @@ final class TableTalkViewModel: ObservableObject {
 
     func selectMapCell(_ cell: GridCell?) {
         mapCanvasState.highlightedCell = cell
+    }
+
+    func selectMapTool(_ tool: MapTool) {
+        let allowed = MapWhiteboardEngine.canDraw(
+            inRoom: sharedTableClient.uiState.room != nil,
+            localRole: voipState.localRole,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+        mapCanvasState.activeTool = MapWhiteboardEngine.effectiveTool(tool, canDraw: allowed)
+        mapCanvasState.lastExportStatus = nil
+    }
+
+    func selectMapColor(_ colorArgb: UInt64) {
+        mapCanvasState.selectedColorArgb = colorArgb
+        mapCanvasState.lastExportStatus = nil
+    }
+
+    func cycleMapStrokeWidth() {
+        let presets = MapInkPalette.widthPresets
+        let cur = mapCanvasState.strokeWidthNorm
+        let idx = presets.firstIndex { abs($0 - cur) < 0.001 } ?? 1
+        mapCanvasState.strokeWidthNorm = presets[(idx + 1) % presets.count]
+    }
+
+    func toggleMapSnapToGrid() {
+        mapCanvasState.snapToGrid.toggle()
+    }
+
+    func commitMapStroke(_ stroke: VectorStroke) {
+        var next = MapWhiteboardEngine.commitStroke(
+            state: mapCanvasState,
+            stroke: stroke,
+            inRoom: sharedTableClient.uiState.room != nil,
+            localRole: voipState.localRole,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+        next.lastExportStatus = nil
+        mapCanvasState = next
+    }
+
+    func eraseMapStroke(_ strokeId: String) {
+        var next = MapWhiteboardEngine.eraseStroke(
+            state: mapCanvasState,
+            strokeId: strokeId,
+            inRoom: sharedTableClient.uiState.room != nil,
+            localPeerId: sharedTableClient.uiState.myClientId,
+            localRole: voipState.localRole,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+        next.lastExportStatus = nil
+        mapCanvasState = next
+    }
+
+    func undoMapInk() {
+        var next = MapWhiteboardEngine.undo(
+            state: mapCanvasState,
+            inRoom: sharedTableClient.uiState.room != nil,
+            localPeerId: sharedTableClient.uiState.myClientId,
+            localRole: voipState.localRole,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+        next.lastExportStatus = nil
+        mapCanvasState = next
+    }
+
+    func redoMapInk() {
+        var next = MapWhiteboardEngine.redo(
+            state: mapCanvasState,
+            inRoom: sharedTableClient.uiState.room != nil,
+            localPeerId: sharedTableClient.uiState.myClientId,
+            localRole: voipState.localRole,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+        next.lastExportStatus = nil
+        mapCanvasState = next
+    }
+
+    func clearMapInk() {
+        var next = MapWhiteboardEngine.clearInk(
+            state: mapCanvasState,
+            inRoom: sharedTableClient.uiState.room != nil,
+            localPeerId: sharedTableClient.uiState.myClientId,
+            localRole: voipState.localRole,
+            allowPlayersToDraw: voipState.permissions.allowPlayersToDraw
+        )
+        next.lastExportStatus = nil
+        mapCanvasState = next
+    }
+
+    func setAllowPlayersToDraw(_ allow: Bool) {
+        voipCoordinator.setRoomPermissions(RoomPermissions(allowPlayersToDraw: allow))
+    }
+
+    func exportMapSnapshotPng() {
+        let snapshotState = mapCanvasState
+        let camCg = videoFrames["map_local"] ?? videoFrames["map"]
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let status = Self.renderAndSavePngSnapshot(state: snapshotState, cameraCg: camCg)
+            DispatchQueue.main.async {
+                self?.mapCanvasState.lastExportStatus = status
+            }
+        }
+    }
+
+    private static func renderAndSavePngSnapshot(state: MapCanvasState, cameraCg: CGImage?) -> String {
+        let camAspect: CGFloat = {
+            if let cameraCg, cameraCg.height > 0 {
+                return CGFloat(cameraCg.width) / CGFloat(cameraCg.height)
+            }
+            return 16.0 / 9.0
+        }()
+        let aspect = MapGridEngine.boardAspectRatio(spec: state.gridSpec, mode: state.backgroundMode, cameraAspect: camAspect)
+        let w = aspect >= 1.0 ? 1280 : max(128, Int((1280.0 * aspect).rounded()))
+        let h = aspect >= 1.0 ? max(128, Int((1280.0 / aspect).rounded())) : 1280
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return "PNG export failed: bitmap context unavailable"
+        }
+
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        if state.backgroundMode == .cameraFeed, let cameraCg {
+            ctx.draw(cameraCg, in: rect)
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+        } else {
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            let bg = state.backgroundMode == .cameraFeed ? 0xFF111827 : state.gridSpec.canvasTheme.backgroundArgb
+            ctx.setFillColor(cgColor(argb: bg, alphaOverride: 1.0, space: cs))
+            ctx.fill(rect)
+        }
+
+        let spec = state.gridSpec.clamped()
+        if state.backgroundMode == .whiteboardGrid || spec.showOverCamera {
+            ctx.setStrokeColor(cgColor(argb: spec.lineColorArgb, alphaOverride: CGFloat(spec.opacity), space: cs))
+            ctx.setLineWidth(1.5)
+            if spec.type == .square {
+                for c in 0...spec.columns {
+                    let x = (CGFloat(c) / CGFloat(spec.columns)) * CGFloat(w)
+                    ctx.move(to: CGPoint(x: x, y: 0))
+                    ctx.addLine(to: CGPoint(x: x, y: CGFloat(h)))
+                }
+                for r in 0...spec.rows {
+                    let y = (CGFloat(r) / CGFloat(spec.rows)) * CGFloat(h)
+                    ctx.move(to: CGPoint(x: 0, y: y))
+                    ctx.addLine(to: CGPoint(x: CGFloat(w), y: y))
+                }
+                ctx.strokePath()
+            } else {
+                for r in 0..<spec.rows {
+                    for c in 0..<spec.columns {
+                        let verts = MapGridEngine.hexVerticesNormalized(cell: GridCell(col: c, row: r), spec: spec)
+                        ctx.move(to: CGPoint(x: CGFloat(verts[0].x) * CGFloat(w), y: CGFloat(verts[0].y) * CGFloat(h)))
+                        for i in 1..<verts.count {
+                            ctx.addLine(to: CGPoint(x: CGFloat(verts[i].x) * CGFloat(w), y: CGFloat(verts[i].y) * CGFloat(h)))
+                        }
+                        ctx.closePath()
+                    }
+                }
+                ctx.strokePath()
+            }
+        }
+
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for stroke in state.strokes where !stroke.points.isEmpty {
+            let lineW = max(2.0, CGFloat(stroke.widthNorm) * CGFloat(min(w, h)))
+            let strokeCg = cgColor(argb: stroke.colorArgb, alphaOverride: 1.0, space: cs)
+            let fillCg = cgColor(argb: stroke.colorArgb, alphaOverride: 0.22, space: cs)
+            ctx.setStrokeColor(strokeCg)
+            ctx.setFillColor(fillCg)
+            ctx.setLineWidth(lineW)
+            switch stroke.kind {
+            case .freehand, .line:
+                if stroke.points.count == 1 {
+                    let p = stroke.points[0]
+                    ctx.setFillColor(strokeCg)
+                    ctx.fillEllipse(in: CGRect(
+                        x: CGFloat(p.x) * CGFloat(w) - lineW * 0.5,
+                        y: CGFloat(p.y) * CGFloat(h) - lineW * 0.5,
+                        width: lineW,
+                        height: lineW
+                    ))
+                } else {
+                    ctx.move(to: CGPoint(x: CGFloat(stroke.points[0].x) * CGFloat(w), y: CGFloat(stroke.points[0].y) * CGFloat(h)))
+                    for p in stroke.points.dropFirst() {
+                        ctx.addLine(to: CGPoint(x: CGFloat(p.x) * CGFloat(w), y: CGFloat(p.y) * CGFloat(h)))
+                    }
+                    ctx.strokePath()
+                }
+            case .circleAoe:
+                guard let c = stroke.points.first, let e = stroke.points.last else { continue }
+                let cx = CGFloat(c.x) * CGFloat(w)
+                let cy = CGFloat(c.y) * CGFloat(h)
+                let r = hypot(CGFloat(e.x) * CGFloat(w) - cx, CGFloat(e.y) * CGFloat(h) - cy)
+                let oval = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+                ctx.fillEllipse(in: oval)
+                ctx.strokeEllipse(in: oval)
+            case .coneAoe:
+                guard stroke.points.count >= 3 else { continue }
+                let pts = stroke.points.map { CGPoint(x: CGFloat($0.x) * CGFloat(w), y: CGFloat($0.y) * CGFloat(h)) }
+                ctx.beginPath()
+                ctx.move(to: pts[0])
+                for p in pts.dropFirst() {
+                    ctx.addLine(to: p)
+                }
+                ctx.closePath()
+                ctx.drawPath(using: .fillStroke)
+            }
+        }
+
+        guard let outImage = ctx.makeImage(),
+              let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return "PNG export failed: output path unavailable"
+        }
+        let folder = docsDir.appendingPathComponent("TableTalkSnapshots", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let fileName = "tabletalk_map_\(Int64(Date().timeIntervalSince1970 * 1000)).png"
+            let outUrl = folder.appendingPathComponent(fileName)
+            guard let dest = CGImageDestinationCreateWithURL(outUrl as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+                return "PNG export failed: encoder init error"
+            }
+            CGImageDestinationAddImage(dest, outImage, nil)
+            if CGImageDestinationFinalize(dest) {
+                return "Saved PNG: \(fileName)"
+            }
+            return "PNG export failed: write error"
+        } catch {
+            return "PNG export failed: \(error.localizedDescription)"
+        }
+    }
+
+    private static func cgColor(argb: UInt64, alphaOverride: CGFloat?, space: CGColorSpace) -> CGColor {
+        let a = alphaOverride ?? (CGFloat((argb >> 24) & 0xFF) / 255.0)
+        let r = CGFloat((argb >> 16) & 0xFF) / 255.0
+        let g = CGFloat((argb >> 8) & 0xFF) / 255.0
+        let b = CGFloat(argb & 0xFF) / 255.0
+        return CGColor(colorSpace: space, components: [r, g, b, a]) ?? CGColor(gray: 0, alpha: a)
     }
 
     private func refreshMapCamDevices() {
