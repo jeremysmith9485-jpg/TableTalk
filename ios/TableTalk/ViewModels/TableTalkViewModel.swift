@@ -75,8 +75,9 @@ final class TableTalkViewModel: ObservableObject {
         } else {
             self.settings = DspSettings()
         }
-        self.sheetLibrary = characterSheetStore.loadLibrary()
-        if let ch = self.sheetLibrary.activeCharacter, let pg = self.sheetLibrary.activePage {
+        let initialLib = characterSheetStore.loadLibrary()
+        self.sheetLibrary = initialLib
+        if let ch = initialLib.activeCharacter, let pg = initialLib.activePage {
             self.activeSheetInkPage = characterSheetStore.loadInkPage(characterId: ch.id, page: pg)
         }
 
