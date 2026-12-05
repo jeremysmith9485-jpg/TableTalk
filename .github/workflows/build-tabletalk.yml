@@ -178,10 +178,11 @@ jobs:
 
       - name: Package Unsigned .ipa
         run: |
+          APP_VERSION="$(grep '^tabletalkVersion=' gradle.properties | cut -d= -f2 | tr -d '\r')"
           mkdir -p build/ipa/Payload
           cp -R build/ios/Build/Products/Release-iphoneos/TableTalk.app build/ipa/Payload/
           cd build/ipa
-          zip -r ../TableTalk-v0.3.0-ios-unsigned.ipa Payload
+          zip -r "../TableTalk-v${APP_VERSION}-ios-unsigned.ipa" Payload
 
       - name: Build macOS Universal2 App (arm64 + x86_64)
         run: |
@@ -204,22 +205,23 @@ jobs:
 
       - name: Package macOS Universal DMG
         run: |
+          APP_VERSION="$(grep '^tabletalkVersion=' gradle.properties | cut -d= -f2 | tr -d '\r')"
           mkdir -p build/dmg_stage
           cp -R build/macos/Build/Products/Release/TableTalk.app build/dmg_stage/
           ln -s /Applications build/dmg_stage/Applications
-          hdiutil create -volname "TableTalk" -srcfolder build/dmg_stage -ov -format UDZO build/TableTalk-v0.3.0-macOS-universal.dmg
+          hdiutil create -volname "TableTalk" -srcfolder build/dmg_stage -ov -format UDZO "build/TableTalk-v${APP_VERSION}-macOS-universal.dmg"
 
       - name: Upload Unsigned iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-iOS-Unsigned-IPA
-          path: build/TableTalk-v0.3.0-ios-unsigned.ipa
+          path: build/TableTalk-v*-ios-unsigned.ipa
 
       - name: Upload macOS Universal DMG
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-macOS-Universal-DMG
-          path: build/TableTalk-v0.3.0-macOS-universal.dmg
+          path: build/TableTalk-v*-macOS-universal.dmg
 
   release:
     name: Publish GitHub Release

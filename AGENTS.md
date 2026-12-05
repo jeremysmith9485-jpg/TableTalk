@@ -43,3 +43,12 @@ After any local build or completed GitHub Actions workflow (`build-tabletalk.yml
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\sync-releases.ps1 -RunId <run-id>
   ```
+
+---
+
+## 3. Unified Versioning (`gradle.properties`)
+
+Keep **all 5 OS targets** and the **signaling server** on one unified semantic version (`MAJOR >= 1` because Windows MSI/`jpackage` requires `MAJOR >= 1`) and monotonically increasing build number:
+
+- **Source of Truth**: `gradle.properties` (`tabletalkVersion` & `tabletalkBuildNumber`), read directly by `app/build.gradle.kts`, `desktop/build.gradle.kts`, and `.github/workflows/build-tabletalk.yml`.
+- **Mirrored Locations** (keep identical whenever bumping version): `ios/project.yml`, `ios/TableTalk.xcodeproj/project.pbxproj`, `ios/TableTalk/Views/ContentView.swift`, `desktop/src/main/kotlin/com/tabletalk/desktop/Main.kt`, `shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt`, `shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/TabletopGuideSection.kt`, `server/signaling/package.json`, and `server/signaling/package-lock.json`.

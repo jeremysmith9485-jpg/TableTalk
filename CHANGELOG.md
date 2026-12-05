@@ -1,6 +1,11 @@
 # TableTalk Changelog
 
-Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`), `desktop/build.gradle.kts` (`packageVersion`), and `ios/project.yml` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
+Version numbers are tracked here with `gradle.properties` (`tabletalkVersion` / `tabletalkBuildNumber`) as the single source of truth across all 5 OS targets and `server/signaling`.
+
+## v1.3.0 (Build 14)
+- **Unified Multi-Platform Versioning (`1.3.0` / Build `14`)**:
+  - Defined `tabletalkVersion=1.3.0` and `tabletalkBuildNumber=14` in [gradle.properties](gradle.properties) as the single source of truth consumed by [app/build.gradle.kts](app/build.gradle.kts) and [desktop/build.gradle.kts](desktop/build.gradle.kts) (aligning Android, iOS, macOS, Windows MSI, Linux DEB, and `server/signaling` onto the same `MAJOR >= 1` version required by WiX/MSI).
+  - Updated [ios/project.yml](ios/project.yml), [project.pbxproj](ios/TableTalk.xcodeproj/project.pbxproj), [ContentView.swift](ios/TableTalk/Views/ContentView.swift), [Main.kt](desktop/src/main/kotlin/com/tabletalk/desktop/Main.kt), [TableToneApp.kt](shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt), [TabletopGuideSection.kt](shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/TabletopGuideSection.kt), and [package.json](server/signaling/package.json) to `1.3.0` (Build `14`), and updated [.github/workflows/build-tabletalk.yml](.github/workflows/build-tabletalk.yml) to read `tabletalkVersion` dynamically from `gradle.properties`.
 
 ## v0.3.0 (Build 13)
 - **Audio-First WebRTC VoIP Mesh & Route-Aware Echo Cancellation (`TableTalkAec`)**:

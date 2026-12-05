@@ -202,7 +202,7 @@ fun main() {
                         }
                     },
                     state = windowState,
-                    title = "TableTalk v0.3.0 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
+                    title = "TableTalk v1.3.0 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
                     icon = TableTalkTrayIcon,
                     onPreviewKeyEvent = { event ->
                         val primaryMod = event.isCtrlPressed || event.isMetaPressed
@@ -464,8 +464,8 @@ fun main() {
                             onPinMiniSheet = vm::pinActivePageToMiniSheet,
                             restoredZoomCrop = restoredZoomCrop,
                             restoredZoomCropSeq = restoredZoomCropSeq,
-                            appVersionName = "0.3.0",
-                            appVersionCode = 13,
+                            appVersionName = "1.3.0",
+                            appVersionCode = 14,
                             audioInspectorTitle = "Desktop Native Audio Engine",
                             audioInspectorSubtitle = "WASAPI / ASIO / PipeWire / ALSA & JVM Fallback Inspector",
                             platformHardwareCard = {

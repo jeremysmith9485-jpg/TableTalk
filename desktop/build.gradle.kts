@@ -201,7 +201,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
             packageName = "TableTalk"
-            packageVersion = "1.3.0"
+            packageVersion = providers.gradleProperty("tabletalkVersion").get()
             description = "TableTalk Real-Time Tabletop Voice Amplifier, VoIP & Battlemap Console"
             vendor = "TableTalk"
             modules("java.prefs", "java.desktop", "java.logging", "java.naming", "java.xml", "jdk.crypto.ec", "jdk.unsupported")

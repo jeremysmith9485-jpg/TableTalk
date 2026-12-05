@@ -1,6 +1,6 @@
 # TableTalk (Cross-Platform Native Audio & Tabletop Companion)
 
-**Current Version:** `0.3.0` (`versionCode = 13` / `CURRENT_PROJECT_VERSION = 13`, Desktop MSI/DEB `1.3.0` — see [CHANGELOG.md](CHANGELOG.md), [app/build.gradle.kts](app/build.gradle.kts), [desktop/build.gradle.kts](desktop/build.gradle.kts), and [ios/project.yml](ios/project.yml))
+**Current Version:** `1.3.0` (Build `14` — unified across Android, Windows, Linux, macOS, iOS, and Signaling Server; single source of truth in [gradle.properties](gradle.properties))
 
 100% native real-time tabletop voice isolation, tunable non-ANC headphone cancellation, Karaoke vocal monitoring, audio-first `2–6` player WebRTC VoIP, live keystoned overhead Map Cam, unified Square/Hex whiteboard battlemap with live pointers/pings, scanned multi-page character sheets with non-destructive vector ink, tabbed Notes, and Floating Quick-Reference Mini-Sheet (`com.tabletalk.app`) across **Android** (tuned for **Amazon Alexa Tablet 8** & **Google Pixel 8a**), **Windows** (`WASAPI`/`ASIO` + Compose Desktop), **Linux** (`PipeWire RT`/`ALSA mmap` + Virtual Mic), **iPhone / iOS 16+**, and **macOS 13+ Universal2** (`AUHAL` + `MenuBarExtra`).
 
