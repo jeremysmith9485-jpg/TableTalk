@@ -485,7 +485,7 @@ final class TableTalkViewModel: ObservableObject {
         mapCanvasState.backgroundMode = .whiteboardGrid
         mapCanvasState.gridSpec = spec.clamped()
         mapCanvasState.quickMapInitialized = true
-        mapCanvasState.highlightedCell = null
+        mapCanvasState.highlightedCell = nil
         showQuickMapSetup = false
     }
 
