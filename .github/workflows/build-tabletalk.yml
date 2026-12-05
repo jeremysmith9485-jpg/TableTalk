@@ -189,3 +189,75 @@ jobs:
         with:
           name: TableTalk-macOS-Universal-DMG
           path: build/TableTalk-v0.2.0-macOS-universal.dmg
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [dsp-core-ctest, android, windows, linux, apple]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download All 5 OS Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate Checksums & Release Notes
+        shell: bash
+        run: |
+          ls -lh release-artifacts
+          if [ -z "$(ls -A release-artifacts)" ]; then
+            echo "No release artifacts downloaded" >&2
+            exit 1
+          fi
+          (cd release-artifacts && sha256sum * > SHA256SUMS.txt)
+
+          TAG="${GITHUB_REF_NAME}"
+          python3 - "$TAG" > release_notes.md <<'PY'
+          import pathlib, sys, textwrap
+          tag = sys.argv[1]
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          lines = changelog.splitlines()
+          section = []
+          in_section = False
+          for line in lines:
+              if line.startswith("## "):
+                  if in_section:
+                      break
+                  if line.startswith(f"## {tag} ") or line.strip() == f"## {tag}":
+                      in_section = True
+                      section.append(line)
+              elif in_section:
+                  section.append(line)
+          if section:
+              print("\n".join(section).strip())
+          else:
+              print(f"## {tag}\n\nMulti-platform release of TableTalk.")
+          print(textwrap.dedent("""
+          ### Installable Assets
+          - **Android / Alexa Tab 8**: `TableTalk-v0.2.0-debug.apk`
+          - **Windows Desktop (WASAPI / ASIO)**: `TableTalk-1.2.0.msi`
+          - **Linux Desktop (PipeWire / ALSA)**: `tabletalk_1.2.0-1_amd64.deb`
+          - **macOS Universal2 (Apple Silicon + Intel)**: `TableTalk-v0.2.0-macOS-universal.dmg`
+          - **iOS 16+ (Sideloadable Unsigned)**: `TableTalk-v0.2.0-ios-unsigned.ipa`
+          - **Checksums**: `SHA256SUMS.txt`
+          """))
+          PY
+          cat release_notes.md
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "TableTalk $TAG" --notes-file release_notes.md
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* --title "TableTalk $TAG" --notes-file release_notes.md
+          fi
