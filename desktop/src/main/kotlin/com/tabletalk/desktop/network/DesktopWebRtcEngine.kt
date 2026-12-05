@@ -13,6 +13,9 @@ import com.tabletalk.app.network.RtcPeerSessionListener
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.network.VideoQualityTier
 import com.tabletalk.app.network.i420ToSnapshot
+import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.KeystoneI420Warper
+import com.tabletalk.app.vision.MapCamCalibrationConfig
 import dev.onvoid.webrtc.CreateSessionDescriptionObserver
 import dev.onvoid.webrtc.PeerConnectionFactory
 import dev.onvoid.webrtc.PeerConnectionObserver
@@ -38,6 +41,10 @@ import dev.onvoid.webrtc.media.audio.AudioTrack
 import dev.onvoid.webrtc.media.audio.AudioTrackSink
 import dev.onvoid.webrtc.media.audio.CustomAudioSource
 import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule
+import dev.onvoid.webrtc.media.video.CustomVideoSource
+import dev.onvoid.webrtc.media.video.NativeI420Buffer
+import dev.onvoid.webrtc.media.video.VideoCapture
+import dev.onvoid.webrtc.media.video.VideoDevice
 import dev.onvoid.webrtc.media.video.VideoDeviceSource
 import dev.onvoid.webrtc.media.video.VideoFrame
 import dev.onvoid.webrtc.media.video.VideoTrack
@@ -106,6 +113,15 @@ class DesktopWebRtcEngine(
     private var localPreviewTrack: VideoTrack? = null
     private var localPreviewSink: VideoTrackSink? = null
     private var cameraRunning = false
+    private var mapVideoSource: CustomVideoSource? = null
+    private var mapCapturer: VideoCapture? = null
+    private var mapRunning = false
+    private var mapConfig = MapCamCalibrationConfig()
+    private val mapWarper = KeystoneI420Warper()
+    private var mapActiveDeviceId: String = ""
+    private var mapActiveFps: Int = 20
+    private var lastMapRawPreviewMs = 0L
+    private var lastMapLocalPreviewMs = 0L
     private var initAttempted = false
 
     private val activeSessions = ConcurrentHashMap<String, DesktopRtcPeerSession>()
@@ -118,6 +134,7 @@ class DesktopWebRtcEngine(
         listener: RtcPeerSessionListener,
     ): RtcPeerSession {
         val (pcFactory, source, camSource) = ensureFactoryInitialized()
+        val mapSource = synchronized(initLock) { mapVideoSource }
         if (pcFactory == null || source == null) {
             return NoOpPeerSession(peerId, mixer)
         }
@@ -129,6 +146,7 @@ class DesktopWebRtcEngine(
                 factory = pcFactory,
                 sharedAudioSource = source,
                 sharedVideoSource = camSource,
+                sharedMapVideoSource = mapSource,
             )
             activeSessions[peerId] = session
             mixer.registerPeer(peerId)
@@ -139,9 +157,43 @@ class DesktopWebRtcEngine(
         }
     }
 
+    fun availableCameras(): List<CameraDeviceOption> = runCatching {
+        MediaDevices.getVideoCaptureDevices().mapIndexed { idx, dev ->
+            val id = dev.descriptor.takeIf { it.isNotBlank() } ?: "cam-$idx:${dev.name}"
+            CameraDeviceOption(
+                id = id,
+                label = dev.name.ifBlank { "Camera ${idx + 1}" },
+                isBackFacing = false,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun updateMapCamConfig(config: MapCamCalibrationConfig) {
+        val clamped = config.clamped()
+        var restartNeeded = false
+        synchronized(initLock) {
+            val prev = mapConfig
+            mapConfig = clamped
+            if (mapRunning && (prev.cameraId != clamped.cameraId || prev.targetFps != clamped.targetFps)) {
+                restartNeeded = true
+            }
+        }
+        if (restartNeeded) {
+            setMapCameraRunning(false)
+            setMapCameraRunning(true)
+        }
+    }
+
     fun setLocalCameraRunning(enabled: Boolean) {
         synchronized(initLock) {
             if (enabled) {
+                if (mapRunning) {
+                    // Release single webcam if shared before starting face cam.
+                    val devices = runCatching { MediaDevices.getVideoCaptureDevices() }.getOrDefault(emptyList())
+                    if (devices.size <= 1) {
+                        stopMapCameraLocked()
+                    }
+                }
                 ensureFactoryInitialized()
                 val cam = videoSource ?: return
                 if (!cameraRunning) {
@@ -165,7 +217,155 @@ class DesktopWebRtcEngine(
         }
     }
 
+    fun setMapCameraRunning(enabled: Boolean) {
+        synchronized(initLock) {
+            if (enabled) {
+                ensureFactoryInitialized()
+                val devices = runCatching { MediaDevices.getVideoCaptureDevices() }.getOrDefault(emptyList())
+                if (cameraRunning && devices.size <= 1) {
+                    runCatching { videoSource?.stop() }
+                    cameraRunning = false
+                    localPreviewTrack?.let { tr -> runCatching { tr.setEnabled(false) } }
+                    removeVideoFrame("local")
+                }
+                if (mapRunning) return
+                val selected = pickVideoDevice(devices, mapConfig.cameraId) ?: return
+                val capList = runCatching { MediaDevices.getVideoCaptureCapabilities(selected) }
+                    .getOrDefault(emptyList())
+                val bestCap = capList
+                    .filter { it.width <= 1920 && it.height <= 1080 && it.frameRate in 10..30 }
+                    .maxByOrNull {
+                        val fpsDiff = kotlin.math.abs(it.frameRate - mapConfig.targetFps)
+                        it.width * it.height - fpsDiff * 5000
+                    }
+                    ?: capList.firstOrNull()
+
+                val started = runCatching {
+                    val cap = VideoCapture()
+                    cap.setVideoCaptureDevice(selected)
+                    if (bestCap != null) {
+                        cap.setVideoCaptureCapability(bestCap)
+                    }
+                    cap.setVideoSink { frame ->
+                        handleRawMapCaptureFrame(frame)
+                    }
+                    cap.start()
+                    mapCapturer = cap
+                    mapActiveDeviceId = selected.descriptor
+                    mapActiveFps = mapConfig.targetFps
+                    true
+                }.getOrDefault(false)
+                mapRunning = started
+            } else {
+                stopMapCameraLocked()
+            }
+        }
+    }
+
+    private fun stopMapCameraLocked() {
+        if (mapRunning) {
+            runCatching { mapCapturer?.stop() }
+            mapRunning = false
+        }
+        runCatching { mapCapturer?.dispose() }
+        mapCapturer = null
+        removeVideoFrame("map_raw")
+        removeVideoFrame("map_local")
+    }
+
+    private fun pickVideoDevice(devices: List<VideoDevice>, wantedId: String): VideoDevice? {
+        if (devices.isEmpty()) return null
+        if (wantedId.isNotBlank() && wantedId != "default") {
+            devices.firstOrNull { dev ->
+                dev.descriptor == wantedId || "cam-0:${dev.name}" == wantedId || dev.name == wantedId
+            }?.let { return it }
+        }
+        return devices.firstOrNull()
+    }
+
+    private fun handleRawMapCaptureFrame(frame: VideoFrame) {
+        val cfg = synchronized(initLock) { mapConfig }
+        val mapSrc = synchronized(initLock) { mapVideoSource } ?: return
+        val i420 = runCatching { frame.buffer.toI420() }.getOrNull() ?: return
+        try {
+            val now = System.currentTimeMillis()
+            if (now - lastMapRawPreviewMs >= LOCAL_PREVIEW_INTERVAL_MS) {
+                lastMapRawPreviewMs = now
+                publishI420Snapshot(
+                    key = "map_raw",
+                    srcW = i420.width,
+                    srcH = i420.height,
+                    yBuf = i420.dataY,
+                    strideY = i420.strideY,
+                    uBuf = i420.dataU,
+                    strideU = i420.strideU,
+                    vBuf = i420.dataV,
+                    strideV = i420.strideV,
+                    nowMs = now,
+                    maxW = 640,
+                    maxH = 360,
+                    rotationDeg = frame.rotation,
+                )
+            }
+
+            val geom = mapWarper.resolveOutputGeometry(
+                rawSrcWidth = i420.width,
+                rawSrcHeight = i420.height,
+                srcRotationDeg = frame.rotation,
+                config = cfg,
+            )
+            val dstBuf = NativeI420Buffer.allocate(geom.width, geom.height)
+            mapWarper.warpI420(
+                srcWidth = i420.width,
+                srcHeight = i420.height,
+                srcY = i420.dataY,
+                srcStrideY = i420.strideY,
+                srcU = i420.dataU,
+                srcStrideU = i420.strideU,
+                srcV = i420.dataV,
+                srcStrideV = i420.strideV,
+                srcRotationDeg = frame.rotation,
+                config = cfg,
+                dstY = dstBuf.dataY,
+                dstStrideY = dstBuf.strideY,
+                dstU = dstBuf.dataU,
+                dstStrideU = dstBuf.strideU,
+                dstV = dstBuf.dataV,
+                dstStrideV = dstBuf.strideV,
+            )
+
+            if (now - lastMapLocalPreviewMs >= LOCAL_PREVIEW_INTERVAL_MS) {
+                lastMapLocalPreviewMs = now
+                publishI420Snapshot(
+                    key = "map_local",
+                    srcW = dstBuf.width,
+                    srcH = dstBuf.height,
+                    yBuf = dstBuf.dataY,
+                    strideY = dstBuf.strideY,
+                    uBuf = dstBuf.dataU,
+                    strideU = dstBuf.strideU,
+                    vBuf = dstBuf.dataV,
+                    strideV = dstBuf.strideV,
+                    nowMs = now,
+                    maxW = 640,
+                    maxH = 360,
+                    rotationDeg = 0,
+                )
+            }
+
+            val outFrame = VideoFrame(dstBuf, 0, frame.timestampNs)
+            try {
+                mapSrc.pushFrame(outFrame)
+            } finally {
+                runCatching { outFrame.release() }
+            }
+        } finally {
+            runCatching { i420.release() }
+        }
+    }
+
     fun release() {
+        setMapCameraRunning(false)
         setLocalCameraRunning(false)
         val snapshot = activeSessions.values.toList()
         for (session in snapshot) {
@@ -184,6 +384,8 @@ class DesktopWebRtcEngine(
             runCatching { localPreviewTrack?.dispose() }
             localPreviewTrack = null
             localPreviewSink = null
+            runCatching { mapVideoSource?.dispose() }
+            mapVideoSource = null
             runCatching { videoSource?.dispose() }
             videoSource = null
             runCatching { customAudioSource?.dispose() }
@@ -251,14 +453,17 @@ class DesktopWebRtcEngine(
                 factory = pcFactory
                 customAudioSource = audioSrc
                 videoSource = camSrc
+                mapVideoSource = CustomVideoSource()
             }.onFailure {
                 runCatching { localPreviewTrack?.dispose() }
+                runCatching { mapVideoSource?.dispose() }
                 runCatching { videoSource?.dispose() }
                 runCatching { customAudioSource?.dispose() }
                 runCatching { factory?.dispose() }
                 runCatching { adm?.dispose() }
                 localPreviewTrack = null
                 localPreviewSink = null
+                mapVideoSource = null
                 videoSource = null
                 customAudioSource = null
                 factory = null
@@ -268,28 +473,69 @@ class DesktopWebRtcEngine(
         }
     }
 
-    private fun publishVideoFrame(peerId: String, frame: VideoFrame, nowMs: Long) {
+    private fun publishVideoFrame(
+        peerId: String,
+        frame: VideoFrame,
+        nowMs: Long,
+        maxW: Int = 320,
+        maxH: Int = 180,
+    ) {
         val i420 = runCatching { frame.buffer.toI420() }.getOrNull() ?: return
         try {
-            val snap = i420ToSnapshot(
-                peerId = peerId,
-                srcWidth = i420.width,
-                srcHeight = i420.height,
+            publishI420Snapshot(
+                key = peerId,
+                srcW = i420.width,
+                srcH = i420.height,
                 yBuf = i420.dataY,
                 strideY = i420.strideY,
                 uBuf = i420.dataU,
                 strideU = i420.strideU,
                 vBuf = i420.dataV,
                 strideV = i420.strideV,
-                timestampMs = nowMs,
-            ) ?: return
-            synchronized(_videoFrames) {
-                val next = HashMap(_videoFrames.value)
-                next[peerId] = snap
-                _videoFrames.value = next
-            }
+                nowMs = nowMs,
+                maxW = maxW,
+                maxH = maxH,
+                rotationDeg = frame.rotation,
+            )
         } finally {
             runCatching { i420.release() }
+        }
+    }
+
+    private fun publishI420Snapshot(
+        key: String,
+        srcW: Int,
+        srcH: Int,
+        yBuf: ByteBuffer,
+        strideY: Int,
+        uBuf: ByteBuffer,
+        strideU: Int,
+        vBuf: ByteBuffer,
+        strideV: Int,
+        nowMs: Long,
+        maxW: Int,
+        maxH: Int,
+        rotationDeg: Int,
+    ) {
+        val snap = i420ToSnapshot(
+            peerId = key,
+            srcWidth = srcW,
+            srcHeight = srcH,
+            yBuf = yBuf,
+            strideY = strideY,
+            uBuf = uBuf,
+            strideU = strideU,
+            vBuf = vBuf,
+            strideV = strideV,
+            timestampMs = nowMs,
+            maxOutWidth = maxW,
+            maxOutHeight = maxH,
+            rotationDeg = rotationDeg,
+        ) ?: return
+        synchronized(_videoFrames) {
+            val next = HashMap(_videoFrames.value)
+            next[key] = snap
+            _videoFrames.value = next
         }
     }
 
@@ -371,6 +617,7 @@ class DesktopWebRtcEngine(
         factory: PeerConnectionFactory,
         sharedAudioSource: CustomAudioSource,
         sharedVideoSource: VideoDeviceSource?,
+        sharedMapVideoSource: CustomVideoSource?,
     ) : RtcPeerSession {
 
         private val closed = AtomicBoolean(false)
@@ -381,6 +628,8 @@ class DesktopWebRtcEngine(
         private var remoteAudioSink: AudioTrackSink? = null
         private var remoteVideoTrack: VideoTrack? = null
         private var remoteVideoSink: VideoTrackSink? = null
+        private var remoteMapVideoTrack: VideoTrack? = null
+        private var remoteMapVideoSink: VideoTrackSink? = null
         private var receiveGain = 1.0f
         private var allowSendAudio = true
         private var allowReceiveAudio = true
@@ -394,9 +643,13 @@ class DesktopWebRtcEngine(
         private val localVideoTrack: VideoTrack? = sharedVideoSource?.let { src ->
             runCatching { factory.createVideoTrack("tabletalk-cam-$peerId", src) }.getOrNull()
         }
+        private val localMapVideoTrack: VideoTrack? = sharedMapVideoSource?.let { src ->
+            runCatching { factory.createVideoTrack("tabletalk-map-$peerId", src) }.getOrNull()
+        }
 
         private val audioSender: RTCRtpSender?
         private val videoSender: RTCRtpSender?
+        private val mapVideoSender: RTCRtpSender?
 
         private val observer = object : PeerConnectionObserver {
             override fun onIceCandidate(candidate: RTCIceCandidate) {
@@ -462,6 +715,10 @@ class DesktopWebRtcEngine(
                 vt.setEnabled(false)
                 peerConnection.addTrack(vt, listOf("tabletalk-voip"))
             }
+            mapVideoSender = localMapVideoTrack?.let { mt ->
+                mt.setEnabled(false)
+                peerConnection.addTrack(mt, listOf("tabletalk-map"))
+            }
             initialized.set(true)
         }
 
@@ -504,6 +761,24 @@ class DesktopWebRtcEngine(
                     enc.maxBitrate = if (videoOn) tier.maxBitrateBps else 0
                     enc.maxFramerate = if (videoOn) tier.maxFps.toDouble() else 0.0
                     enc.scaleResolutionDownBy = tier.scaleDownBy
+                }
+                sender.parameters = params
+            }
+        }
+
+        override fun applyMapVideoProfile(active: Boolean, maxFps: Int, maxBitrateBps: Int) {
+            if (closed.get()) return
+            runCatching { localMapVideoTrack?.setEnabled(active) }
+            val sender = mapVideoSender ?: return
+            runCatching {
+                val params = sender.parameters
+                for (enc in params.encodings) {
+                    enc.active = active
+                    enc.bitratePriority = 1.5
+                    enc.networkPriority = RTCPriorityType.MEDIUM
+                    enc.maxBitrate = if (active) maxBitrateBps else 0
+                    enc.maxFramerate = if (active) maxFps.coerceIn(15, 24).toDouble() else 0.0
+                    enc.scaleResolutionDownBy = 1.0
                 }
                 sender.parameters = params
             }
@@ -577,11 +852,23 @@ class DesktopWebRtcEngine(
                 if (vTrack != null && vSink != null) {
                     runCatching { vTrack.removeSink(vSink) }
                 }
+                val mTrack = remoteMapVideoTrack
+                val mSink = remoteMapVideoSink
+                if (mTrack != null && mSink != null) {
+                    runCatching { mTrack.removeSink(mSink) }
+                }
                 remoteAudioTrack = null
                 remoteAudioSink = null
                 remoteVideoTrack = null
                 remoteVideoSink = null
+                remoteMapVideoTrack = null
+                remoteMapVideoSink = null
             }
+            if (remoteMapVideoTrack == null) {
+                // Handled inside synchronize; remove key outside lock.
+            }
+            removeVideoFrame("map")
+            runCatching { localMapVideoTrack?.dispose() }
             runCatching { localVideoTrack?.dispose() }
             runCatching { localAudioTrack.dispose() }
             runCatching { peerConnection.close() }
@@ -684,26 +971,52 @@ class DesktopWebRtcEngine(
                     }
                 }
             } else if (track is VideoTrack) {
-                synchronized(remoteTrackLock) {
-                    if (closed.get() || remoteVideoTrack === track) return
-                    val prevTrack = remoteVideoTrack
-                    val prevSink = remoteVideoSink
-                    if (prevTrack != null && prevSink != null) {
-                        runCatching { prevTrack.removeSink(prevSink) }
+                val isMapTrack = track.id.orEmpty().startsWith("tabletalk-map-")
+                if (isMapTrack) {
+                    synchronized(remoteTrackLock) {
+                        if (closed.get() || remoteMapVideoTrack === track) return
+                        val prevTrack = remoteMapVideoTrack
+                        val prevSink = remoteMapVideoSink
+                        if (prevTrack != null && prevSink != null) {
+                            runCatching { prevTrack.removeSink(prevSink) }
+                        }
+                        var lastFrameMs = 0L
+                        val sink = VideoTrackSink { frame ->
+                            if (closed.get()) return@VideoTrackSink
+                            val now = System.currentTimeMillis()
+                            if (now - lastFrameMs < 42L) return@VideoTrackSink
+                            lastFrameMs = now
+                            publishVideoFrame("map", frame, now, maxW = 960, maxH = 540)
+                        }
+                        remoteMapVideoTrack = track
+                        remoteMapVideoSink = sink
+                        runCatching {
+                            track.setEnabled(true)
+                            track.addSink(sink)
+                        }
                     }
-                    var lastFrameMs = 0L
-                    val sink = VideoTrackSink { frame ->
-                        if (closed.get()) return@VideoTrackSink
-                        val now = System.currentTimeMillis()
-                        if (now - lastFrameMs < LOCAL_PREVIEW_INTERVAL_MS) return@VideoTrackSink
-                        lastFrameMs = now
-                        publishVideoFrame(peerId, frame, now)
-                    }
-                    remoteVideoTrack = track
-                    remoteVideoSink = sink
-                    runCatching {
-                        track.setEnabled(true)
-                        track.addSink(sink)
+                } else {
+                    synchronized(remoteTrackLock) {
+                        if (closed.get() || remoteVideoTrack === track) return
+                        val prevTrack = remoteVideoTrack
+                        val prevSink = remoteVideoSink
+                        if (prevTrack != null && prevSink != null) {
+                            runCatching { prevTrack.removeSink(prevSink) }
+                        }
+                        var lastFrameMs = 0L
+                        val sink = VideoTrackSink { frame ->
+                            if (closed.get()) return@VideoTrackSink
+                            val now = System.currentTimeMillis()
+                            if (now - lastFrameMs < LOCAL_PREVIEW_INTERVAL_MS) return@VideoTrackSink
+                            lastFrameMs = now
+                            publishVideoFrame(peerId, frame, now)
+                        }
+                        remoteVideoTrack = track
+                        remoteVideoSink = sink
+                        runCatching {
+                            track.setEnabled(true)
+                            track.addSink(sink)
+                        }
                     }
                 }
             }

@@ -29,14 +29,29 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
     private let sharedAudioSource: RTCAudioSource
     private let sharedVideoSource: RTCVideoSource
     private let dummyCapturer: RTCVideoCapturer
+    private let sharedMapVideoSource: RTCVideoSource
+    private let mapDummyCapturer: RTCVideoCapturer
     private let signalQueue = DispatchQueue(label: "com.tabletalk.voip.signal")
     private let cameraQueue = DispatchQueue(label: "com.tabletalk.voip.camera")
+    private let mapCameraQueue = DispatchQueue(label: "com.tabletalk.voip.mapcamera")
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let mapWarper = ApplePerspectiveWarper(useSoftwareRenderer: false)
 
     private let cameraLock = NSLock()
     private var captureSession: AVCaptureSession?
     private var cameraRunning = false
     private var lastLocalPreviewTime: CFTimeInterval = 0
+
+    private var mapCaptureSession: AVCaptureSession?
+    private var mapCaptureDevice: AVCaptureDevice?
+    private var mapVideoDataOutput: AVCaptureVideoDataOutput?
+    private var mapCameraRunning = false
+    private var mapConfig = MapCamCalibrationConfig()
+    private var mapPool: CVPixelBufferPool?
+    private var mapPoolWidth = 0
+    private var mapPoolHeight = 0
+    private var lastMapRawPreviewTime: CFTimeInterval = 0
+    private var lastMapLocalPreviewTime: CFTimeInterval = 0
 
     init(
         popNearEndTx: @escaping (UnsafeMutablePointer<Float>, UInt32) -> UInt32,
@@ -81,6 +96,9 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         let vSource = pcFactory.videoSource()
         self.sharedVideoSource = vSource
         self.dummyCapturer = RTCVideoCapturer(delegate: vSource)
+        let mSource = pcFactory.videoSource()
+        self.sharedMapVideoSource = mSource
+        self.mapDummyCapturer = RTCVideoCapturer(delegate: mSource)
         super.init()
     }
 
@@ -96,6 +114,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
             factory: factory,
             sharedAudioSource: sharedAudioSource,
             sharedVideoSource: sharedVideoSource,
+            sharedMapVideoSource: sharedMapVideoSource,
             signalQueue: signalQueue,
             ciContext: ciContext,
             onPeerAudioLevel: { [weak self] id, db in
@@ -110,7 +129,53 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         )
     }
 
+    func availableCameras() -> [CameraDeviceOption] {
+        #if os(iOS)
+        let deviceTypes: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .builtInUltraWideCamera]
+        #else
+        var deviceTypes: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
+        if #available(macOS 14.0, *) {
+            deviceTypes.append(.external)
+        }
+        #endif
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: deviceTypes,
+            mediaType: .video,
+            position: .unspecified
+        )
+        return discovery.devices.map { dev in
+            let isBack: Bool = (dev.position == .back)
+            return CameraDeviceOption(id: dev.uniqueID, label: dev.localizedName, isBackFacing: isBack)
+        }
+    }
+
+    func updateMapCamConfig(_ config: MapCamCalibrationConfig) {
+        let clamped = config.clamped()
+        cameraLock.lock()
+        let prev = mapConfig
+        mapConfig = clamped
+        let running = mapCameraRunning
+        let activeDev = mapCaptureDevice
+        cameraLock.unlock()
+
+        if running {
+            if prev.cameraId != clamped.cameraId {
+                mapCameraQueue.async { [weak self] in
+                    self?.stopMapCameraLocked()
+                    self?.startMapCameraLocked()
+                }
+            } else if let activeDev {
+                mapCameraQueue.async { [weak self] in
+                    self?.applyMapDeviceControlsLocked(activeDev, config: clamped)
+                }
+            }
+        }
+    }
+
     func setLocalCameraRunning(_ enabled: Bool) {
+        if enabled {
+            setMapCameraRunning(false)
+        }
         cameraQueue.async { [weak self] in
             guard let self else { return }
             self.cameraLock.lock()
@@ -123,6 +188,27 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
                 self.stopCameraLocked()
             } else if !enabled {
                 self.onVideoFrame?("local", nil)
+            }
+        }
+    }
+
+    func setMapCameraRunning(_ enabled: Bool) {
+        if enabled {
+            setLocalCameraRunning(false)
+        }
+        mapCameraQueue.async { [weak self] in
+            guard let self else { return }
+            self.cameraLock.lock()
+            let isRunning = self.mapCameraRunning
+            self.cameraLock.unlock()
+
+            if enabled && !isRunning {
+                self.startMapCameraLocked()
+            } else if !enabled && isRunning {
+                self.stopMapCameraLocked()
+            } else if !enabled {
+                self.onVideoFrame?("map_raw", nil)
+                self.onVideoFrame?("map_local", nil)
             }
         }
     }
@@ -184,6 +270,132 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         onVideoFrame?("local", nil)
     }
 
+    private func startMapCameraLocked() {
+        cameraLock.lock()
+        if mapCameraRunning {
+            cameraLock.unlock()
+            return
+        }
+        let cfg = mapConfig
+        cameraLock.unlock()
+
+        #if os(iOS)
+        let device = AVCaptureDevice(uniqueID: cfg.cameraId)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(for: .video)
+        #else
+        let device = AVCaptureDevice(uniqueID: cfg.cameraId)
+            ?? AVCaptureDevice.default(for: .video)
+        #endif
+        guard let device, let input = try? AVCaptureDeviceInput(device: device) else {
+            return
+        }
+
+        let session = AVCaptureSession()
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.hd1920x1080) {
+            session.sessionPreset = .hd1920x1080
+        } else if session.canSetSessionPreset(.hd1280x720) {
+            session.sessionPreset = .hd1280x720
+        } else if session.canSetSessionPreset(.medium) {
+            session.sessionPreset = .medium
+        }
+        guard session.canAddInput(input) else {
+            session.commitConfiguration()
+            return
+        }
+        session.addInput(input)
+
+        let output = AVCaptureVideoDataOutput()
+        output.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        ]
+        output.alwaysDiscardsLateVideoFrames = true
+        output.setSampleBufferDelegate(self, queue: mapCameraQueue)
+        guard session.canAddOutput(output) else {
+            session.commitConfiguration()
+            return
+        }
+        session.addOutput(output)
+        session.commitConfiguration()
+
+        applyMapDeviceControlsLocked(device, config: cfg)
+
+        cameraLock.lock()
+        mapCaptureSession = session
+        mapCaptureDevice = device
+        mapVideoDataOutput = output
+        mapCameraRunning = true
+        cameraLock.unlock()
+
+        session.startRunning()
+    }
+
+    private func stopMapCameraLocked() {
+        cameraLock.lock()
+        let session = mapCaptureSession
+        mapCaptureSession = nil
+        mapCaptureDevice = nil
+        mapVideoDataOutput = nil
+        mapCameraRunning = false
+        mapPool = nil
+        mapPoolWidth = 0
+        mapPoolHeight = 0
+        cameraLock.unlock()
+
+        session?.stopRunning()
+        onVideoFrame?("map_raw", nil)
+        onVideoFrame?("map_local", nil)
+    }
+
+    private func applyMapDeviceControlsLocked(_ device: AVCaptureDevice, config: MapCamCalibrationConfig) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+
+            let desiredFocus: AVCaptureDevice.FocusMode = config.focusExposureLocked ? .locked : .continuousAutoFocus
+            if device.isFocusModeSupported(desiredFocus) {
+                device.focusMode = desiredFocus
+            }
+            let desiredExposure: AVCaptureDevice.ExposureMode = config.focusExposureLocked ? .locked : .continuousAutoExposure
+            if device.isExposureModeSupported(desiredExposure) {
+                device.exposureMode = desiredExposure
+            }
+
+            let target = Double(config.targetFps)
+            let supportsTarget = device.activeFormat.videoSupportedFrameRateRanges.contains {
+                target >= $0.minFrameRate - 0.1 && target <= $0.maxFrameRate + 0.1
+            }
+            if supportsTarget {
+                let dur = CMTime(value: 1, timescale: CMTimeScale(config.targetFps))
+                device.activeVideoMinFrameDuration = dur
+                device.activeVideoMaxFrameDuration = dur
+            }
+        } catch {
+            // Best-effort hardware camera control.
+        }
+    }
+
+    private func borrowMapOutputPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        if mapPool == nil || mapPoolWidth != width || mapPoolHeight != height {
+            var pool: CVPixelBufferPool?
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+            ]
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+            mapPool = pool
+            mapPoolWidth = width
+            mapPoolHeight = height
+        }
+        guard let mapPool else { return nil }
+        var pb: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, mapPool, &pb)
+        return pb
+    }
+
     func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
@@ -193,6 +405,47 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let seconds = CMTimeGetSeconds(pts)
         let tsNs = seconds.isFinite ? Int64(seconds * 1_000_000_000.0) : Int64(Date().timeIntervalSince1970 * 1_000_000_000.0)
+
+        cameraLock.lock()
+        let isMapOutput = (output === mapVideoDataOutput)
+        let cfg = mapConfig
+        cameraLock.unlock()
+
+        if isMapOutput {
+            let now = CFAbsoluteTimeGetCurrent()
+            let srcImage = CIImage(cvPixelBuffer: pixelBuffer)
+            if now - lastMapRawPreviewTime >= Self.previewIntervalSec {
+                lastMapRawPreviewTime = now
+                if let rawCg = Self.renderThumbnail(pixelBuffer: pixelBuffer, ciContext: ciContext, maxW: 640, maxH: 360) {
+                    onVideoFrame?("map_raw", rawCg)
+                }
+            }
+            if let warped = mapWarper.warpImage(
+                srcImage,
+                cornersNormalized: cfg.corners,
+                targetMaxDim: cfg.targetMaxDim,
+                aspectPreset: cfg.aspectPreset,
+                quarterTurns: cfg.quarterTurns,
+                enhanceMode: .original
+            ) {
+                let outW = max(16, Int(warped.extent.width.rounded()) & ~1)
+                let outH = max(16, Int(warped.extent.height.rounded()) & ~1)
+                if let dstBuffer = borrowMapOutputPixelBuffer(width: outW, height: outH) {
+                    ciContext.render(warped, to: dstBuffer, bounds: CGRect(x: 0, y: 0, width: outW, height: outH), colorSpace: CGColorSpaceCreateDeviceRGB())
+                    let rtcBuf = RTCCVPixelBuffer(pixelBuffer: dstBuffer)
+                    let rtcFrame = RTCVideoFrame(buffer: rtcBuf, rotation: ._0, timeStampNs: tsNs)
+                    sharedMapVideoSource.capturer(mapDummyCapturer, didCapture: rtcFrame)
+
+                    if now - lastMapLocalPreviewTime >= Self.previewIntervalSec {
+                        lastMapLocalPreviewTime = now
+                        if let localCg = Self.renderThumbnail(pixelBuffer: dstBuffer, ciContext: ciContext, maxW: 640, maxH: 360) {
+                            onVideoFrame?("map_local", localCg)
+                        }
+                    }
+                }
+            }
+            return
+        }
 
         let rtcBuf = RTCCVPixelBuffer(pixelBuffer: pixelBuffer)
         let rtcFrame = RTCVideoFrame(buffer: rtcBuf, rotation: ._0, timeStampNs: tsNs)
@@ -207,21 +460,21 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         }
     }
 
-    static func renderThumbnail(pixelBuffer: CVPixelBuffer, ciContext: CIContext) -> CGImage? {
+    static func renderThumbnail(pixelBuffer: CVPixelBuffer, ciContext: CIContext, maxW: Double = 320.0, maxH: Double = 180.0) -> CGImage? {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let w = ciImage.extent.width
         let h = ciImage.extent.height
         guard w >= 2, h >= 2 else { return nil }
-        let scale = min(1.0, min(320.0 / w, 180.0 / h))
+        let scale = min(1.0, min(maxW / w, maxH / h))
         let scaled = scale < 0.99 ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciImage
         return ciContext.createCGImage(scaled, from: scaled.extent)
     }
 
-    static func renderThumbnail(i420: any RTCI420BufferProtocol) -> CGImage? {
+    static func renderThumbnail(i420: any RTCI420BufferProtocol, maxW: Double = 320.0, maxH: Double = 180.0) -> CGImage? {
         let srcW = Int(i420.width)
         let srcH = Int(i420.height)
         guard srcW >= 2, srcH >= 2 else { return nil }
-        let scale = min(1.0, min(320.0 / Double(srcW), 180.0 / Double(srcH)))
+        let scale = min(1.0, min(maxW / Double(srcW), maxH / Double(srcH)))
         let outW = max(16, Int((Double(srcW) * scale).rounded()))
         let outH = max(16, Int((Double(srcH) * scale).rounded()))
         var rgba = [UInt8](repeating: 255, count: outW * outH * 4)
@@ -274,6 +527,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
     }
 
     deinit {
+        stopMapCameraLocked()
         stopCameraLocked()
         #if os(iOS)
         _ = audioDevice.terminateDevice()
@@ -283,11 +537,15 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
 
 private final class AppleVideoFrameRenderer: NSObject, RTCVideoRenderer {
     private let ciContext: CIContext
+    private let maxW: Double
+    private let maxH: Double
     private let onImage: (CGImage) -> Void
     private var lastRenderTime: CFTimeInterval = 0
 
-    init(ciContext: CIContext, onImage: @escaping (CGImage) -> Void) {
+    init(ciContext: CIContext, maxW: Double = 320.0, maxH: Double = 180.0, onImage: @escaping (CGImage) -> Void) {
         self.ciContext = ciContext
+        self.maxW = maxW
+        self.maxH = maxH
         self.onImage = onImage
         super.init()
     }
@@ -297,16 +555,16 @@ private final class AppleVideoFrameRenderer: NSObject, RTCVideoRenderer {
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let frame else { return }
         let now = CFAbsoluteTimeGetCurrent()
-        if now - lastRenderTime < 0.066 { return }
+        if now - lastRenderTime < 0.042 { return }
         lastRenderTime = now
 
         if let cvBuf = frame.buffer as? RTCCVPixelBuffer {
-            if let cg = AppleWebRtcEngine.renderThumbnail(pixelBuffer: cvBuf.pixelBuffer, ciContext: ciContext) {
+            if let cg = AppleWebRtcEngine.renderThumbnail(pixelBuffer: cvBuf.pixelBuffer, ciContext: ciContext, maxW: maxW, maxH: maxH) {
                 onImage(cg)
             }
         } else {
             let i420 = frame.buffer.toI420()
-            if let cg = AppleWebRtcEngine.renderThumbnail(i420: i420) {
+            if let cg = AppleWebRtcEngine.renderThumbnail(i420: i420, maxW: maxW, maxH: maxH) {
                 onImage(cg)
             }
         }
@@ -325,10 +583,13 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     private var peerConnection: RTCPeerConnection?
     private let localAudioTrack: RTCAudioTrack
     private let localVideoTrack: RTCVideoTrack
+    private let localMapVideoTrack: RTCVideoTrack
     private var audioSender: RTCRtpSender?
     private var videoSender: RTCRtpSender?
+    private var mapVideoSender: RTCRtpSender?
     private var remoteAudioTrack: RTCAudioTrack?
     private var remoteVideoTrack: RTCAudioTrackOrVideoTrackHolder?
+    private var remoteMapVideoTrack: RTCAudioTrackOrVideoTrackHolder?
     private var remoteAudioReceiver: RTCRtpReceiver?
     private var prevPacketsLost: Int64 = -1
 
@@ -356,6 +617,7 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         factory: RTCPeerConnectionFactory,
         sharedAudioSource: RTCAudioSource,
         sharedVideoSource: RTCVideoSource,
+        sharedMapVideoSource: RTCVideoSource,
         signalQueue: DispatchQueue,
         ciContext: CIContext,
         onPeerAudioLevel: @escaping (String, Float) -> Void,
@@ -372,6 +634,8 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         self.localAudioTrack = factory.audioTrack(with: sharedAudioSource, trackId: "tabletalk-mic-\(peerId)")
         self.localVideoTrack = factory.videoTrack(with: sharedVideoSource, trackId: "tabletalk-cam-\(peerId)")
         self.localVideoTrack.isEnabled = false
+        self.localMapVideoTrack = factory.videoTrack(with: sharedMapVideoSource, trackId: "tabletalk-map-\(peerId)")
+        self.localMapVideoTrack.isEnabled = false
         super.init()
 
         let rtcServers: [RTCIceServer] = iceServers.compactMap { spec in
@@ -389,6 +653,7 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         self.audioSender = pc?.add(localAudioTrack, streamIds: ["tabletalk-voip"])
         applyAudioFirstPriority()
         self.videoSender = pc?.add(localVideoTrack, streamIds: ["tabletalk-voip"])
+        self.mapVideoSender = pc?.add(localMapVideoTrack, streamIds: ["tabletalk-map"])
 
         lock.lock()
         initialized = true
@@ -444,6 +709,29 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
             enc.maxBitrateBps = NSNumber(value: videoOn ? tier.maxBitrateBps : 0)
             enc.maxFramerate = NSNumber(value: videoOn ? tier.maxFps : 0)
             enc.scaleResolutionDownBy = NSNumber(value: tier.scaleDownBy)
+        }
+        sender.parameters = params
+    }
+
+    func applyMapVideoProfile(active: Bool, maxFps: Int, maxBitrateBps: Int) {
+        lock.lock()
+        let isClosed = closed
+        let sender = mapVideoSender
+        lock.unlock()
+        if isClosed { return }
+
+        localMapVideoTrack.isEnabled = active
+        guard let sender else { return }
+
+        let clampedFps = max(15, min(24, maxFps))
+        let params = sender.parameters
+        for enc in params.encodings {
+            enc.isActive = active
+            enc.bitratePriority = 1.5
+            enc.networkPriority = .medium
+            enc.maxBitrateBps = NSNumber(value: active ? maxBitrateBps : 0)
+            enc.maxFramerate = NSNumber(value: active ? clampedFps : 0)
+            enc.scaleResolutionDownBy = NSNumber(value: 1.0)
         }
         sender.parameters = params
     }
@@ -565,6 +853,8 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         peerConnection = nil
         let vHolder = remoteVideoTrack
         remoteVideoTrack = nil
+        let mHolder = remoteMapVideoTrack
+        remoteMapVideoTrack = nil
         remoteAudioTrack = nil
         remoteAudioReceiver = nil
         lock.unlock()
@@ -572,7 +862,11 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         if let vHolder {
             vHolder.track.remove(vHolder.renderer)
         }
+        if let mHolder {
+            mHolder.track.remove(mHolder.renderer)
+        }
         onVideoFrame(peerId, nil)
+        onVideoFrame("map", nil)
         timer?.cancel()
         pc?.close()
     }
@@ -692,6 +986,30 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
     }
 
     private func attachRemoteVideoTrack(_ track: RTCVideoTrack) {
+        let isMapTrack = track.trackId.hasPrefix("tabletalk-map-")
+        if isMapTrack {
+            lock.lock()
+            if closed || remoteMapVideoTrack?.track === track {
+                lock.unlock()
+                return
+            }
+            let oldHolder = remoteMapVideoTrack
+            let renderer = AppleVideoFrameRenderer(ciContext: ciContext, maxW: 960.0, maxH: 540.0) { [weak self] img in
+                guard let self else { return }
+                self.onVideoFrame("map", img)
+            }
+            let holder = RTCAudioTrackOrVideoTrackHolder(track: track, renderer: renderer)
+            remoteMapVideoTrack = holder
+            lock.unlock()
+
+            if let oldHolder {
+                oldHolder.track.remove(oldHolder.renderer)
+            }
+            track.isEnabled = true
+            track.add(renderer)
+            return
+        }
+
         lock.lock()
         if closed || remoteVideoTrack?.track === track {
             lock.unlock()

@@ -216,11 +216,15 @@ fun i420ToSnapshot(
     timestampMs: Long = System.currentTimeMillis(),
     maxOutWidth: Int = 320,
     maxOutHeight: Int = 180,
+    rotationDeg: Int = 0,
 ): VideoFrameSnapshot? {
     if (srcWidth < 2 || srcHeight < 2) return null
-    val scale = min(maxOutWidth.toFloat() / srcWidth, maxOutHeight.toFloat() / srcHeight).coerceAtMost(1.0f)
-    val outW = max(16, (srcWidth * scale).roundToInt())
-    val outH = max(16, (srcHeight * scale).roundToInt())
+    val normRot = ((rotationDeg % 360) + 360) % 360
+    val dispW = if (normRot == 90 || normRot == 270) srcHeight else srcWidth
+    val dispH = if (normRot == 90 || normRot == 270) srcWidth else srcHeight
+    val scale = min(maxOutWidth.toFloat() / dispW, maxOutHeight.toFloat() / dispH).coerceAtMost(1.0f)
+    val outW = max(16, (dispW * scale).roundToInt())
+    val outH = max(16, (dispH * scale).roundToInt())
     val pixels = IntArray(outW * outH)
 
     val yCap = yBuf.limit()
@@ -228,16 +232,33 @@ fun i420ToSnapshot(
     val vCap = vBuf.limit()
 
     for (dy in 0 until outH) {
-        val sy = (dy * srcHeight) / outH
-        val yRow = sy * strideY
-        val uvRowU = (sy shr 1) * strideU
-        val uvRowV = (sy shr 1) * strideV
+        val uy = (dy * dispH) / outH
         val outRow = dy * outW
         for (dx in 0 until outW) {
-            val sx = (dx * srcWidth) / outW
-            val yIdx = yRow + sx
-            val uIdx = uvRowU + (sx shr 1)
-            val vIdx = uvRowV + (sx shr 1)
+            val ux = (dx * dispW) / outW
+            val sx: Int
+            val sy: Int
+            when (normRot) {
+                90 -> {
+                    sx = uy.coerceIn(0, srcWidth - 1)
+                    sy = (srcHeight - 1 - ux).coerceIn(0, srcHeight - 1)
+                }
+                180 -> {
+                    sx = (srcWidth - 1 - ux).coerceIn(0, srcWidth - 1)
+                    sy = (srcHeight - 1 - uy).coerceIn(0, srcHeight - 1)
+                }
+                270 -> {
+                    sx = (srcWidth - 1 - uy).coerceIn(0, srcWidth - 1)
+                    sy = ux.coerceIn(0, srcHeight - 1)
+                }
+                else -> {
+                    sx = ux.coerceIn(0, srcWidth - 1)
+                    sy = uy.coerceIn(0, srcHeight - 1)
+                }
+            }
+            val yIdx = sy * strideY + sx
+            val uIdx = (sy shr 1) * strideU + (sx shr 1)
+            val vIdx = (sy shr 1) * strideV + (sx shr 1)
             if (yIdx >= yCap || uIdx >= uCap || vIdx >= vCap) continue
 
             val yVal = (yBuf.get(yIdx).toInt() and 0xFF) - 16

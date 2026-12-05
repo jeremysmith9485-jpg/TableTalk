@@ -2,6 +2,7 @@ package com.tabletalk.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tabletalk.app.model.CaptureSource
+import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.TableToneViewModel
 import com.tabletalk.app.ui.theme.TableTalkTheme
@@ -42,6 +44,10 @@ class MainActivity : ComponentActivity() {
             val sharedTable by vm.sharedTable.collectAsState()
             val voipState by vm.voipState.collectAsState()
             val videoFrames by vm.videoFrames.collectAsState()
+            val availableCameras by vm.availableCameras.collectAsState()
+            val mapCamConfig by vm.mapCamConfig.collectAsState()
+            val mapCamPresets by vm.mapCamPresets.collectAsState()
+            val calibratingMapCam by vm.calibratingMapCam.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -106,11 +112,34 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(settings.keepScreenOn, telemetry.isRunning) {
-                if (settings.keepScreenOn && telemetry.isRunning) {
+            LaunchedEffect(
+                settings.keepScreenOn,
+                telemetry.isRunning,
+                voipState.localRole,
+                mapCamConfig.dimScreenWhenDedicated,
+                mapCamConfig.lockLandscape,
+                calibratingMapCam,
+            ) {
+                val isDedicatedMapCam = voipState.localRole == PeerRole.MAP_CAM
+                if (isDedicatedMapCam || (settings.keepScreenOn && telemetry.isRunning)) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                val lp = window.attributes
+                val desiredBrightness = if (isDedicatedMapCam && mapCamConfig.dimScreenWhenDedicated && !calibratingMapCam) {
+                    0.08f
+                } else {
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+                if (lp.screenBrightness != desiredBrightness) {
+                    lp.screenBrightness = desiredBrightness
+                    window.attributes = lp
+                }
+                requestedOrientation = if (isDedicatedMapCam && mapCamConfig.lockLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
             }
 
@@ -180,7 +209,18 @@ class MainActivity : ComponentActivity() {
                     onToggleAudioOnlySaver = vm::setAudioOnlySaver,
                     onSetPeerVolume = vm::setPeerVolume,
                     onTogglePeerLocalMute = vm::togglePeerLocalMute,
-                    onToggleMapCamRole = vm::toggleMapCamRole,
+                    onToggleMapCamRole = {
+                        if (voipState.localRole == PeerRole.MAP_CAM) {
+                            vm.toggleMapCamRole()
+                        } else {
+                            runWithPermissions(needsMic = false, needsCamera = true) { vm.toggleMapCamRole() }
+                        }
+                    },
+                    onJoinAsDedicatedMapCam = { code ->
+                        runWithPermissions(needsMic = false, needsCamera = true) {
+                            vm.joinAsDedicatedMapCam(code)
+                        }
+                    },
                     videoFrames = videoFrames,
                     onToggleLocalCamera = {
                         val turningOn = !voipState.localCameraEnabled
@@ -190,6 +230,27 @@ class MainActivity : ComponentActivity() {
                             vm.toggleLocalCamera()
                         }
                     },
+                    availableCameras = availableCameras,
+                    mapCamConfig = mapCamConfig,
+                    mapCamPresets = mapCamPresets,
+                    calibratingMapCam = calibratingMapCam,
+                    onSetCalibratingMapCam = { open ->
+                        if (open) {
+                            runWithPermissions(needsMic = false, needsCamera = true) { vm.setCalibratingMapCam(true) }
+                        } else {
+                            vm.setCalibratingMapCam(false)
+                        }
+                    },
+                    onToggleMapCamSharing = {
+                        if (voipState.mapCamStreaming) {
+                            vm.toggleMapCamSharing()
+                        } else {
+                            runWithPermissions(needsMic = false, needsCamera = true) { vm.toggleMapCamSharing() }
+                        }
+                    },
+                    onUpdateMapCamConfig = vm::updateMapCamConfig,
+                    onSaveMapCamPreset = vm::saveMapCamPreset,
+                    onSelectMapCamera = vm::selectMapCamera,
                     frameToImageBitmap = { snap ->
                         if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                             Bitmap.createBitmap(snap.argbPixels, snap.width, snap.height, Bitmap.Config.ARGB_8888)

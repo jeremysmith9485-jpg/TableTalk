@@ -10,6 +10,8 @@ import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipAecMode
+import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.app.vision.MapCamPresetCodec
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.audio.DesktopDriverBackend
 import java.util.prefs.Preferences
@@ -131,5 +133,12 @@ class DesktopPreferences(
         prefs.put("desktopInputId", cfg.selectedInputId)
         prefs.put("desktopOutputId", cfg.selectedOutputId)
         prefs.putBoolean("linuxVirtualMicEnabled", cfg.linuxVirtualMicEnabled)
+    }
+
+    fun loadMapCamPresets(): Map<String, MapCamCalibrationConfig> =
+        MapCamPresetCodec.decodePresets(prefs.get("mapCamPresetsJson", null))
+
+    fun saveMapCamPresets(presets: Map<String, MapCamCalibrationConfig>) {
+        prefs.put("mapCamPresetsJson", MapCamPresetCodec.encodePresets(presets))
     }
 }

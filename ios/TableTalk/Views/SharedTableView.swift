@@ -89,6 +89,19 @@ struct SharedTableView: View {
                 }
                 .buttonStyle(.bordered)
             }
+
+            Button {
+                viewModel.joinAsDedicatedMapCam()
+            } label: {
+                Label("Join as Dedicated Map Cam", systemImage: "camera.viewfinder")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.joinRoomCode.trimmingCharacters(in: .whitespacesAndNewlines).count != 4)
+
+            Text("Tripod mode: joins audio-muted, dims screen, and streams cropped & keystoned 1080p overhead map.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding()
         .background(Color.ttCardBackground)
@@ -146,6 +159,39 @@ struct SharedTableView: View {
 
             if viewModel.voipState.inVoiceCall {
                 CallVideoStrip(viewModel: viewModel)
+            }
+
+            let showMapSection = viewModel.voipState.localRole == .mapCam ||
+                viewModel.voipState.mapCamStreaming ||
+                room.mapCamPeerId != nil ||
+                viewModel.videoFrames["map"] != nil ||
+                viewModel.calibratingMapCam
+
+            if showMapSection {
+                MapCamFeedCard(viewModel: viewModel)
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        viewModel.setCalibratingMapCam(true)
+                    } label: {
+                        Label("Calibrate Map Cam", systemImage: "crop")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        viewModel.toggleMapCamSharing()
+                    } label: {
+                        Text("Share Overhead Map")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.caption.weight(.semibold))
+            }
+
+            if viewModel.calibratingMapCam {
+                MapCamCalibrationView(viewModel: viewModel)
             }
 
             VStack(alignment: .leading, spacing: 6) {

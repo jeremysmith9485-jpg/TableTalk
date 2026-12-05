@@ -75,9 +75,13 @@ import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.QrCodeGenerator
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.components.CallVideoStrip
+import com.tabletalk.app.ui.components.MapCamCalibrationOverlay
+import com.tabletalk.app.ui.components.MapCamFeedCard
 import com.tabletalk.app.ui.components.SegmentedSelector
 import com.tabletalk.app.ui.components.TableToneCard
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
+import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.MapCamCalibrationConfig
 import kotlin.math.roundToInt
 
 private enum class TableModeTab(val label: String) {
@@ -110,8 +114,18 @@ fun SharedTableSection(
     onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
     onTogglePeerLocalMute: (String) -> Unit = {},
     onToggleMapCamRole: () -> Unit = {},
+    onJoinAsDedicatedMapCam: (String) -> Unit = {},
     videoFrames: Map<String, VideoFrameSnapshot> = emptyMap(),
     onToggleLocalCamera: () -> Unit = {},
+    availableCameras: List<CameraDeviceOption> = emptyList(),
+    mapCamConfig: MapCamCalibrationConfig = MapCamCalibrationConfig(),
+    mapCamPresets: Map<String, MapCamCalibrationConfig> = emptyMap(),
+    calibratingMapCam: Boolean = false,
+    onSetCalibratingMapCam: (Boolean) -> Unit = {},
+    onToggleMapCamSharing: () -> Unit = {},
+    onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit = {},
+    onSaveMapCamPreset: () -> Unit = {},
+    onSelectMapCamera: (String) -> Unit = {},
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -278,6 +292,34 @@ fun SharedTableSection(
                         "Connect Headphones to Table"
                     },
                     fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (selectedTab == TableModeTab.JOIN) {
+                OutlinedButton(
+                    onClick = { onJoinAsDedicatedMapCam(roomCodeInput) },
+                    enabled = roomCodeInput.length == 4,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Join as Dedicated Map Cam",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = "Tripod mode: joins audio-muted, dims screen, locks landscape, streams cropped & keystoned 1080p tabletop view.",
+                    fontSize = 11.sp,
+                    color = palette.textSecondary,
                 )
             }
 
@@ -702,6 +744,63 @@ fun SharedTableSection(
                     frameToImageBitmap = frameToImageBitmap,
                     onToggleLocalCamera = onToggleLocalCamera,
                     onToggleAudioOnlySaver = onToggleAudioOnlySaver,
+                )
+            }
+
+            val showMapSection = voipState.localRole == PeerRole.MAP_CAM ||
+                voipState.mapCamStreaming ||
+                activeRoom.mapCamPeerId != null ||
+                videoFrames.containsKey("map") ||
+                calibratingMapCam
+
+            if (showMapSection) {
+                MapCamFeedCard(
+                    voipState = voipState,
+                    config = mapCamConfig,
+                    calibrating = calibratingMapCam,
+                    videoFrames = videoFrames,
+                    frameToImageBitmap = frameToImageBitmap,
+                    onSetCalibrating = onSetCalibratingMapCam,
+                    onToggleMapCamSharing = onToggleMapCamSharing,
+                    onUpdateConfig = onUpdateMapCamConfig,
+                    onLeaveDedicatedMapCam = onToggleMapCamRole,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onSetCalibratingMapCam(true) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Calibrate Map Cam", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onToggleMapCamSharing,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Share Overhead Map", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            if (calibratingMapCam) {
+                MapCamCalibrationOverlay(
+                    config = mapCamConfig,
+                    availableCameras = availableCameras,
+                    savedPresetKeys = mapCamPresets.keys,
+                    rawSnapshot = videoFrames["map_raw"],
+                    deskewedSnapshot = videoFrames["map_local"],
+                    frameToImageBitmap = frameToImageBitmap,
+                    onUpdateConfig = onUpdateMapCamConfig,
+                    onSelectCamera = onSelectMapCamera,
+                    onSavePreset = onSaveMapCamPreset,
+                    onDone = { onSetCalibratingMapCam(false) },
                 )
             }
 

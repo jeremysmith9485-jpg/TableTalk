@@ -89,6 +89,7 @@ data class VoipMeshUiState(
     val localVideoActive: Boolean = false,
     val videoTier: VideoQualityTier = VideoQualityTier.HD_720P,
     val videoTierReason: String = "Nominal",
+    val mapCamStreaming: Boolean = false,
     val permissions: RoomPermissions = RoomPermissions(),
     val mapCamPeerId: String? = null,
     val activeSpeakerPeerId: String? = null,

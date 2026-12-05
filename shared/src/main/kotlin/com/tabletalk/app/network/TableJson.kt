@@ -46,6 +46,16 @@ class TableJsonObj {
         }
     }
 
+    fun optDouble(key: String, default: Double = 0.0): Double {
+        return when (val v = map[key]) {
+            is Number -> v.toDouble()
+            is String -> v.toDoubleOrNull() ?: default
+            else -> default
+        }
+    }
+
+    fun keys(): Set<String> = map.keys
+
     fun optObj(key: String): TableJsonObj? = map[key] as? TableJsonObj
 
     fun optArr(key: String): TableJsonArr? = map[key] as? TableJsonArr

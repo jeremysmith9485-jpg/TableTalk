@@ -14,6 +14,8 @@ import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipAecMode
+import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.app.vision.MapCamPresetCodec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -202,6 +204,13 @@ class TableTonePreferences(context: Context) {
         prefs.edit().putString(KEY_LOOPBACK_HISTORY, arr.toString()).apply()
     }
 
+    fun loadMapCamPresets(): Map<String, MapCamCalibrationConfig> =
+        MapCamPresetCodec.decodePresets(prefs.getString(KEY_MAP_CAM_PRESETS, null))
+
+    fun saveMapCamPresets(presets: Map<String, MapCamCalibrationConfig>) {
+        prefs.edit().putString(KEY_MAP_CAM_PRESETS, MapCamPresetCodec.encodePresets(presets)).apply()
+    }
+
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
         if (raw.isNullOrBlank()) return fallback
         return enumValues<T>().firstOrNull { it.name == raw } ?: fallback
@@ -211,6 +220,7 @@ class TableTonePreferences(context: Context) {
         private const val PREFS_NAME = "tabletone_prefs"
         private const val KEY_DSP_SETTINGS = "tabletone_dsp_settings_v1"
         private const val KEY_LOOPBACK_HISTORY = "tabletone_loopback_history_v1"
+        private const val KEY_MAP_CAM_PRESETS = "tabletone_map_cam_presets_v1"
         private const val MAX_LOOPBACK_HISTORY = 5
     }
 }

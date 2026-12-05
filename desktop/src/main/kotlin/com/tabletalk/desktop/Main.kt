@@ -102,6 +102,10 @@ fun main() {
             val sharedTable by vm.sharedTable.collectAsState()
             val voipState by vm.voipState.collectAsState()
             val videoFrames by vm.videoFrames.collectAsState()
+            val availableCameras by vm.availableCameras.collectAsState()
+            val mapCamConfig by vm.mapCamConfig.collectAsState()
+            val mapCamPresets by vm.mapCamPresets.collectAsState()
+            val calibratingMapCam by vm.calibratingMapCam.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -216,8 +220,18 @@ fun main() {
                             onSetPeerVolume = vm::setPeerVolume,
                             onTogglePeerLocalMute = vm::togglePeerLocalMute,
                             onToggleMapCamRole = vm::toggleMapCamRole,
+                            onJoinAsDedicatedMapCam = vm::joinAsDedicatedMapCam,
                             videoFrames = videoFrames,
                             onToggleLocalCamera = vm::toggleLocalCamera,
+                            availableCameras = availableCameras,
+                            mapCamConfig = mapCamConfig,
+                            mapCamPresets = mapCamPresets,
+                            calibratingMapCam = calibratingMapCam,
+                            onSetCalibratingMapCam = vm::setCalibratingMapCam,
+                            onToggleMapCamSharing = vm::toggleMapCamSharing,
+                            onUpdateMapCamConfig = vm::updateMapCamConfig,
+                            onSaveMapCamPreset = vm::saveMapCamPreset,
+                            onSelectMapCamera = vm::selectMapCamera,
                             frameToImageBitmap = { snap ->
                                 if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                                     BufferedImage(snap.width, snap.height, BufferedImage.TYPE_INT_ARGB).apply {

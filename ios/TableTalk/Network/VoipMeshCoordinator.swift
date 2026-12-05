@@ -29,6 +29,7 @@ protocol RtcPeerSessionListener: AnyObject {
 protocol RtcPeerSession: AnyObject {
     func configureMedia(sendAudio: Bool, receiveAudio: Bool, sendVideo: Bool)
     func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool)
+    func applyMapVideoProfile(active: Bool, maxFps: Int, maxBitrateBps: Int)
     func createOffer() -> SessionDescription?
     func createAnswer() -> SessionDescription?
     func setLocalDescription(_ sdp: SessionDescription)
@@ -42,6 +43,7 @@ protocol RtcPeerSession: AnyObject {
 
 extension RtcPeerSession {
     func applyVideoEncodingProfile(tier: VideoQualityTier, active: Bool) {}
+    func applyMapVideoProfile(active: Bool, maxFps: Int, maxBitrateBps: Int) {}
 }
 
 protocol RtcPeerEngineFactory: AnyObject {
@@ -124,6 +126,8 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     private var localMicMuted = false
     private var audioOnlySaver = false
     private var localCameraEnabled = false
+    private var mapCamSharing = false
+    private var mapTargetFps = 20
     private let adaptiveVideo = AdaptiveVideoController()
 
     init(signaling: VoipSignalingTransport, engineFactory: RtcPeerEngineFactory) {
@@ -158,19 +162,18 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     func leaveVoiceCall() {
         lock.lock()
         inVoiceCall = false
-        if localRole != .mapCam {
-            closeAllSessionsLocked()
-        } else {
-            _ = reconcileSessionsLocked()
-        }
+        let toNegotiate = reconcileSessionsLocked()
         let shouldPublish = currentRoom != nil
         let micMuted = localMicMuted || localRole == .mapCam
-        let videoOn = localRole == .mapCam
+        let videoOn = (localRole == .mapCam) || mapCamSharing
         emitStateLocked()
         lock.unlock()
 
         if shouldPublish {
             signaling.sendParticipantVoiceState(voipJoined: false, audioMuted: micMuted, videoEnabled: videoOn)
+        }
+        for peerId in toNegotiate {
+            initiateOffer(peerId: peerId)
         }
     }
 
@@ -224,6 +227,38 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         if hasRoom {
             signaling.sendParticipantVoiceState(voipJoined: joined, audioMuted: muted, videoEnabled: videoOn)
         }
+    }
+
+    func setMapCamSharing(_ enabled: Bool, targetFps: Int? = nil) {
+        lock.lock()
+        mapCamSharing = enabled
+        if let targetFps {
+            mapTargetFps = max(15, min(24, targetFps))
+        }
+        let toNegotiate = reconcileSessionsLocked()
+        updateMediaConfigsLocked()
+        let hasRoom = currentRoom != nil
+        let joined = inVoiceCall && localRole != .mapCam
+        let muted = localMicMuted || localRole == .mapCam
+        let videoOn = (localRole == .mapCam) || mapCamSharing ||
+            (inVoiceCall && localCameraEnabled && !audioOnlySaver && adaptiveVideo.currentDecision().videoActive)
+        emitStateLocked()
+        lock.unlock()
+
+        if hasRoom {
+            signaling.sendParticipantVoiceState(voipJoined: joined, audioMuted: muted, videoEnabled: videoOn)
+        }
+        for peerId in toNegotiate {
+            initiateOffer(peerId: peerId)
+        }
+    }
+
+    func setMapTargetFps(_ targetFps: Int) {
+        lock.lock()
+        mapTargetFps = max(15, min(24, targetFps))
+        updateMediaConfigsLocked()
+        emitStateLocked()
+        lock.unlock()
     }
 
     @discardableResult
@@ -475,19 +510,27 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
     }
 
     private func reconcileSessionsLocked() -> [String] {
-        guard let room = currentRoom, let myId = localPeerId, (inVoiceCall || localRole == .mapCam) else {
+        guard let room = currentRoom, let myId = localPeerId else {
             closeAllSessionsLocked()
             return []
         }
 
+        let publishingMap = (localRole == .mapCam) || mapCamSharing
         var desired: [SharedTableParticipant] = []
-        var voiceUsed = 0
-        for p in room.participants where p.id != myId {
-            if p.peerRole == .mapCam {
-                desired.append(p)
-            } else if voiceUsed < Self.maxRemoteVoicePeers {
-                desired.append(p)
-                voiceUsed += 1
+        if !inVoiceCall && !publishingMap {
+            if let camId = room.mapCamPeerId, camId != myId,
+               let camParticipant = room.participants.first(where: { $0.id == camId }) {
+                desired.append(camParticipant)
+            }
+        } else {
+            var voiceUsed = 0
+            for p in room.participants where p.id != myId {
+                if p.peerRole == .mapCam {
+                    desired.append(p)
+                } else if voiceUsed < Self.maxRemoteVoicePeers {
+                    desired.append(p)
+                    voiceUsed += 1
+                }
             }
         }
 
@@ -514,8 +557,13 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
 
     private func ensureSessionForSignalLocked(fromPeerId: String) -> PeerSlot? {
         if let existing = peerSlots[fromPeerId] { return existing }
-        guard let room = currentRoom, (inVoiceCall || localRole == .mapCam),
+        guard let room = currentRoom,
               let participant = room.participants.first(where: { $0.id == fromPeerId }) else {
+            return nil
+        }
+        let publishingMap = (localRole == .mapCam) || mapCamSharing
+        let receiveOnlyMap = !inVoiceCall && !publishingMap && participant.peerRole == .mapCam
+        guard inVoiceCall || publishingMap || receiveOnlyMap else {
             return nil
         }
         if participant.peerRole != .mapCam {
@@ -553,12 +601,14 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
         let decision = adaptiveVideo.currentDecision()
         let sendAudio = !localMap && !remoteMap && inVoiceCall && !localMicMuted
         let receiveAudio = !localMap && !remoteMap && inVoiceCall
-        let sendVideo = localMap || (inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive)
+        let sendFaceVideo = !localMap && inVoiceCall && localCameraEnabled && !audioOnlySaver && decision.videoActive
+        let sendMapVideo = (localMap || mapCamSharing) && !remoteMap
         slot.sendAudio = sendAudio
         slot.receiveAudio = receiveAudio
-        slot.sendVideo = sendVideo
-        slot.session.configureMedia(sendAudio: sendAudio, receiveAudio: receiveAudio, sendVideo: sendVideo)
-        slot.session.applyVideoEncodingProfile(tier: decision.tier, active: sendVideo)
+        slot.sendVideo = sendFaceVideo || sendMapVideo
+        slot.session.configureMedia(sendAudio: sendAudio, receiveAudio: receiveAudio, sendVideo: sendFaceVideo)
+        slot.session.applyVideoEncodingProfile(tier: decision.tier, active: sendFaceVideo)
+        slot.session.applyMapVideoProfile(active: sendMapVideo, maxFps: mapTargetFps, maxBitrateBps: 2_000_000)
         slot.session.setReceiveAudioGain((slot.localMuted || !receiveAudio) ? 0.0 : slot.volumeGain)
     }
 
@@ -611,6 +661,7 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener {
             localVideoActive: effectiveVideoActive,
             videoTier: decision.tier,
             videoTierReason: decision.reason,
+            mapCamStreaming: (localRole == .mapCam) || mapCamSharing,
             permissions: currentRoom?.permissions ?? RoomPermissions(),
             mapCamPeerId: currentRoom?.mapCamPeerId,
             activeSpeakerPeerId: loudestId,

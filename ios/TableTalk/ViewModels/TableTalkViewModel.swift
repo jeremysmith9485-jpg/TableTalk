@@ -31,6 +31,14 @@ final class TableTalkViewModel: ObservableObject {
     let voipCoordinator: VoipMeshCoordinator
     @Published private(set) var voipState = VoipMeshUiState()
     @Published private(set) var videoFrames: [String: CGImage] = [:]
+    @Published private(set) var availableCameras: [CameraDeviceOption] = []
+    @Published private(set) var mapCamPresets: [String: MapCamCalibrationConfig] = MapCamPresetStore.loadPresets()
+    @Published var mapCamConfig: MapCamCalibrationConfig = MapCamPresetStore.loadPresets().values.first ?? MapCamCalibrationConfig()
+    @Published var calibratingMapCam: Bool = false
+
+    #if os(iOS)
+    private var previousBrightnessBeforeMapCam: CGFloat? = nil
+    #endif
 
     private let settingsKey = "tabletalk_ios_dsp_settings_v1"
     private var telemetryTimer: Timer?
@@ -98,7 +106,9 @@ final class TableTalkViewModel: ObservableObject {
         coordinator.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] next in
-                self?.voipState = next
+                guard let self else { return }
+                self.voipState = next
+                self.updateDedicatedScreenBehavior(state: next, cfg: self.mapCamConfig, calibrating: self.calibratingMapCam)
             }
             .store(in: &cancellables)
 
@@ -131,6 +141,7 @@ final class TableTalkViewModel: ObservableObject {
         refreshMacDevices()
         #endif
         startTelemetryTimer()
+        refreshMapCamDevices()
     }
 
     #if os(macOS)
@@ -352,11 +363,168 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func leaveSharedTable() {
+        calibratingMapCam = false
+        appleWebRtcEngine.setMapCameraRunning(false)
+        voipCoordinator.setMapCamSharing(false)
         leaveVoiceCall()
         sharedTableClient.leaveRoom()
         if settings.captureSource == .remoteTable {
             updateSettings { $0.captureSource = .phoneMic }
         }
+        updateDedicatedScreenBehavior(state: voipState, cfg: mapCamConfig, calibrating: false)
+    }
+
+    func joinAsDedicatedMapCam() {
+        let code = joinRoomCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count == 4 else {
+            errorBanner = "Enter a 4-character table room code."
+            return
+        }
+        withCameraPermission { [weak self] in
+            guard let self else { return }
+            self.refreshMapCamDevices()
+            self.leaveVoiceCall()
+            if self.telemetry.isRunning {
+                self.stopListening()
+            }
+            if self.settings.captureSource == .remoteTable {
+                self.updateSettings { $0.captureSource = .phoneMic }
+            }
+            let camName = self.settings.userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Map Cam"
+                : self.settings.userName
+            self.appleWebRtcEngine.updateMapCamConfig(self.mapCamConfig)
+            self.voipCoordinator.setMapTargetFps(self.mapCamConfig.targetFps)
+            self.appleWebRtcEngine.setMapCameraRunning(true)
+            self.sharedTableClient.joinAsMapCam(
+                serverOrigin: self.settings.serverOrigin,
+                roomCode: code,
+                camName: camName
+            )
+        }
+    }
+
+    func updateMapCamConfig(_ config: MapCamCalibrationConfig) {
+        let clamped = config.clamped()
+        mapCamConfig = clamped
+        appleWebRtcEngine.updateMapCamConfig(clamped)
+        voipCoordinator.setMapTargetFps(clamped.targetFps)
+        updateDedicatedScreenBehavior(state: voipState, cfg: clamped, calibrating: calibratingMapCam)
+    }
+
+    func saveMapCamPreset() {
+        let cfg = mapCamConfig.clamped()
+        mapCamPresets[cfg.cameraId] = cfg
+        MapCamPresetStore.savePresets(mapCamPresets)
+    }
+
+    func selectMapCamera(_ cameraId: String) {
+        let next = mapCamPresets[cameraId] ?? MapCamCalibrationConfig(
+            cameraId: cameraId,
+            corners: mapCamConfig.corners,
+            aspectPreset: mapCamConfig.aspectPreset,
+            quarterTurns: mapCamConfig.quarterTurns,
+            focusExposureLocked: mapCamConfig.focusExposureLocked,
+            targetFps: mapCamConfig.targetFps,
+            targetMaxDim: mapCamConfig.targetMaxDim,
+            dimScreenWhenDedicated: mapCamConfig.dimScreenWhenDedicated,
+            lockLandscape: mapCamConfig.lockLandscape
+        )
+        updateMapCamConfig(next)
+    }
+
+    func setCalibratingMapCam(_ open: Bool) {
+        if open {
+            withCameraPermission { [weak self] in
+                guard let self else { return }
+                self.calibratingMapCam = true
+                self.refreshMapCamDevices()
+                self.appleWebRtcEngine.updateMapCamConfig(self.mapCamConfig)
+                self.appleWebRtcEngine.setMapCameraRunning(true)
+                self.updateDedicatedScreenBehavior(state: self.voipState, cfg: self.mapCamConfig, calibrating: true)
+            }
+        } else {
+            calibratingMapCam = false
+            if !voipState.mapCamStreaming && voipState.localRole != .mapCam {
+                appleWebRtcEngine.setMapCameraRunning(false)
+            }
+            updateDedicatedScreenBehavior(state: voipState, cfg: mapCamConfig, calibrating: false)
+        }
+    }
+
+    func toggleMapCamSharing() {
+        if voipState.localRole == .mapCam {
+            toggleMapCamRole()
+            return
+        }
+        let next = !voipState.mapCamStreaming
+        if next {
+            withCameraPermission { [weak self] in
+                guard let self else { return }
+                self.refreshMapCamDevices()
+                self.appleWebRtcEngine.updateMapCamConfig(self.mapCamConfig)
+                self.appleWebRtcEngine.setMapCameraRunning(true)
+                self.voipCoordinator.setMapCamSharing(true, targetFps: self.mapCamConfig.targetFps)
+            }
+        } else {
+            voipCoordinator.setMapCamSharing(false, targetFps: mapCamConfig.targetFps)
+            if !calibratingMapCam {
+                appleWebRtcEngine.setMapCameraRunning(false)
+            }
+        }
+    }
+
+    private func refreshMapCamDevices() {
+        let cams = appleWebRtcEngine.availableCameras()
+        availableCameras = cams
+        let validCurrent = cams.contains { $0.id == mapCamConfig.cameraId }
+        if !validCurrent, let preferred = cams.first(where: { $0.isBackFacing }) ?? cams.first {
+            let resolved = mapCamPresets[preferred.id] ?? {
+                var c = mapCamConfig
+                c.cameraId = preferred.id
+                return c
+            }()
+            mapCamConfig = resolved
+            appleWebRtcEngine.updateMapCamConfig(resolved)
+        } else {
+            appleWebRtcEngine.updateMapCamConfig(mapCamConfig)
+        }
+    }
+
+    private func withCameraPermission(_ block: @escaping () -> Void) {
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if granted {
+                        block()
+                    } else {
+                        self.errorBanner = "Camera access denied."
+                    }
+                }
+            }
+        } else if status == .denied || status == .restricted {
+            errorBanner = "Camera access denied. Enable TableTalk Camera permission in Settings."
+        } else {
+            block()
+        }
+    }
+
+    private func updateDedicatedScreenBehavior(state: VoipMeshUiState, cfg: MapCamCalibrationConfig, calibrating: Bool) {
+        #if os(iOS)
+        let isDedicated = state.localRole == .mapCam
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn || isDedicated
+        if isDedicated && cfg.dimScreenWhenDedicated && !calibrating {
+            if previousBrightnessBeforeMapCam == nil {
+                previousBrightnessBeforeMapCam = UIScreen.main.brightness
+            }
+            UIScreen.main.brightness = 0.08
+        } else if let prev = previousBrightnessBeforeMapCam {
+            UIScreen.main.brightness = prev
+            previousBrightnessBeforeMapCam = nil
+        }
+        #endif
     }
 
     func joinVoiceCall() {
@@ -430,10 +598,20 @@ final class TableTalkViewModel: ObservableObject {
 
     func toggleMapCamRole() {
         if voipState.localRole == .mapCam {
+            voipCoordinator.setMapCamSharing(false)
+            appleWebRtcEngine.setMapCameraRunning(calibratingMapCam)
             voipCoordinator.requestPeerRole(.player)
         } else {
-            leaveVoiceCall()
-            voipCoordinator.requestPeerRole(.mapCam)
+            withCameraPermission { [weak self] in
+                guard let self else { return }
+                self.refreshMapCamDevices()
+                self.leaveVoiceCall()
+                if self.telemetry.isRunning { self.stopListening() }
+                self.appleWebRtcEngine.updateMapCamConfig(self.mapCamConfig)
+                self.voipCoordinator.setMapTargetFps(self.mapCamConfig.targetFps)
+                self.appleWebRtcEngine.setMapCameraRunning(true)
+                self.voipCoordinator.requestPeerRole(.mapCam)
+            }
         }
     }
 

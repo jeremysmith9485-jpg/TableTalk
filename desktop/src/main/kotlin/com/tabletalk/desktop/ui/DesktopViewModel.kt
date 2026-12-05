@@ -11,6 +11,8 @@ import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.network.VoipMeshCoordinator
+import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.desktop.audio.AudioEndpointEntry
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.audio.DesktopAudioEngine
@@ -71,6 +73,20 @@ class DesktopViewModel(
 
     val voipState: StateFlow<VoipMeshUiState> = voipCoordinator.state
     val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = desktopWebRtcEngine.videoFrames
+
+    private val _availableCameras = MutableStateFlow<List<CameraDeviceOption>>(emptyList())
+    val availableCameras: StateFlow<List<CameraDeviceOption>> = _availableCameras.asStateFlow()
+
+    private val _mapCamPresets = MutableStateFlow(prefs.loadMapCamPresets())
+    val mapCamPresets: StateFlow<Map<String, MapCamCalibrationConfig>> = _mapCamPresets.asStateFlow()
+
+    private val _mapCamConfig = MutableStateFlow(
+        _mapCamPresets.value.values.firstOrNull() ?: MapCamCalibrationConfig(),
+    )
+    val mapCamConfig: StateFlow<MapCamCalibrationConfig> = _mapCamConfig.asStateFlow()
+
+    private val _calibratingMapCam = MutableStateFlow(false)
+    val calibratingMapCam: StateFlow<Boolean> = _calibratingMapCam.asStateFlow()
 
     private val _loopbackHistory = MutableStateFlow<List<LoopbackResult>>(emptyList())
     val loopbackHistory: StateFlow<List<LoopbackResult>> = _loopbackHistory.asStateFlow()
@@ -309,10 +325,102 @@ class DesktopViewModel(
     }
 
     fun leaveSharedTable() {
+        _calibratingMapCam.value = false
+        desktopWebRtcEngine.setMapCameraRunning(false)
+        voipCoordinator.setMapCamSharing(false)
         leaveVoiceCall()
         engine.sharedTableClient.leaveRoom()
         if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
             updateSettings(_settings.value.copy(captureSource = CaptureSource.PHONE_MIC))
+        }
+    }
+
+    fun joinAsDedicatedMapCam(roomCode: String) {
+        refreshMapCamDevices()
+        leaveVoiceCall()
+        if (telemetry.value.isRunning) {
+            stopAmplifier()
+        }
+        val next = if (_settings.value.captureSource == CaptureSource.REMOTE_TABLE) {
+            _settings.value.copy(captureSource = CaptureSource.PHONE_MIC).also(::updateSettings)
+        } else {
+            _settings.value
+        }
+        val camName = next.userName.takeIf { it.isNotBlank() && it != "Table Guest" } ?: "Map Cam"
+        desktopWebRtcEngine.updateMapCamConfig(_mapCamConfig.value)
+        voipCoordinator.setMapTargetFps(_mapCamConfig.value.targetFps)
+        desktopWebRtcEngine.setMapCameraRunning(true)
+        engine.sharedTableClient.joinAsMapCam(
+            serverOrigin = next.serverOrigin,
+            roomCode = roomCode,
+            camName = camName,
+        )
+    }
+
+    fun updateMapCamConfig(config: MapCamCalibrationConfig) {
+        val clamped = config.clamped()
+        _mapCamConfig.value = clamped
+        desktopWebRtcEngine.updateMapCamConfig(clamped)
+        voipCoordinator.setMapTargetFps(clamped.targetFps)
+    }
+
+    fun saveMapCamPreset() {
+        val cfg = _mapCamConfig.value.clamped()
+        val updated = LinkedHashMap(_mapCamPresets.value)
+        updated[cfg.cameraId] = cfg
+        _mapCamPresets.value = updated
+        prefs.saveMapCamPresets(updated)
+    }
+
+    fun selectMapCamera(cameraId: String) {
+        val saved = _mapCamPresets.value[cameraId]
+        val next = saved ?: _mapCamConfig.value.copy(cameraId = cameraId)
+        updateMapCamConfig(next)
+    }
+
+    fun setCalibratingMapCam(open: Boolean) {
+        _calibratingMapCam.value = open
+        refreshMapCamDevices()
+        if (open) {
+            desktopWebRtcEngine.updateMapCamConfig(_mapCamConfig.value)
+            desktopWebRtcEngine.setMapCameraRunning(true)
+        } else if (!voipState.value.mapCamStreaming && voipState.value.localRole != PeerRole.MAP_CAM) {
+            desktopWebRtcEngine.setMapCameraRunning(false)
+        }
+    }
+
+    fun toggleMapCamSharing() {
+        if (voipState.value.localRole == PeerRole.MAP_CAM) {
+            toggleMapCamRole()
+            return
+        }
+        val next = !voipState.value.mapCamStreaming
+        if (next) {
+            refreshMapCamDevices()
+            desktopWebRtcEngine.updateMapCamConfig(_mapCamConfig.value)
+            desktopWebRtcEngine.setMapCameraRunning(true)
+            voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+        } else {
+            voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
+            if (!_calibratingMapCam.value) {
+                desktopWebRtcEngine.setMapCameraRunning(false)
+            }
+        }
+    }
+
+    private fun refreshMapCamDevices() {
+        val cams = desktopWebRtcEngine.availableCameras()
+        _availableCameras.value = cams
+        val current = _mapCamConfig.value
+        val validCurrent = cams.any { it.id == current.cameraId }
+        if (!validCurrent && cams.isNotEmpty()) {
+            val preferred = cams.first()
+            val saved = _mapCamPresets.value[preferred.id]
+            val resolved = saved ?: current.copy(cameraId = preferred.id)
+            _mapCamConfig.value = resolved
+            desktopWebRtcEngine.updateMapCamConfig(resolved)
+        } else {
+            desktopWebRtcEngine.updateMapCamConfig(current)
         }
     }
 
@@ -373,14 +481,22 @@ class DesktopViewModel(
     fun toggleMapCamRole() {
         val currentRole = voipState.value.localRole
         if (currentRole == PeerRole.MAP_CAM) {
+            voipCoordinator.setMapCamSharing(false)
+            desktopWebRtcEngine.setMapCameraRunning(_calibratingMapCam.value)
             voipCoordinator.requestPeerRole(PeerRole.PLAYER)
         } else {
+            refreshMapCamDevices()
             leaveVoiceCall()
+            if (telemetry.value.isRunning) stopAmplifier()
+            desktopWebRtcEngine.updateMapCamConfig(_mapCamConfig.value)
+            voipCoordinator.setMapTargetFps(_mapCamConfig.value.targetFps)
+            desktopWebRtcEngine.setMapCameraRunning(true)
             voipCoordinator.requestPeerRole(PeerRole.MAP_CAM)
         }
     }
 
     fun dispose() {
+        desktopWebRtcEngine.setMapCameraRunning(false)
         voipCoordinator.leaveVoiceCall()
         desktopWebRtcEngine.release()
         engine.release()
