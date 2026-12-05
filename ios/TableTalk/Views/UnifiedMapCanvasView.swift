@@ -4,6 +4,7 @@ import SwiftUI
 struct UnifiedMapCanvasView: View {
     @ObservedObject var viewModel: TableTalkViewModel
     let showKeystoneButton: Bool
+    var expandedCanvas: Bool = false
 
     @State private var viewportTransform = MapViewportTransform.fit
     @State private var gestureBaseTransform: MapViewportTransform? = nil
@@ -27,7 +28,9 @@ struct UnifiedMapCanvasView: View {
         let localRole = viewModel.voipState.localRole
         let allowPlayers = viewModel.voipState.permissions.allowPlayersToDraw
         let canDraw = MapWhiteboardEngine.canDraw(inRoom: inRoom, localRole: localRole, allowPlayersToDraw: allowPlayers)
-        let activeTool = MapWhiteboardEngine.effectiveTool(canvas.activeTool, canDraw: canDraw)
+        let activeTool: MapTool = viewModel.spaceHoldToPoint
+            ? .pointer
+            : MapWhiteboardEngine.effectiveTool(canvas.activeTool, canDraw: canDraw)
 
         let cameraCg = viewModel.videoFrames["map_local"] ?? viewModel.videoFrames["map"]
         let camAspect: CGFloat = {
@@ -464,19 +467,27 @@ struct UnifiedMapCanvasView: View {
                                 transform: viewportTransform
                             )
                             if activeTool == .pointer {
-                                localPointerNorm = nil
-                                viewModel.publishLocalPointer(norm, active: false)
+                                if viewModel.spaceHoldToPoint {
+                                    viewModel.publishLocalPointer(norm, active: true)
+                                } else {
+                                    localPointerNorm = nil
+                                    viewModel.publishLocalPointer(norm, active: false)
+                                }
                                 if hypot(value.translation.width, value.translation.height) < 12.0 && !longPressFired {
-                                    let now = Date()
-                                    let dt = now.timeIntervalSince(lastTapDate)
-                                    let dist = hypot(value.location.x - lastTapLocation.x, value.location.y - lastTapLocation.y)
-                                    if dt <= 0.32 && dist <= 40.0 {
-                                        lastTapDate = .distantPast
+                                    if viewModel.spaceHoldToPoint {
                                         viewModel.emitMapPing(norm)
                                     } else {
-                                        lastTapDate = now
-                                        lastTapLocation = value.location
-                                        viewModel.selectMapCell(MapGridEngine.hitTestCell(norm, spec: canvas.gridSpec))
+                                        let now = Date()
+                                        let dt = now.timeIntervalSince(lastTapDate)
+                                        let dist = hypot(value.location.x - lastTapLocation.x, value.location.y - lastTapLocation.y)
+                                        if dt <= 0.32 && dist <= 40.0 {
+                                            lastTapDate = .distantPast
+                                            viewModel.emitMapPing(norm)
+                                        } else {
+                                            lastTapDate = now
+                                            lastTapLocation = value.location
+                                            viewModel.selectMapCell(MapGridEngine.hitTestCell(norm, spec: canvas.gridSpec))
+                                        }
                                     }
                                 }
                             } else if let completed = draftStroke, !isPinching {
@@ -543,6 +554,39 @@ struct UnifiedMapCanvasView: View {
                             isPinching = false
                         }
                 )
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    guard viewModel.spaceHoldToPoint else { return }
+                    switch phase {
+                    case .active(let loc):
+                        let norm = MapGridEngine.screenToBoard(
+                            sx: loc.x,
+                            sy: loc.y,
+                            viewportW: vw,
+                            viewportH: vh,
+                            boardAspect: boardAspect,
+                            transform: viewportTransform
+                        )
+                        localPointerNorm = norm
+                        viewModel.publishLocalPointer(norm, active: true)
+                    case .ended:
+                        if let pt = localPointerNorm {
+                            viewModel.publishLocalPointer(pt, active: false)
+                        }
+                        localPointerNorm = nil
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if viewModel.spaceHoldToPoint {
+                        Text("Space · Laser Pointer Active")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.teal.opacity(0.92))
+                            .clipShape(Capsule())
+                            .padding(8)
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     if let draftReadout {
                         Text(draftReadout)
@@ -595,8 +639,16 @@ struct UnifiedMapCanvasView: View {
                 }
                 .onAppear { viewportSize = geo.size }
                 .onChange(of: geo.size) { newSize in viewportSize = newSize }
+                .onChange(of: viewModel.spaceHoldToPoint) { active in
+                    if !active {
+                        if let pt = localPointerNorm {
+                            viewModel.publishLocalPointer(pt, active: false)
+                        }
+                        localPointerNorm = nil
+                    }
+                }
             }
-            .frame(minHeight: 240, maxHeight: 400)
+            .frame(minHeight: expandedCanvas ? 320 : 240, maxHeight: expandedCanvas ? 540 : 400)
             .task(id: hasEphemerals) {
                 guard hasEphemerals else { return }
                 while !Task.isCancelled {

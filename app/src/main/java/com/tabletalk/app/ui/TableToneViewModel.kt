@@ -55,6 +55,7 @@ import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.model.WorkspaceShortcutEngine
 import com.tabletalk.app.network.MapSyncChannel
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.service.TableToneAudioService
@@ -1528,5 +1529,27 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         if (_sheetLibrary.value.activePage?.id == pg.id) _activeSheetInkPage.value = next
         refreshSheetToolbarHistoryFlags()
         persistCurrentInk(ch.id, pg, next)
+    }
+
+    fun toggleFloatingMiniSheetShortcut(): Boolean {
+        val lib = _sheetLibrary.value
+        val ch = lib.activeCharacter
+        val pg = lib.activePage
+        val res = WorkspaceShortcutEngine.toggleFloatingSheetShortcut(
+            current = _floatingMiniSheet.value,
+            activeCharacterId = ch?.id,
+            activePageId = pg?.id,
+            activePageTitle = if (ch != null && pg != null) "${ch.characterName} · ${pg.title}" else null,
+        )
+        val newlyPinned = !_floatingMiniSheet.value.isPinned && res.nextState.isPinned
+        _floatingMiniSheet.value = res.nextState
+        if (newlyPinned && ch != null && pg != null) {
+            _pinnedSheetInkPage.value = if (_activeSheetInkPage.value.pageId == pg.id) {
+                _activeSheetInkPage.value
+            } else {
+                characterSheetStore.loadInkPage(ch.id, pg)
+            }
+        }
+        return res.shouldOpenSheetWorkspace
     }
 }

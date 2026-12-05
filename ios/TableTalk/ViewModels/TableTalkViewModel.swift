@@ -73,6 +73,8 @@ final class TableTalkViewModel: ObservableObject {
     @Published private(set) var pinnedSheetInkPage = SheetInkPage(pageId: "")
     @Published private(set) var restoredZoomCrop: SavedZoomCrop? = nil
     @Published private(set) var restoredZoomCropSeq: Int = 0
+    @Published var activeWorkspace: TableWorkspace = .audio
+    @Published var spaceHoldToPoint: Bool = false
     private var pinnedEraseSnapshot: SheetInkPage? = nil
     private var pinnedEraseMutated: Bool = false
 
@@ -1598,8 +1600,46 @@ final class TableTalkViewModel: ObservableObject {
         restoredZoomCrop = floatingMiniSheet.savedCrop
         restoredZoomCropSeq += 1
         floatingMiniSheet.isCollapsed = true
+        activeWorkspace = .sheetAndNotes
         if let cid = floatingMiniSheet.characterId, let pid = floatingMiniSheet.pageId {
             selectSheetPage(characterId: cid, pageId: pid)
+        }
+    }
+
+    func toggleShortcutMute() {
+        if voipState.localRole == .mapCam {
+            return
+        }
+        if voipState.inVoiceCall {
+            toggleLocalMicMute()
+            return
+        }
+        if sharedTableClient.uiState.room != nil && !sharedTableClient.uiState.isHost && telemetry.isRunning {
+            sharedTableClient.setListenerMuted(!sharedTableClient.uiState.isListenerMuted)
+            return
+        }
+        toggleListening()
+    }
+
+    func toggleFloatingMiniSheetShortcut() {
+        let ch = sheetLibrary.activeCharacter
+        let pg = sheetLibrary.activePage
+        let pageTitle = (ch != nil && pg != nil) ? "\(ch!.characterName) · \(pg!.title)" : nil
+        let result = FloatingMiniSheetEngine.toggleShortcut(
+            state: floatingMiniSheet,
+            activeCharacterId: ch?.id,
+            activePageId: pg?.id,
+            activePageTitle: pageTitle
+        )
+        let newlyPinned = !floatingMiniSheet.isPinned && result.state.isPinned
+        floatingMiniSheet = result.state
+        if newlyPinned, let ch, let pg {
+            pinnedSheetInkPage = activeSheetInkPage.pageId == pg.id
+                ? activeSheetInkPage
+                : characterSheetStore.loadInkPage(characterId: ch.id, page: pg)
+        }
+        if result.openSheetWorkspace {
+            activeWorkspace = .sheetAndNotes
         }
     }
 

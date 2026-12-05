@@ -1,37 +1,36 @@
 import SwiftUI
 
-struct SharedTableView: View {
+/// Room Host / Join, QR invite, Dedicated Map-Cam tripod entry, and Relay URL card (Setup workspace).
+struct RoomSetupCardView: View {
     @ObservedObject var viewModel: TableTalkViewModel
+    var onOpenCallAndMap: (() -> Void)? = nil
 
     private var ui: SharedTableUiState { viewModel.sharedTableClient.uiState }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                if let room = ui.room {
-                    activeRoomCard(room: room)
-                } else {
-                    connectCard
-                }
-
-                if let error = ui.statusError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .background(Color.red.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
+        VStack(spacing: 16) {
+            if let room = ui.room {
+                activeRoomSetupCard(room: room)
+            } else {
+                connectSetupCard
             }
-            .padding()
+
+            if let error = ui.statusError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(Color.red.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
         }
     }
 
-    private var connectCard: some View {
+    private var connectSetupCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Shared Table Relay")
+                Text("Shared Table Room & Relay")
                     .font(.headline)
                 Spacer()
                 Text(ui.connectionStatus.rawValue)
@@ -39,7 +38,7 @@ struct SharedTableView: View {
                     .foregroundStyle(.teal)
             }
 
-            Text("Let another iPhone or Android device at the table listen to your tabletop phone mic over Wi-Fi / WebSocket (`0xA1` PCM & `0xA2` ADPCM).")
+            Text("Host or join a tabletop session over Wi-Fi / WebRTC Opus (`0xA1` PCM & `0xA2` ADPCM) or tripod Map Cam.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -102,33 +101,13 @@ struct SharedTableView: View {
             Text("Tripod mode: joins audio-muted, dims screen, and streams cropped & keystoned 1080p overhead map.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-
-            Divider()
-
-            if viewModel.showQuickMapSetup {
-                QuickMapSetupView(
-                    initialSpec: viewModel.mapCanvasState.gridSpec,
-                    onLaunchQuickMap: { viewModel.applyQuickMap($0) },
-                    onCancel: { viewModel.showQuickMapSetup = false }
-                )
-            } else if viewModel.mapCanvasState.quickMapInitialized {
-                UnifiedMapCanvasView(viewModel: viewModel, showKeystoneButton: false)
-            } else {
-                Button {
-                    viewModel.showQuickMapSetup = true
-                } label: {
-                    Label("Quick Map Whiteboard Setup (Square / Hex)", systemImage: "square.grid.3x3")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
         }
         .padding()
         .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private func activeRoomCard(room: SharedTableRoomState) -> some View {
+    private func activeRoomSetupCard(room: SharedTableRoomState) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -175,149 +154,15 @@ struct SharedTableView: View {
                 .buttonStyle(.bordered)
             }
 
-            voipVoiceCallCard(room: room)
-
-            if viewModel.voipState.inVoiceCall {
-                CallVideoStrip(viewModel: viewModel)
-            }
-
-            let showMapSection = viewModel.voipState.localRole == .mapCam ||
-                viewModel.voipState.mapCamStreaming ||
-                room.mapCamPeerId != nil ||
-                viewModel.videoFrames["map"] != nil ||
-                viewModel.calibratingMapCam
-
-            if viewModel.showQuickMapSetup {
-                QuickMapSetupView(
-                    initialSpec: viewModel.mapCanvasState.gridSpec,
-                    onLaunchQuickMap: { viewModel.applyQuickMap($0) },
-                    onCancel: { viewModel.showQuickMapSetup = false }
-                )
-            }
-
-            if showMapSection || viewModel.mapCanvasState.quickMapInitialized {
-                UnifiedMapCanvasView(
-                    viewModel: viewModel,
-                    showKeystoneButton: showMapSection || viewModel.voipState.localRole != .mapCam
-                )
-            }
-
-            HStack(spacing: 10) {
+            if let onOpenCallAndMap {
                 Button {
-                    viewModel.showQuickMapSetup.toggle()
+                    onOpenCallAndMap()
                 } label: {
-                    Label("Quick Map", systemImage: "square.grid.3x3")
+                    Label("Open Call & Map Workspace", systemImage: "person.2.wave.2")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-
-                if viewModel.voipState.localRole != .mapCam {
-                    Button {
-                        viewModel.toggleMapCamSharing()
-                    } label: {
-                        Text(viewModel.voipState.mapCamStreaming ? "Stop Map Cam" : "Share Map Cam")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(viewModel.voipState.mapCamStreaming ? .teal : .secondary)
-                }
-            }
-            .font(.caption.weight(.semibold))
-
-            if viewModel.voipState.localRole == .mapCam {
-                HStack {
-                    Toggle("Dim Screen", isOn: Binding(
-                        get: { viewModel.mapCamConfig.dimScreenWhenDedicated },
-                        set: { dim in
-                            var next = viewModel.mapCamConfig
-                            next.dimScreenWhenDedicated = dim
-                            viewModel.updateMapCamConfig(next)
-                        }
-                    ))
-                    .font(.caption)
-
-                    Spacer()
-
-                    Button("Exit Map Cam", role: .destructive) {
-                        viewModel.toggleMapCamRole()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                }
-            }
-
-            if viewModel.calibratingMapCam {
-                MapCamCalibrationView(viewModel: viewModel)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Table Participants (\(room.participants.count))")
-                    .font(.subheadline.weight(.semibold))
-                ForEach(room.participants) { p in
-                    let peerState = viewModel.voipState.peers[p.id]
-                    let isSpeaking = peerState?.isSpeaking == true
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Circle()
-                                .fill(isSpeaking ? Color.green : (peerState?.connectionState == .connected ? Color.teal : Color.gray.opacity(0.4)))
-                                .frame(width: 9, height: 9)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(p.name) · \(p.peerRole.label)")
-                                    .font(.subheadline)
-                                let connLabel = peerState.map { " · \($0.connectionState.rawValue)" } ?? ""
-                                Text("\(p.headphoneLabel)\(connLabel)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if p.audioMuted || peerState?.localMuted == true {
-                                Image(systemName: "mic.slash.fill")
-                                    .foregroundStyle(.orange)
-                            } else if isSpeaking {
-                                Text("Speaking")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.green)
-                            } else if let rtt = p.rttMs {
-                                Text("\(rtt) ms")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        if let peerState, peerState.role != .mapCam {
-                            HStack(spacing: 10) {
-                                Button {
-                                    viewModel.togglePeerLocalMute(peerId: p.id)
-                                } label: {
-                                    Image(systemName: peerState.localMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                        .foregroundStyle(peerState.localMuted ? Color.red : Color.secondary)
-                                }
-                                .buttonStyle(.plain)
-
-                                Slider(
-                                    value: Binding(
-                                        get: { Double(peerState.volumeGain) },
-                                        set: { val in viewModel.setPeerVolume(peerId: p.id, gain: Float(val)) }
-                                    ),
-                                    in: 0.0...2.0
-                                )
-                                .disabled(peerState.localMuted)
-
-                                Text("\(Int((peerState.volumeGain * 100.0).rounded()))%")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 38, alignment: .trailing)
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .background(Color.ttTertiaryBackground)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(isSpeaking ? Color.green : Color.clear, lineWidth: 1.5)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
             }
 
             Button(role: .destructive) {
@@ -332,6 +177,284 @@ struct SharedTableView: View {
         .padding()
         .background(Color.ttCardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// Call & Map workspace: compact stacked ScrollView on phones, 38/62 split view on iPad/macOS.
+struct CallAndMapWorkspaceView: View {
+    @ObservedObject var viewModel: TableTalkViewModel
+    var isWide: Bool = false
+
+    private var ui: SharedTableUiState { viewModel.sharedTableClient.uiState }
+
+    var body: some View {
+        if isWide {
+            GeometryReader { geo in
+                let leftW = max(290, min(420, geo.size.width * 0.37))
+                HStack(alignment: .top, spacing: 14) {
+                    ScrollView {
+                        callControlsColumn
+                            .padding(.vertical)
+                    }
+                    .frame(width: leftW)
+
+                    ScrollView {
+                        battlemapColumn(expanded: true)
+                            .padding(.vertical)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal)
+            }
+        } else {
+            ScrollView {
+                VStack(spacing: 16) {
+                    callControlsColumn
+                    battlemapColumn(expanded: false)
+                }
+                .padding()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var callControlsColumn: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let room = ui.room {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Room \(room.roomCode)")
+                                .font(.headline.monospaced())
+                            Text(ui.isHost ? "Hosting · \(room.hostName)" : "Connected to \(room.hostName)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Invite / QR") {
+                            viewModel.activeWorkspace = .setup
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                    }
+
+                    voipVoiceCallCard(room: room)
+
+                    if viewModel.voipState.inVoiceCall {
+                        CallVideoStrip(viewModel: viewModel)
+                    }
+
+                    if viewModel.voipState.localRole == .mapCam {
+                        HStack {
+                            Toggle("Dim Screen", isOn: Binding(
+                                get: { viewModel.mapCamConfig.dimScreenWhenDedicated },
+                                set: { dim in
+                                    var next = viewModel.mapCamConfig
+                                    next.dimScreenWhenDedicated = dim
+                                    viewModel.updateMapCamConfig(next)
+                                }
+                            ))
+                            .font(.caption)
+
+                            Spacer()
+
+                            Button("Exit Map Cam", role: .destructive) {
+                                viewModel.toggleMapCamRole()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    participantsList(room: room)
+                }
+                .padding()
+                .background(Color.ttCardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Voice Call & Table Session")
+                            .font(.headline)
+                        Spacer()
+                        Text(ui.connectionStatus.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.teal)
+                    }
+
+                    Text("Host or join a room to start WebRTC Opus voice calls, adaptive face cams, and live pointers.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Button {
+                        viewModel.activeWorkspace = .setup
+                    } label: {
+                        Label("Host or Join Room in Setup", systemImage: "slider.horizontal.3")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            viewModel.hostSharedTable()
+                        } label: {
+                            Label("Host Now", systemImage: "antenna.radiowaves.left.and.right")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
+                            viewModel.showQuickMapSetup = true
+                        } label: {
+                            Label("Quick Map", systemImage: "square.grid.3x3")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .padding()
+                .background(Color.ttCardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func battlemapColumn(expanded: Bool) -> some View {
+        let room = ui.room
+        let showMapSection = viewModel.voipState.localRole == .mapCam ||
+            viewModel.voipState.mapCamStreaming ||
+            room?.mapCamPeerId != nil ||
+            viewModel.videoFrames["map"] != nil ||
+            viewModel.calibratingMapCam
+
+        VStack(alignment: .leading, spacing: 12) {
+            if viewModel.showQuickMapSetup {
+                QuickMapSetupView(
+                    initialSpec: viewModel.mapCanvasState.gridSpec,
+                    onLaunchQuickMap: { viewModel.applyQuickMap($0) },
+                    onCancel: { viewModel.showQuickMapSetup = false }
+                )
+            }
+
+            if showMapSection || viewModel.mapCanvasState.quickMapInitialized {
+                UnifiedMapCanvasView(
+                    viewModel: viewModel,
+                    showKeystoneButton: room != nil && (showMapSection || viewModel.voipState.localRole != .mapCam),
+                    expandedCanvas: expanded
+                )
+            } else if !viewModel.showQuickMapSetup {
+                Text("Unified Tactical Battlemap")
+                    .font(.headline)
+                Text("Launch a Square or Hex whiteboard grid offline, or share a keystoned 1080p Map Cam when in a room.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    viewModel.showQuickMapSetup.toggle()
+                } label: {
+                    Label(viewModel.mapCanvasState.quickMapInitialized ? "Edit Grid" : "Quick Map (Square / Hex)",
+                          systemImage: "square.grid.3x3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                if room != nil && viewModel.voipState.localRole != .mapCam {
+                    Button {
+                        viewModel.toggleMapCamSharing()
+                    } label: {
+                        Text(viewModel.voipState.mapCamStreaming ? "Stop Map Cam" : "Share Map Cam")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(viewModel.voipState.mapCamStreaming ? .teal : .secondary)
+                }
+            }
+            .font(.caption.weight(.semibold))
+
+            if viewModel.calibratingMapCam {
+                MapCamCalibrationView(viewModel: viewModel)
+            }
+        }
+        .padding()
+        .background(Color.ttCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func participantsList(room: SharedTableRoomState) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Table Participants (\(room.participants.count))")
+                .font(.subheadline.weight(.semibold))
+            ForEach(room.participants) { p in
+                let peerState = viewModel.voipState.peers[p.id]
+                let isSpeaking = peerState?.isSpeaking == true
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Circle()
+                            .fill(isSpeaking ? Color.green : (peerState?.connectionState == .connected ? Color.teal : Color.gray.opacity(0.4)))
+                            .frame(width: 9, height: 9)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(p.name) · \(p.peerRole.label)")
+                                .font(.subheadline)
+                            let connLabel = peerState.map { " · \($0.connectionState.rawValue)" } ?? ""
+                            Text("\(p.headphoneLabel)\(connLabel)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if p.audioMuted || peerState?.localMuted == true {
+                            Image(systemName: "mic.slash.fill")
+                                .foregroundStyle(.orange)
+                        } else if isSpeaking {
+                            Text("Speaking")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                        } else if let rtt = p.rttMs {
+                            Text("\(rtt) ms")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let peerState, peerState.role != .mapCam {
+                        HStack(spacing: 10) {
+                            Button {
+                                viewModel.togglePeerLocalMute(peerId: p.id)
+                            } label: {
+                                Image(systemName: peerState.localMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .foregroundStyle(peerState.localMuted ? Color.red : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+
+                            Slider(
+                                value: Binding(
+                                    get: { Double(peerState.volumeGain) },
+                                    set: { val in viewModel.setPeerVolume(peerId: p.id, gain: Float(val)) }
+                                ),
+                                in: 0.0...2.0
+                            )
+                            .disabled(peerState.localMuted)
+
+                            Text("\(Int((peerState.volumeGain * 100.0).rounded()))%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(Color.ttTertiaryBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(isSpeaking ? Color.green : Color.clear, lineWidth: 1.5)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
     }
 
     private func voipVoiceCallCard(room: SharedTableRoomState) -> some View {
@@ -429,5 +552,13 @@ struct SharedTableView: View {
         .padding(10)
         .background(Color.ttTertiaryBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct SharedTableView: View {
+    @ObservedObject var viewModel: TableTalkViewModel
+
+    var body: some View {
+        CallAndMapWorkspaceView(viewModel: viewModel, isWide: false)
     }
 }

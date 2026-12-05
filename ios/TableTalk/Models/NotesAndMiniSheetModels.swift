@@ -41,6 +41,49 @@ enum FloatingSnapEdge: String, Codable {
     case right
 }
 
+enum TableWorkspace: String, CaseIterable, Identifiable, Hashable {
+    case audio = "Audio"
+    case callAndMap = "Call & Map"
+    case sheetAndNotes = "Sheet & Notes"
+    case setup = "Setup"
+
+    var id: String { rawValue }
+
+    var compactLabel: String {
+        switch self {
+        case .audio: return "Audio"
+        case .callAndMap: return "Call & Map"
+        case .sheetAndNotes: return "Sheets"
+        case .setup: return "Setup"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .audio: return "waveform"
+        case .callAndMap: return "person.2.wave.2"
+        case .sheetAndNotes: return "doc.text.viewfinder"
+        case .setup: return "slider.horizontal.3"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .audio: return "Amplifier · EQ · ANC"
+        case .callAndMap: return "VoIP · Face Cams · Battlemap"
+        case .sheetAndNotes: return "Sheet · Notes · Mini-Sheet"
+        case .setup: return "Hardware · BT · Room · Map-Cam"
+        }
+    }
+}
+
+enum AudioSubPane: String, CaseIterable, Identifiable {
+    case amplifier = "Amplifier & ANC"
+    case equalizer = "Vocal EQ"
+
+    var id: String { rawValue }
+}
+
 struct SavedZoomCrop: Equatable, Codable {
     var scale: Float = 1.0
     var focusNormX: Float = 0.5
@@ -185,6 +228,30 @@ enum FloatingMiniSheetEngine {
         next.widthPt = min(capW, max(minW, state.widthPt + delta.width))
         next.heightPt = min(capH, max(minH, state.heightPt + delta.height))
         return next
+    }
+
+    static func toggleShortcut(
+        state: FloatingMiniSheetState,
+        activeCharacterId: String?,
+        activePageId: String?,
+        activePageTitle: String?
+    ) -> (state: FloatingMiniSheetState, openSheetWorkspace: Bool) {
+        if state.isPinned {
+            var next = state
+            next.isCollapsed.toggle()
+            return (next, false)
+        }
+        if let cid = activeCharacterId, !cid.isEmpty,
+           let pid = activePageId, !pid.isEmpty {
+            var next = state
+            next.isPinned = true
+            next.isCollapsed = false
+            next.characterId = cid
+            next.pageId = pid
+            next.pageTitle = activePageTitle ?? ""
+            return (next, false)
+        }
+        return (state, true)
     }
 }
 

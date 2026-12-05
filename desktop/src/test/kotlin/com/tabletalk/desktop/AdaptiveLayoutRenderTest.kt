@@ -1,0 +1,273 @@
+package com.tabletalk.desktop
+
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.Density
+import com.tabletalk.app.model.AudioFidelityMode
+import com.tabletalk.app.model.AudioTelemetry
+import com.tabletalk.app.model.CharacterSheetDoc
+import com.tabletalk.app.model.CharacterSheetLibrary
+import com.tabletalk.app.model.CharacterSheetPage
+import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.FloatingMiniSheetState
+import com.tabletalk.app.model.GridSpec
+import com.tabletalk.app.model.MapBackgroundMode
+import com.tabletalk.app.model.MapCanvasState
+import com.tabletalk.app.model.NoteTabDoc
+import com.tabletalk.app.model.NotesWorkspaceState
+import com.tabletalk.app.model.PeerRole
+import com.tabletalk.app.model.ProcessingMode
+import com.tabletalk.app.model.SavedZoomCrop
+import com.tabletalk.app.model.SharedTableParticipant
+import com.tabletalk.app.model.SharedTableRoomState
+import com.tabletalk.app.model.SharedTableUiState
+import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.TableWorkspace
+import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.ui.TableToneApp
+import com.tabletalk.app.ui.theme.TableTalkTheme
+import org.jetbrains.skia.Bitmap
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private data class RectBounds(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+
+    fun overlaps(other: RectBounds, tolerancePx: Float = 1.5f): Boolean =
+        (left + tolerancePx) < other.right &&
+            (other.left + tolerancePx) < right &&
+            (top + tolerancePx) < other.bottom &&
+            (other.top + tolerancePx) < bottom
+}
+
+@OptIn(InternalComposeUiApi::class)
+class AdaptiveLayoutRenderTest {
+
+    private fun sampleRoomState(): Pair<SharedTableUiState, VoipMeshUiState> {
+        val p1 = SharedTableParticipant(id = "host1", name = "GM", role = "host", headphoneLabel = "USB-C", isMuted = false, rttMs = 4)
+        val p2 = SharedTableParticipant(id = "peer2", name = "Aria", role = "listener", headphoneLabel = "LE Audio", isMuted = false, rttMs = 12)
+        val room = SharedTableRoomState(
+            roomCode = "D20X",
+            hostId = "host1",
+            hostName = "GM",
+            streamCodec = StreamCodec.AUTO_OPTIMAL,
+            processingMode = ProcessingMode.LOW_LATENCY,
+            fidelityMode = AudioFidelityMode.SPEECH_FAST,
+            streamingActive = true,
+            participants = listOf(p1, p2),
+        )
+        return SharedTableUiState(room = room, myClientId = "host1", isHost = true) to
+            VoipMeshUiState(inVoiceCall = true, localRole = PeerRole.GM)
+    }
+
+    private fun sampleSheetsAndMiniSheet(): Pair<CharacterSheetLibrary, FloatingMiniSheetState> {
+        val page = CharacterSheetPage(id = "pg1", title = "Page 1", pngFileName = "p1.png", width = 400, height = 560)
+        val doc = CharacterSheetDoc(id = "ch1", characterName = "Lyra", pages = listOf(page))
+        val lib = CharacterSheetLibrary(characters = listOf(doc), activeCharacterId = "ch1", activePageId = "pg1")
+        val mini = FloatingMiniSheetState(
+            isPinned = true,
+            isCollapsed = false,
+            characterId = "ch1",
+            pageId = "pg1",
+            pageTitle = "Lyra · Page 1",
+            savedCrop = SavedZoomCrop(scale = 2.2f, focusNormX = 0.7f, focusNormY = 0.25f),
+            posNormX = 0.96f,
+            posNormY = 0.16f,
+            widthDp = 240f,
+            heightDp = 200f,
+        )
+        return lib to mini
+    }
+
+    private fun renderWorkspace(
+        widthPx: Int,
+        heightPx: Int,
+        density: Float,
+        workspace: TableWorkspace,
+        darkTheme: Boolean,
+        withPinnedMiniSheet: Boolean,
+    ): Pair<Map<String, RectBounds>, Float> {
+        val reported = LinkedHashMap<String, RectBounds>()
+        val (sharedTable, voip) = sampleRoomState()
+        val (sheetLib, mini) = sampleSheetsAndMiniSheet()
+        val sampleBmp = ImageBitmap(64, 64)
+        val notes = NotesWorkspaceState(
+            notes = listOf(
+                NoteTabDoc(id = "n1", title = "Session Log", bodyText = "Entered Cragmaw Hideout"),
+                NoteTabDoc(id = "n2", title = "NPCs", bodyText = "Sildar Hallwinter"),
+            ),
+            activeNoteId = "n1",
+        )
+        val mapState = MapCanvasState(
+            quickMapInitialized = true,
+            backgroundMode = MapBackgroundMode.WHITEBOARD_GRID,
+            gridSpec = GridSpec(),
+        )
+
+        val scene = ImageComposeScene(
+            width = widthPx,
+            height = heightPx,
+            density = Density(density),
+        ) {
+            TableTalkTheme(darkTheme = darkTheme) {
+                TableToneApp(
+                    settings = DspSettings(darkThemeMode = darkTheme),
+                    telemetry = AudioTelemetry(isRunning = true, totalLatencyMs = 8.4f, sampleRate = 48000),
+                    sharedTable = sharedTable,
+                    voipState = voip,
+                    mapCanvasState = mapState,
+                    loopbackHistory = emptyList(),
+                    sheetLibrary = sheetLib,
+                    loadSheetPageBitmap = { _, _ -> sampleBmp },
+                    notesState = notes,
+                    floatingMiniSheet = if (withPinnedMiniSheet) mini else FloatingMiniSheetState(),
+                    selectedWorkspace = workspace,
+                    spaceHoldToPoint = workspace == TableWorkspace.CALL_AND_MAP,
+                    showDesktopShortcuts = true,
+                    onToggleEngine = {},
+                    onUpdateSettings = {},
+                    onSelectVocalProfile = {},
+                    onChangeBandGain = { _, _ -> },
+                    onPlayTestChime = {},
+                    onMeasureLoopback = {},
+                    onApplyPixel8aPreset = {},
+                    onApplyAlexaTab8Preset = {},
+                    onSwitchToBtScoLowLag = {},
+                    onApplyMinLagPreset = {},
+                    onApplyBalancedPreset = {},
+                    onToggleKaraokeMode = {},
+                    onApplyLoopbackRun = {},
+                    onClearLoopbackHistory = {},
+                    onSetMediaVolumePercent = {},
+                    onRaiseMediaVolumeTo65 = {},
+                    onHostTable = {},
+                    onJoinTable = {},
+                    onLeaveTable = {},
+                    onToggleListenerMute = {},
+                    onBoundsReport = { key, l, t, r, b ->
+                        reported[key] = RectBounds(l, t, r, b)
+                    },
+                )
+            }
+        }
+        return try {
+            val img = scene.render()
+            val bmp = Bitmap.makeFromImage(img)
+            var sumLuma = 0.0
+            var count = 0
+            val yStart = (heightPx * 0.25).toInt()
+            val yEnd = (heightPx * 0.75).toInt()
+            val xStart = (widthPx * 0.25).toInt()
+            val xEnd = (widthPx * 0.75).toInt()
+            for (y in yStart until yEnd step 12) {
+                for (x in xStart until xEnd step 12) {
+                    val argb = bmp.getColor(x, y)
+                    val r = (argb ushr 16) and 0xFF
+                    val g = (argb ushr 8) and 0xFF
+                    val b = argb and 0xFF
+                    sumLuma += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    count++
+                }
+            }
+            bmp.close()
+            img.close()
+            val avgLuma = if (count > 0) (sumLuma / count).toFloat() else 0f
+            reported to avgLuma
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun allWorkspacesAndThemes_renderWithZeroOverlappingChromeOrSplitPanes() {
+        data class TargetProfile(val label: String, val widthPx: Int, val heightPx: Int, val density: Float, val expectRail: Boolean)
+
+        val profiles = listOf(
+            TargetProfile("Phone 390x844", 390, 844, 1f, expectRail = false),
+            TargetProfile("Alexa Tab 8 1340x800", 1340, 800, 1.33f, expectRail = true),
+            TargetProfile("Desktop 1180x760", 1180, 760, 1f, expectRail = true),
+        )
+
+        for (profile in profiles) {
+            var lightLuma = 0f
+            var darkLuma = 0f
+            for (darkTheme in listOf(false, true)) {
+                for (ws in TableWorkspace.entries) {
+                    val (bounds, luma) = renderWorkspace(
+                        widthPx = profile.widthPx,
+                        heightPx = profile.heightPx,
+                        density = profile.density,
+                        workspace = ws,
+                        darkTheme = darkTheme,
+                        withPinnedMiniSheet = ws == TableWorkspace.CALL_AND_MAP,
+                    )
+                    if (ws == TableWorkspace.AUDIO) {
+                        if (darkTheme) darkLuma = luma else lightLuma = luma
+                    }
+
+                    val topBar = bounds["top_bar"]
+                    val contentArea = bounds["content_area"]
+                    assertNotNull("${profile.label} $ws missing top_bar", topBar)
+                    assertNotNull("${profile.label} $ws missing content_area", contentArea)
+                    assertFalse(
+                        "${profile.label} $ws top_bar overlaps content_area",
+                        topBar!!.overlaps(contentArea!!),
+                    )
+                    assertTrue(contentArea.width >= 260f && contentArea.height >= 260f)
+
+                    if (profile.expectRail) {
+                        val rail = bounds["left_rail"]
+                        assertNotNull("${profile.label} $ws missing left_rail", rail)
+                        assertFalse("${profile.label} $ws left_rail overlaps top_bar", rail!!.overlaps(topBar))
+                        assertFalse("${profile.label} $ws left_rail overlaps content_area", rail.overlaps(contentArea))
+                        assertTrue("${profile.label} $ws left_rail width > 60", rail.width >= 60f)
+
+                        if (ws != TableWorkspace.SHEET_AND_NOTES) {
+                            val leftPane = bounds["split_left"]
+                            val rightPane = bounds["split_right"]
+                            assertNotNull("${profile.label} $ws missing split_left", leftPane)
+                            assertNotNull("${profile.label} $ws missing split_right", rightPane)
+                            assertFalse(
+                                "${profile.label} $ws split panes overlap ($leftPane vs $rightPane)",
+                                leftPane!!.overlaps(rightPane!!),
+                            )
+                            assertTrue(leftPane.width >= 260f)
+                            assertTrue(rightPane.width >= 260f)
+                        }
+                    } else {
+                        val bottomBar = bounds["bottom_bar"]
+                        assertNotNull("${profile.label} $ws missing bottom_bar", bottomBar)
+                        assertFalse("${profile.label} $ws bottom_bar overlaps content_area", bottomBar!!.overlaps(contentArea))
+                        assertFalse("${profile.label} $ws bottom_bar overlaps top_bar", bottomBar.overlaps(topBar))
+                    }
+
+                    if (ws == TableWorkspace.CALL_AND_MAP) {
+                        val mini = bounds["mini_sheet"]
+                        assertNotNull("${profile.label} $ws missing mini_sheet", mini)
+                        assertFalse("${profile.label} mini_sheet overlaps top_bar", mini!!.overlaps(topBar))
+                        bounds["left_rail"]?.let { rail ->
+                            assertFalse("${profile.label} mini_sheet overlaps left_rail", mini.overlaps(rail))
+                        }
+                        bounds["bottom_bar"]?.let { bottom ->
+                            assertFalse("${profile.label} mini_sheet overlaps bottom_bar", mini.overlaps(bottom))
+                        }
+                        assertTrue("${profile.label} mini_sheet inside content_area", mini.left >= contentArea.left - 1f && mini.right <= contentArea.right + 1f)
+                    }
+                }
+            }
+            assertTrue(
+                "${profile.label} Light theme luminance ($lightLuma) must exceed Dark theme luminance ($darkLuma)",
+                lightLuma > darkLuma + 40f,
+            )
+        }
+    }
+}

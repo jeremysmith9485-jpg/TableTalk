@@ -27,6 +27,18 @@ struct TabletopGuideView: View {
                         "Enable Feedback Howl Guard if you are close to a speaker or open-back headphone."
                     ]
                 )
+                #if os(macOS)
+                guideCard(
+                    title: "Desktop Keyboard Shortcuts",
+                    icon: "keyboard",
+                    points: [
+                        "Cmd + Shift + M — Mute / Unmute Mic (or Toggle Listening)",
+                        "Cmd + Shift + F — Toggle Floating Quick-Reference Mini-Sheet",
+                        "Space (Hold on Map) — Temporary Laser Pointer (click to ping)",
+                        "Cmd + 1..4 — Switch Workspaces (Audio, Call & Map, Sheets, Setup)"
+                    ]
+                )
+                #endif
             }
             .padding()
         }

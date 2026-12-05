@@ -154,6 +154,8 @@ fun UnifiedMapCanvas(
     localPeerId: String? = null,
     localRole: PeerRole = PeerRole.GM,
     allowPlayersToDraw: Boolean = false,
+    spaceHoldToPoint: Boolean = false,
+    expandedCanvas: Boolean = false,
     actions: MapCanvasActions = MapCanvasActions(),
     modifier: Modifier = Modifier,
 ) {
@@ -167,6 +169,7 @@ fun UnifiedMapCanvas(
     var draftReadout by remember { mutableStateOf<String?>(null) }
     var eraserCursorNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     var localPointerNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var lastHoverNorm by remember { mutableStateOf<NormalizedPoint?>(null) }
     var animNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val pointerScope = rememberCoroutineScope()
 
@@ -195,8 +198,23 @@ fun UnifiedMapCanvas(
             allowPlayersToDraw = allowPlayersToDraw,
         )
     }
-    val effectiveTool = remember(canvasState.activeTool, canDraw) {
-        MapWhiteboardEngine.effectiveTool(canvasState.activeTool, canDraw)
+    val effectiveTool = remember(canvasState.activeTool, canDraw, spaceHoldToPoint) {
+        if (spaceHoldToPoint) {
+            MapTool.POINTER
+        } else {
+            MapWhiteboardEngine.effectiveTool(canvasState.activeTool, canDraw)
+        }
+    }
+
+    LaunchedEffect(spaceHoldToPoint) {
+        if (!spaceHoldToPoint) {
+            val activePt = localPointerNorm ?: lastHoverNorm
+            if (activePt != null) {
+                actions.onLocalPointerMove(activePt, false)
+            }
+            localPointerNorm = null
+            lastHoverNorm = null
+        }
     }
 
     val cameraAspect = if (cameraBitmap != null && cameraBitmap.height > 0) {
@@ -273,6 +291,7 @@ fun UnifiedMapCanvas(
     val latestLocalPeerId by rememberUpdatedState(localPeerId)
     val latestLocalRole by rememberUpdatedState(localRole)
     val latestAllowPlayers by rememberUpdatedState(allowPlayersToDraw)
+    val latestSpaceHold by rememberUpdatedState(spaceHoldToPoint)
     val latestActions by rememberUpdatedState(actions)
 
     Surface(
@@ -552,7 +571,10 @@ fun UnifiedMapCanvas(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 250.dp, max = 440.dp)
+                    .heightIn(
+                        min = if (expandedCanvas) 320.dp else 250.dp,
+                        max = if (expandedCanvas) 560.dp else 380.dp,
+                    )
                     .clip(RoundedCornerShape(12.dp))
                     .clipToBounds()
                     .background(Color(0xFF0B1220))
@@ -566,6 +588,28 @@ fun UnifiedMapCanvas(
                                 val vh = viewportSize.height.toFloat().coerceAtLeast(1f)
                                 val ar = latestBoardAspect
                                 val firstChange = event.changes.firstOrNull()
+                                if (latestSpaceHold && firstChange != null &&
+                                    (event.type == PointerEventType.Enter || event.type == PointerEventType.Move)
+                                ) {
+                                    val norm = MapGridEngine.screenToBoard(
+                                        sx = firstChange.position.x,
+                                        sy = firstChange.position.y,
+                                        viewportW = vw,
+                                        viewportH = vh,
+                                        boardAspect = ar,
+                                        transform = viewportTransform,
+                                    )
+                                    lastHoverNorm = norm
+                                    localPointerNorm = norm
+                                    latestActions.onLocalPointerMove(norm, true)
+                                } else if (event.type == PointerEventType.Exit && latestSpaceHold) {
+                                    val activePt = localPointerNorm ?: lastHoverNorm
+                                    if (activePt != null) {
+                                        latestActions.onLocalPointerMove(activePt, false)
+                                    }
+                                    localPointerNorm = null
+                                    lastHoverNorm = null
+                                }
                                 if (event.type == PointerEventType.Scroll && firstChange != null) {
                                     val scrollY = firstChange.scrollDelta.y
                                     if (scrollY != 0f) {
@@ -871,22 +915,30 @@ fun UnifiedMapCanvas(
                             longPressJob?.cancel()
                             if (!multiTouchStarted) {
                                 if (activeToolAtStart == MapTool.POINTER) {
-                                    latestActions.onLocalPointerMove(startNorm, false)
+                                    if (latestSpaceHold) {
+                                        latestActions.onLocalPointerMove(startNorm, true)
+                                    } else {
+                                        latestActions.onLocalPointerMove(startNorm, false)
+                                    }
                                     if (totalSinglePanPx < 12f && !longPressFired) {
-                                        val now = System.currentTimeMillis()
-                                        val distFromPrevTap = hypot(
-                                            (down.position.x - lastTapPos.x).toDouble(),
-                                            (down.position.y - lastTapPos.y).toDouble(),
-                                        ).toFloat()
-                                        if ((now - lastTapMs) <= 320L && distFromPrevTap <= 40f) {
-                                            lastTapMs = 0L
+                                        if (latestSpaceHold) {
                                             latestActions.onEmitPing(startNorm)
                                         } else {
-                                            lastTapMs = now
-                                            lastTapPos = down.position
-                                            latestActions.onSelectCell(
-                                                MapGridEngine.hitTestCell(startNorm, latestCanvasState.gridSpec),
-                                            )
+                                            val now = System.currentTimeMillis()
+                                            val distFromPrevTap = hypot(
+                                                (down.position.x - lastTapPos.x).toDouble(),
+                                                (down.position.y - lastTapPos.y).toDouble(),
+                                            ).toFloat()
+                                            if ((now - lastTapMs) <= 320L && distFromPrevTap <= 40f) {
+                                                lastTapMs = 0L
+                                                latestActions.onEmitPing(startNorm)
+                                            } else {
+                                                lastTapMs = now
+                                                lastTapPos = down.position
+                                                latestActions.onSelectCell(
+                                                    MapGridEngine.hitTestCell(startNorm, latestCanvasState.gridSpec),
+                                                )
+                                            }
                                         }
                                     }
                                 } else {
@@ -919,7 +971,9 @@ fun UnifiedMapCanvas(
                             draftStroke = null
                             draftReadout = null
                             eraserCursorNorm = null
-                            localPointerNorm = null
+                            if (!latestSpaceHold) {
+                                localPointerNorm = null
+                            }
                         }
                     },
             ) {
@@ -1094,6 +1148,24 @@ fun UnifiedMapCanvas(
                             .align(Alignment.Center)
                             .padding(20.dp),
                     )
+                }
+
+                if (spaceHoldToPoint) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.accentBlue.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp),
+                    ) {
+                        Text(
+                            text = "Space · Laser Pointer Active",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
 
                 // Live AoE / Wall distance readout HUD

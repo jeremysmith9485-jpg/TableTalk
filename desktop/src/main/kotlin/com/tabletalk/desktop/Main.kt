@@ -14,7 +14,9 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -24,6 +26,8 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.tabletalk.app.model.ProcessingMode
+import com.tabletalk.app.model.TableWorkspace
+import com.tabletalk.app.model.WorkspaceShortcutEngine
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.components.FloatingMiniSheetActions
 import com.tabletalk.app.ui.components.MapCanvasActions
@@ -134,7 +138,22 @@ fun main() {
             val endpoints by vm.endpoints.collectAsState()
 
             var windowVisible by remember { mutableStateOf(true) }
+            var activeWorkspace by remember { mutableStateOf(TableWorkspace.AUDIO) }
+            var spaceHoldToPoint by remember { mutableStateOf(false) }
             val traySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
+
+            LaunchedEffect(activeWorkspace, showQuickMapSetup, calibratingMapCam, floatingMiniSheet.quickEditInk) {
+                if (!WorkspaceShortcutEngine.shouldActivateSpaceHoldToPoint(
+                        activeWorkspace = activeWorkspace,
+                        quickMapSetupOpen = showQuickMapSetup,
+                        calibratingMapCam = calibratingMapCam,
+                        textInputFocused = false,
+                        miniSheetQuickEdit = floatingMiniSheet.quickEditInk,
+                    )
+                ) {
+                    spaceHoldToPoint = false
+                }
+            }
 
             if (traySupported) {
                 Tray(
@@ -144,6 +163,12 @@ fun main() {
                     menu = {
                         Item(if (telemetry.isRunning) "Stop Listening" else "Start Listening") {
                             vm.toggleEngine()
+                        }
+                        Item("Toggle Floating Mini-Sheet") {
+                            windowVisible = true
+                            if (vm.toggleFloatingMiniSheetShortcut()) {
+                                activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                            }
                         }
                         Item(if (settings.ancEnabled) "Disable Headphone ANC" else "Enable Headphone ANC") {
                             vm.toggleAncQuick()
@@ -180,10 +205,17 @@ fun main() {
                     title = "TableTalk v0.2.0 — Ultra-Low-Latency Tabletop Voice Console",
                     icon = TableTalkTrayIcon,
                     onPreviewKeyEvent = { event ->
-                        if (event.type == KeyEventType.KeyDown && event.isCtrlPressed && event.isShiftPressed) {
+                        val primaryMod = event.isCtrlPressed || event.isMetaPressed
+                        if (event.type == KeyEventType.KeyDown && primaryMod && event.isShiftPressed) {
                             when (event.key) {
                                 Key.M -> {
                                     vm.toggleMuteOrEngine()
+                                    true
+                                }
+                                Key.F -> {
+                                    if (vm.toggleFloatingMiniSheetShortcut()) {
+                                        activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                    }
                                     true
                                 }
                                 Key.A -> {
@@ -195,6 +227,47 @@ fun main() {
                                     true
                                 }
                                 else -> false
+                            }
+                        } else if (event.type == KeyEventType.KeyDown && primaryMod && !event.isShiftPressed) {
+                            when (event.key) {
+                                Key.One -> {
+                                    activeWorkspace = TableWorkspace.AUDIO
+                                    true
+                                }
+                                Key.Two -> {
+                                    activeWorkspace = TableWorkspace.CALL_AND_MAP
+                                    true
+                                }
+                                Key.Three -> {
+                                    activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                    true
+                                }
+                                Key.Four -> {
+                                    activeWorkspace = TableWorkspace.SETUP
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else if (event.key == Key.Spacebar && !primaryMod && !event.isAltPressed) {
+                            if (event.type == KeyEventType.KeyDown) {
+                                val canActivate = WorkspaceShortcutEngine.shouldActivateSpaceHoldToPoint(
+                                    activeWorkspace = activeWorkspace,
+                                    quickMapSetupOpen = showQuickMapSetup,
+                                    calibratingMapCam = calibratingMapCam,
+                                    textInputFocused = false,
+                                    miniSheetQuickEdit = floatingMiniSheet.quickEditInk,
+                                )
+                                if (canActivate) {
+                                    spaceHoldToPoint = true
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else if (event.type == KeyEventType.KeyUp && spaceHoldToPoint) {
+                                spaceHoldToPoint = false
+                                true
+                            } else {
+                                false
                             }
                         } else {
                             false
@@ -403,6 +476,15 @@ fun main() {
                                     onRefreshEndpoints = vm::refreshEndpoints,
                                 )
                             },
+                            selectedWorkspace = activeWorkspace,
+                            onSelectWorkspace = { activeWorkspace = it },
+                            onToggleFloatingMiniSheet = {
+                                if (vm.toggleFloatingMiniSheetShortcut()) {
+                                    activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                }
+                            },
+                            spaceHoldToPoint = spaceHoldToPoint,
+                            showDesktopShortcuts = true,
                         )
                     }
                 }

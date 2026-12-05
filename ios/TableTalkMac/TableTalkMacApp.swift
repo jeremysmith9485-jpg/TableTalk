@@ -12,19 +12,44 @@ struct TableTalkMacApp: App {
         }
         .commands {
             CommandGroup(after: .appSettings) {
-                Button(viewModel.telemetry.isRunning ? "Stop Listening" : "Start Listening") {
-                    viewModel.toggleListening()
+                Button(viewModel.voipState.inVoiceCall
+                       ? (viewModel.voipState.localMicMuted ? "Unmute Mic" : "Mute Mic")
+                       : (viewModel.telemetry.isRunning ? "Stop Listening" : "Start Listening")) {
+                    viewModel.toggleShortcutMute()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Button("Toggle Floating Mini-Sheet") {
+                    viewModel.toggleFloatingMiniSheetShortcut()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+            }
+
+            CommandMenu("Workspace") {
+                Button("Audio") { viewModel.activeWorkspace = .audio }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("Call & Map") { viewModel.activeWorkspace = .callAndMap }
+                    .keyboardShortcut("2", modifiers: .command)
+                Button("Sheet & Notes") { viewModel.activeWorkspace = .sheetAndNotes }
+                    .keyboardShortcut("3", modifiers: .command)
+                Button("Setup") { viewModel.activeWorkspace = .setup }
+                    .keyboardShortcut("4", modifiers: .command)
             }
         }
 
         MenuBarExtra("TableTalk", systemImage: viewModel.telemetry.isRunning ? "waveform.circle.fill" : "waveform.badge.mic") {
             VStack(alignment: .leading, spacing: 10) {
-                Button(viewModel.telemetry.isRunning ? "Stop Listening" : "Start Listening") {
-                    viewModel.toggleListening()
+                Button(viewModel.voipState.inVoiceCall
+                       ? (viewModel.voipState.localMicMuted ? "Unmute Mic" : "Mute Mic")
+                       : (viewModel.telemetry.isRunning ? "Stop Listening" : "Start Listening")) {
+                    viewModel.toggleShortcutMute()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Button("Toggle Floating Mini-Sheet") {
+                    viewModel.toggleFloatingMiniSheetShortcut()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
 
                 Divider()
 

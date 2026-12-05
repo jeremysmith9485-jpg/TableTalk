@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Smartphone
@@ -64,6 +65,7 @@ fun TabletopGuideSection(
     onOpenBluetoothSettings: (() -> Unit)? = null,
     onOpenBluetoothDevSettings: (() -> Unit)? = null,
     platformHardwareCard: (@Composable () -> Unit)? = null,
+    showDesktopShortcutsCard: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -74,6 +76,51 @@ fun TabletopGuideSection(
     ) {
         if (platformHardwareCard != null) {
             platformHardwareCard()
+        }
+
+        if (showDesktopShortcutsCard) {
+            TableToneCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Keyboard,
+                        contentDescription = null,
+                        tint = palette.accentBlue,
+                    )
+                    Column {
+                        Text(
+                            text = "Desktop Keyboard Shortcuts",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Fast tabletop & VTT controls on Windows, Linux & macOS",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surfaceMuted,
+                    border = BorderStroke(1.dp, palette.cardBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RouteInfoLine("Ctrl/Cmd + Shift + M", "Mute Mic / Toggle Audio")
+                        RouteInfoLine("Ctrl/Cmd + Shift + F", "Toggle Floating Mini-Sheet")
+                        RouteInfoLine("Space (Hold on Map)", "Laser Pointer (Click = Ping)")
+                        RouteInfoLine("Ctrl/Cmd + 1..4", "Switch 4 Workspaces")
+                        RouteInfoLine("Ctrl/Cmd + Shift + A / K", "Toggle ANC / Karaoke Mode")
+                    }
+                }
+            }
         }
 
         // Card 1: Native Audio & Bluetooth / Endpoint Inspector

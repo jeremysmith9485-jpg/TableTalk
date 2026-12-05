@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.PeerRole
+import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.TableToneViewModel
 import com.tabletalk.app.ui.components.FloatingMiniSheetActions
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
             val pinnedSheetInkPage by vm.pinnedSheetInkPage.collectAsState()
             val restoredZoomCrop by vm.restoredZoomCrop.collectAsState()
             val restoredZoomCropSeq by vm.restoredZoomCropSeq.collectAsState()
+            var activeWorkspace by remember { mutableStateOf(TableWorkspace.AUDIO) }
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             val sheetDocumentLauncher = rememberLauncherForActivityResult(
@@ -407,6 +409,13 @@ class MainActivity : ComponentActivity() {
                     onPinMiniSheet = vm::pinActivePageToMiniSheet,
                     restoredZoomCrop = restoredZoomCrop,
                     restoredZoomCropSeq = restoredZoomCropSeq,
+                    selectedWorkspace = activeWorkspace,
+                    onSelectWorkspace = { activeWorkspace = it },
+                    onToggleFloatingMiniSheet = {
+                        if (vm.toggleFloatingMiniSheetShortcut()) {
+                            activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                        }
+                    },
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
                     onShareInvite = { roomCode, inviteUrl ->

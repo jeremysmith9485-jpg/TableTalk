@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
@@ -50,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -98,10 +100,11 @@ private enum class TableModeTab(val label: String) {
 }
 
 /**
- * Shared Table multi-listener audio relay over WebSocket + QR code invite.
+ * Room Host / Join, QR invite, Dedicated Map-Cam tripod entry, and Relay URL configuration.
+ * Hosted inside the Setup workspace.
  */
 @Composable
-fun SharedTableSection(
+fun RoomSetupSection(
     settings: DspSettings,
     sharedTable: SharedTableUiState,
     isEngineRunning: Boolean,
@@ -111,38 +114,9 @@ fun SharedTableSection(
     onLeaveTable: () -> Unit,
     onToggleEngine: () -> Unit,
     onToggleListenerMute: () -> Unit,
-    voipState: VoipMeshUiState = VoipMeshUiState(),
-    voipAecActive: Boolean = false,
-    aecErleDb: Float = 0f,
-    headphonesConnected: Boolean = false,
-    onJoinVoiceCall: () -> Unit = {},
-    onLeaveVoiceCall: () -> Unit = {},
-    onToggleLocalMicMute: () -> Unit = {},
-    onToggleAudioOnlySaver: (Boolean) -> Unit = {},
-    onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
-    onTogglePeerLocalMute: (String) -> Unit = {},
-    onToggleMapCamRole: () -> Unit = {},
     onJoinAsDedicatedMapCam: (String) -> Unit = {},
-    videoFrames: Map<String, VideoFrameSnapshot> = emptyMap(),
-    onToggleLocalCamera: () -> Unit = {},
-    availableCameras: List<CameraDeviceOption> = emptyList(),
-    mapCamConfig: MapCamCalibrationConfig = MapCamCalibrationConfig(),
-    mapCamPresets: Map<String, MapCamCalibrationConfig> = emptyMap(),
-    calibratingMapCam: Boolean = false,
-    onSetCalibratingMapCam: (Boolean) -> Unit = {},
-    onToggleMapCamSharing: () -> Unit = {},
-    onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit = {},
-    onSaveMapCamPreset: () -> Unit = {},
-    onSelectMapCamera: (String) -> Unit = {},
-    mapCanvasState: MapCanvasState = MapCanvasState(),
-    showQuickMapSetup: Boolean = false,
-    onSetShowQuickMapSetup: (Boolean) -> Unit = {},
-    onApplyQuickMap: (GridSpec) -> Unit = {},
-    onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit = {},
-    onSelectMapCell: (GridCell?) -> Unit = {},
-    mapCanvasActions: MapCanvasActions = MapCanvasActions(),
-    frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
+    onOpenCallAndMap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -163,48 +137,19 @@ fun SharedTableSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Shared Table Audio",
+                    text = "Shared Table Room & Relay",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = palette.textPrimary,
                 )
                 Text(
-                    text = "Place your Fire HD 8 or Pixel 8a at the center of the table; others listen on their own headphones.",
+                    text = "Host or join a multi-device tabletop room over Wi-Fi, WebRTC, or Dedicated Map Cam.",
                     fontSize = 12.sp,
                     color = palette.textSecondary,
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            val statusColor = when (sharedTable.connectionStatus) {
-                RelayConnectionStatus.CONNECTED -> palette.emeraldText
-                RelayConnectionStatus.ERROR -> palette.rosePrimary
-                RelayConnectionStatus.CONNECTING -> palette.accentBlue
-                else -> palette.textSecondary
-            }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = palette.surfaceMuted,
-                border = BorderStroke(1.dp, palette.cardBorder),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusColor),
-                    )
-                    Text(
-                        text = sharedTable.connectionStatus.label,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                    )
-                }
-            }
+            ConnectionStatusPill(sharedTable.connectionStatus)
         }
 
         sharedTable.statusError?.let { statusErr ->
@@ -244,8 +189,7 @@ fun SharedTableSection(
                 OutlinedTextField(
                     value = roomCodeInput,
                     onValueChange = { raw ->
-                        val filtered = raw.uppercase().filter { it.isLetterOrDigit() }.take(4)
-                        roomCodeInput = filtered
+                        roomCodeInput = raw.uppercase().filter { it.isLetterOrDigit() }.take(4)
                     },
                     label = { Text("4-Character Table Code") },
                     placeholder = { Text("e.g. A7K2") },
@@ -378,42 +322,6 @@ fun SharedTableSection(
                     }
                 }
             }
-
-            if (showQuickMapSetup) {
-                QuickMapSetupSheet(
-                    initialSpec = mapCanvasState.gridSpec,
-                    onLaunchQuickMap = onApplyQuickMap,
-                    onCancel = { onSetShowQuickMapSetup(false) },
-                )
-            } else if (mapCanvasState.quickMapInitialized) {
-                val camBmp = (videoFrames["map_local"] ?: videoFrames["map"])?.let(frameToImageBitmap)
-                UnifiedMapCanvas(
-                    canvasState = mapCanvasState,
-                    cameraBitmap = camBmp,
-                    calibratingKeystone = false,
-                    showKeystoneButton = false,
-                    inRoom = false,
-                    localPeerId = "local",
-                    localRole = PeerRole.GM,
-                    allowPlayersToDraw = true,
-                    actions = mapCanvasActions.copy(
-                        onSelectBackgroundMode = onSelectMapBackgroundMode,
-                        onOpenGridSetup = { onSetShowQuickMapSetup(true) },
-                        onToggleKeystone = {},
-                        onSelectCell = onSelectMapCell,
-                    ),
-                )
-            } else {
-                OutlinedButton(
-                    onClick = { onSetShowQuickMapSetup(true) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Quick Map Whiteboard Setup (Square / Hex)", fontSize = 12.sp)
-                }
-            }
         } else {
             val inviteUrl = "${settings.serverOrigin.trimEnd('/')}/?room=${activeRoom.roomCode}"
             val qrMatrix = remember(inviteUrl) {
@@ -516,7 +424,7 @@ fun SharedTableSection(
                                     color = palette.textPrimary,
                                 )
                                 Text(
-                                    text = "Others around the table can scan with their phone camera to hear this mic on their own headphones.",
+                                    text = "Scan to join this room's low-lag table audio, voice call, and live battlemap.",
                                     fontSize = 11.sp,
                                     color = palette.textSecondary,
                                 )
@@ -543,6 +451,250 @@ fun SharedTableSection(
                         }
                     }
 
+                    if (sharedTable.isHost) {
+                        Button(
+                            onClick = onToggleEngine,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isEngineRunning) palette.rosePrimary else palette.accentBlue,
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                        ) {
+                            Text(
+                                text = if (isEngineRunning) {
+                                    "Stop Table Microphone Broadcast"
+                                } else {
+                                    "Start Table Microphone Broadcast"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (activeRoom.streamingActive) {
+                                    "● Host mic is streaming live"
+                                } else {
+                                    "○ Waiting for host to start mic"
+                                },
+                                fontSize = 12.sp,
+                                color = if (activeRoom.streamingActive) palette.emeraldText else palette.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = {
+                                    if (!isEngineRunning) onToggleEngine() else onToggleListenerMute()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.textPrimary,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (sharedTable.isListenerMuted) {
+                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = when {
+                                        !isEngineRunning -> "Tap to Hear Audio"
+                                        sharedTable.isListenerMuted -> "Unmute My Feed"
+                                        else -> "Mute My Feed"
+                                    },
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    if (onOpenCallAndMap != null) {
+                        OutlinedButton(
+                            onClick = onOpenCallAndMap,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open Call & Map Workspace", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onLeaveTable,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                    ) {
+                        Text("Leave Shared Table", color = palette.rosePrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Left pane of Call & Map workspace: room summary badge, WebRTC Opus Voice Call controls,
+ * Adaptive Face Cams strip, Dedicated Map-Cam mode bar, and Per-Peer Volume Mixer.
+ */
+@Composable
+fun CallControlsPane(
+    settings: DspSettings,
+    sharedTable: SharedTableUiState,
+    voipState: VoipMeshUiState,
+    voipAecActive: Boolean,
+    aecErleDb: Float,
+    headphonesConnected: Boolean,
+    videoFrames: Map<String, VideoFrameSnapshot>,
+    mapCamConfig: MapCamCalibrationConfig,
+    onUpdateSettings: (DspSettings) -> Unit,
+    onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit,
+    onJoinVoiceCall: () -> Unit,
+    onLeaveVoiceCall: () -> Unit,
+    onToggleLocalMicMute: () -> Unit,
+    onToggleAudioOnlySaver: (Boolean) -> Unit,
+    onSetPeerVolume: (String, Float) -> Unit,
+    onTogglePeerLocalMute: (String) -> Unit,
+    onToggleMapCamRole: () -> Unit,
+    onToggleLocalCamera: () -> Unit,
+    onHostTable: () -> Unit,
+    onOpenSetup: () -> Unit,
+    onOpenQuickMap: () -> Unit,
+    frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTableTonePalette.current
+    val activeRoom = sharedTable.room
+
+    TableToneCard(modifier = modifier) {
+        if (activeRoom == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Voice Call & Table Session",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = "Host or join a room to start the Opus mesh voice call and adaptive face cams.",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                ConnectionStatusPill(sharedTable.connectionStatus)
+            }
+
+            Button(
+                onClick = onOpenSetup,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accentBlue,
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp),
+            ) {
+                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Host or Join Room in Setup", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onHostTable,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Host Now", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenQuickMap,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Quick Map", fontSize = 11.sp)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Room ${activeRoom.roomCode}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = if (sharedTable.isHost) "Hosting · ${activeRoom.hostName}" else "Connected to ${activeRoom.hostName}",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    sharedTable.rttMs?.let { rtt ->
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.accentBlueTint,
+                        ) {
+                            Text(
+                                text = "$rtt ms",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accentBlue,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSetup,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Invite / QR", fontSize = 11.sp)
+                    }
+                }
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.surfaceMuted,
@@ -552,7 +704,7 @@ fun SharedTableSection(
                 ),
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
@@ -644,7 +796,7 @@ fun SharedTableSection(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (voipState.localMicMuted) "Unmute Mic" else "Mute Mic",
+                                text = if (voipState.localMicMuted) "Unmute" else "Mute",
                                 fontSize = 12.sp,
                             )
                         }
@@ -715,78 +867,6 @@ fun SharedTableSection(
                 }
             }
 
-            if (sharedTable.isHost) {
-                        Button(
-                            onClick = onToggleEngine,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isEngineRunning) palette.rosePrimary else palette.accentBlue,
-                                contentColor = Color.White,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp),
-                        ) {
-                            Text(
-                                text = if (isEngineRunning) {
-                                    "Stop Table Microphone Broadcast"
-                                } else {
-                                    "Start Table Microphone Broadcast"
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (activeRoom.streamingActive) {
-                                    "● Host mic is streaming live"
-                                } else {
-                                    "○ Waiting for host to start mic"
-                                },
-                                fontSize = 12.sp,
-                                color = if (activeRoom.streamingActive) palette.emeraldText else palette.textSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
-                                onClick = {
-                                    if (!isEngineRunning) onToggleEngine() else onToggleListenerMute()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.textPrimary,
-                                    contentColor = Color.White,
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (sharedTable.isListenerMuted) {
-                                        Icons.AutoMirrored.Rounded.VolumeOff
-                                    } else {
-                                        Icons.AutoMirrored.Rounded.VolumeUp
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = when {
-                                        !isEngineRunning -> "Tap to Hear Audio"
-                                        sharedTable.isListenerMuted -> "Unmute My Feed"
-                                        else -> "Mute My Feed"
-                                    },
-                                    fontSize = 12.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             if (voipState.inVoiceCall) {
                 CallVideoStrip(
                     userName = settings.userName,
@@ -796,69 +876,6 @@ fun SharedTableSection(
                     onToggleLocalCamera = onToggleLocalCamera,
                     onToggleAudioOnlySaver = onToggleAudioOnlySaver,
                 )
-            }
-
-            val showMapSection = voipState.localRole == PeerRole.MAP_CAM ||
-                voipState.mapCamStreaming ||
-                activeRoom.mapCamPeerId != null ||
-                videoFrames.containsKey("map") ||
-                calibratingMapCam
-
-            if (showQuickMapSetup) {
-                QuickMapSetupSheet(
-                    initialSpec = mapCanvasState.gridSpec,
-                    onLaunchQuickMap = onApplyQuickMap,
-                    onCancel = { onSetShowQuickMapSetup(false) },
-                )
-            }
-
-            if (showMapSection || mapCanvasState.quickMapInitialized) {
-                val activeMapSnap = videoFrames["map_local"] ?: videoFrames["map"]
-                val cameraBitmap = remember(activeMapSnap) { activeMapSnap?.let(frameToImageBitmap) }
-                UnifiedMapCanvas(
-                    canvasState = mapCanvasState,
-                    cameraBitmap = cameraBitmap,
-                    calibratingKeystone = calibratingMapCam,
-                    showKeystoneButton = showMapSection || voipState.localRole != PeerRole.MAP_CAM,
-                    inRoom = true,
-                    localPeerId = sharedTable.myClientId,
-                    localRole = voipState.localRole,
-                    allowPlayersToDraw = voipState.permissions.allowPlayersToDraw,
-                    actions = mapCanvasActions.copy(
-                        onSelectBackgroundMode = onSelectMapBackgroundMode,
-                        onOpenGridSetup = { onSetShowQuickMapSetup(!showQuickMapSetup) },
-                        onToggleKeystone = { onSetCalibratingMapCam(!calibratingMapCam) },
-                        onSelectCell = onSelectMapCell,
-                    ),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onSetShowQuickMapSetup(!showQuickMapSetup) },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Quick Map", fontSize = 11.sp)
-                }
-                if (voipState.localRole != PeerRole.MAP_CAM) {
-                    OutlinedButton(
-                        onClick = onToggleMapCamSharing,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(if (voipState.mapCamStreaming) "Stop Map Cam" else "Share Map Cam", fontSize = 11.sp)
-                    }
-                }
             }
 
             if (voipState.localRole == PeerRole.MAP_CAM) {
@@ -897,21 +914,6 @@ fun SharedTableSection(
                         Text("Exit Map Cam", fontSize = 11.sp, color = palette.rosePrimary)
                     }
                 }
-            }
-
-            if (calibratingMapCam) {
-                MapCamCalibrationOverlay(
-                    config = mapCamConfig,
-                    availableCameras = availableCameras,
-                    savedPresetKeys = mapCamPresets.keys,
-                    rawSnapshot = videoFrames["map_raw"],
-                    deskewedSnapshot = videoFrames["map_local"],
-                    frameToImageBitmap = frameToImageBitmap,
-                    onUpdateConfig = onUpdateMapCamConfig,
-                    onSelectCamera = onSelectMapCamera,
-                    onSavePreset = onSaveMapCamPreset,
-                    onDone = { onSetCalibratingMapCam(false) },
-                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1007,11 +1009,7 @@ fun SharedTableSection(
                                     },
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
-                                    color = when {
-                                        p.audioMuted || peerState?.localMuted == true -> palette.rosePrimary
-                                        isSpeaking -> palette.emeraldText
-                                        else -> palette.emeraldText
-                                    },
+                                    color = if (p.audioMuted || peerState?.localMuted == true) palette.rosePrimary else palette.emeraldText,
                                 )
                             }
 
@@ -1055,16 +1053,292 @@ fun SharedTableSection(
                     }
                 }
             }
+        }
+    }
+}
 
+/**
+ * Right pane of Call & Map workspace: Unified Battlemap Canvas (Camera Feed or Square/Hex Grid),
+ * Quick Map setup sheet, whiteboard toolkit, laser pointers, and overhead Map-Cam keystone editor.
+ */
+@Composable
+fun BattlemapWorkspacePane(
+    sharedTable: SharedTableUiState,
+    voipState: VoipMeshUiState,
+    videoFrames: Map<String, VideoFrameSnapshot>,
+    availableCameras: List<CameraDeviceOption>,
+    mapCamConfig: MapCamCalibrationConfig,
+    mapCamPresets: Map<String, MapCamCalibrationConfig>,
+    calibratingMapCam: Boolean,
+    mapCanvasState: MapCanvasState,
+    showQuickMapSetup: Boolean,
+    spaceHoldToPoint: Boolean = false,
+    expandedCanvas: Boolean = false,
+    onSetCalibratingMapCam: (Boolean) -> Unit,
+    onToggleMapCamSharing: () -> Unit,
+    onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit,
+    onSaveMapCamPreset: () -> Unit,
+    onSelectMapCamera: (String) -> Unit,
+    onSetShowQuickMapSetup: (Boolean) -> Unit,
+    onApplyQuickMap: (GridSpec) -> Unit,
+    onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit,
+    onSelectMapCell: (GridCell?) -> Unit,
+    mapCanvasActions: MapCanvasActions,
+    frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap?,
+    onOpenSetup: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTableTonePalette.current
+    val activeRoom = sharedTable.room
+    val inRoom = activeRoom != null
+    val showMapSection = voipState.localRole == PeerRole.MAP_CAM ||
+        voipState.mapCamStreaming ||
+        activeRoom?.mapCamPeerId != null ||
+        videoFrames.containsKey("map") ||
+        calibratingMapCam
+
+    TableToneCard(modifier = modifier) {
+        if (showQuickMapSetup) {
+            QuickMapSetupSheet(
+                initialSpec = mapCanvasState.gridSpec,
+                onLaunchQuickMap = onApplyQuickMap,
+                onCancel = { onSetShowQuickMapSetup(false) },
+            )
+        }
+
+        if (showMapSection || mapCanvasState.quickMapInitialized) {
+            val activeMapSnap = videoFrames["map_local"] ?: videoFrames["map"]
+            val cameraBitmap = remember(activeMapSnap) { activeMapSnap?.let(frameToImageBitmap) }
+            UnifiedMapCanvas(
+                canvasState = mapCanvasState,
+                cameraBitmap = cameraBitmap,
+                calibratingKeystone = calibratingMapCam,
+                showKeystoneButton = inRoom && (showMapSection || voipState.localRole != PeerRole.MAP_CAM),
+                inRoom = inRoom,
+                localPeerId = if (inRoom) sharedTable.myClientId else "local",
+                localRole = if (inRoom) voipState.localRole else PeerRole.GM,
+                allowPlayersToDraw = if (inRoom) voipState.permissions.allowPlayersToDraw else true,
+                spaceHoldToPoint = spaceHoldToPoint,
+                expandedCanvas = expandedCanvas,
+                actions = mapCanvasActions.copy(
+                    onSelectBackgroundMode = onSelectMapBackgroundMode,
+                    onOpenGridSetup = { onSetShowQuickMapSetup(!showQuickMapSetup) },
+                    onToggleKeystone = { if (inRoom) onSetCalibratingMapCam(!calibratingMapCam) },
+                    onSelectCell = onSelectMapCell,
+                ),
+            )
+        } else if (!showQuickMapSetup) {
+            Text(
+                text = "Unified Tactical Battlemap",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = "Launch an instant Square or Hex whiteboard grid offline, or share a live keystoned 1080p Map Cam once in a room.",
+                fontSize = 12.sp,
+                color = palette.textSecondary,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(
-                onClick = onLeaveTable,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp),
+                onClick = { onSetShowQuickMapSetup(!showQuickMapSetup) },
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.weight(1f),
             ) {
-                Text("Leave Shared Table", color = palette.rosePrimary, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(if (mapCanvasState.quickMapInitialized) "Edit Grid" else "Quick Map (Square / Hex)", fontSize = 11.sp)
             }
+            if (inRoom && voipState.localRole != PeerRole.MAP_CAM) {
+                OutlinedButton(
+                    onClick = onToggleMapCamSharing,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(if (voipState.mapCamStreaming) "Stop Map Cam" else "Share Map Cam", fontSize = 11.sp)
+                }
+            } else if (!inRoom && onOpenSetup != null) {
+                TextButton(
+                    onClick = onOpenSetup,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text("Room Setup", fontSize = 11.sp)
+                }
+            }
+        }
+
+        if (calibratingMapCam) {
+            MapCamCalibrationOverlay(
+                config = mapCamConfig,
+                availableCameras = availableCameras,
+                savedPresetKeys = mapCamPresets.keys,
+                rawSnapshot = videoFrames["map_raw"],
+                deskewedSnapshot = videoFrames["map_local"],
+                frameToImageBitmap = frameToImageBitmap,
+                onUpdateConfig = onUpdateMapCamConfig,
+                onSelectCamera = onSelectMapCamera,
+                onSavePreset = onSaveMapCamPreset,
+                onDone = { onSetCalibratingMapCam(false) },
+            )
+        }
+    }
+}
+
+/**
+ * Combined Shared Table compatibility wrapper composing [RoomSetupSection], [CallControlsPane],
+ * and [BattlemapWorkspacePane].
+ */
+@Composable
+fun SharedTableSection(
+    settings: DspSettings,
+    sharedTable: SharedTableUiState,
+    isEngineRunning: Boolean,
+    onUpdateSettings: (DspSettings) -> Unit,
+    onHostTable: () -> Unit,
+    onJoinTable: (roomCode: String) -> Unit,
+    onLeaveTable: () -> Unit,
+    onToggleEngine: () -> Unit,
+    onToggleListenerMute: () -> Unit,
+    voipState: VoipMeshUiState = VoipMeshUiState(),
+    voipAecActive: Boolean = false,
+    aecErleDb: Float = 0f,
+    headphonesConnected: Boolean = false,
+    onJoinVoiceCall: () -> Unit = {},
+    onLeaveVoiceCall: () -> Unit = {},
+    onToggleLocalMicMute: () -> Unit = {},
+    onToggleAudioOnlySaver: (Boolean) -> Unit = {},
+    onSetPeerVolume: (String, Float) -> Unit = { _, _ -> },
+    onTogglePeerLocalMute: (String) -> Unit = {},
+    onToggleMapCamRole: () -> Unit = {},
+    onJoinAsDedicatedMapCam: (String) -> Unit = {},
+    videoFrames: Map<String, VideoFrameSnapshot> = emptyMap(),
+    onToggleLocalCamera: () -> Unit = {},
+    availableCameras: List<CameraDeviceOption> = emptyList(),
+    mapCamConfig: MapCamCalibrationConfig = MapCamCalibrationConfig(),
+    mapCamPresets: Map<String, MapCamCalibrationConfig> = emptyMap(),
+    calibratingMapCam: Boolean = false,
+    onSetCalibratingMapCam: (Boolean) -> Unit = {},
+    onToggleMapCamSharing: () -> Unit = {},
+    onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit = {},
+    onSaveMapCamPreset: () -> Unit = {},
+    onSelectMapCamera: (String) -> Unit = {},
+    mapCanvasState: MapCanvasState = MapCanvasState(),
+    showQuickMapSetup: Boolean = false,
+    onSetShowQuickMapSetup: (Boolean) -> Unit = {},
+    onApplyQuickMap: (GridSpec) -> Unit = {},
+    onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit = {},
+    onSelectMapCell: (GridCell?) -> Unit = {},
+    mapCanvasActions: MapCanvasActions = MapCanvasActions(),
+    frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
+    onShareInvite: ((roomCode: String, inviteUrl: String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        RoomSetupSection(
+            settings = settings,
+            sharedTable = sharedTable,
+            isEngineRunning = isEngineRunning,
+            onUpdateSettings = onUpdateSettings,
+            onHostTable = onHostTable,
+            onJoinTable = onJoinTable,
+            onLeaveTable = onLeaveTable,
+            onToggleEngine = onToggleEngine,
+            onToggleListenerMute = onToggleListenerMute,
+            onJoinAsDedicatedMapCam = onJoinAsDedicatedMapCam,
+            onShareInvite = onShareInvite,
+        )
+        CallControlsPane(
+            settings = settings,
+            sharedTable = sharedTable,
+            voipState = voipState,
+            voipAecActive = voipAecActive,
+            aecErleDb = aecErleDb,
+            headphonesConnected = headphonesConnected,
+            videoFrames = videoFrames,
+            mapCamConfig = mapCamConfig,
+            onUpdateSettings = onUpdateSettings,
+            onUpdateMapCamConfig = onUpdateMapCamConfig,
+            onJoinVoiceCall = onJoinVoiceCall,
+            onLeaveVoiceCall = onLeaveVoiceCall,
+            onToggleLocalMicMute = onToggleLocalMicMute,
+            onToggleAudioOnlySaver = onToggleAudioOnlySaver,
+            onSetPeerVolume = onSetPeerVolume,
+            onTogglePeerLocalMute = onTogglePeerLocalMute,
+            onToggleMapCamRole = onToggleMapCamRole,
+            onToggleLocalCamera = onToggleLocalCamera,
+            onHostTable = onHostTable,
+            onOpenSetup = {},
+            onOpenQuickMap = { onSetShowQuickMapSetup(true) },
+            frameToImageBitmap = frameToImageBitmap,
+        )
+        BattlemapWorkspacePane(
+            sharedTable = sharedTable,
+            voipState = voipState,
+            videoFrames = videoFrames,
+            availableCameras = availableCameras,
+            mapCamConfig = mapCamConfig,
+            mapCamPresets = mapCamPresets,
+            calibratingMapCam = calibratingMapCam,
+            mapCanvasState = mapCanvasState,
+            showQuickMapSetup = showQuickMapSetup,
+            onSetCalibratingMapCam = onSetCalibratingMapCam,
+            onToggleMapCamSharing = onToggleMapCamSharing,
+            onUpdateMapCamConfig = onUpdateMapCamConfig,
+            onSaveMapCamPreset = onSaveMapCamPreset,
+            onSelectMapCamera = onSelectMapCamera,
+            onSetShowQuickMapSetup = onSetShowQuickMapSetup,
+            onApplyQuickMap = onApplyQuickMap,
+            onSelectMapBackgroundMode = onSelectMapBackgroundMode,
+            onSelectMapCell = onSelectMapCell,
+            mapCanvasActions = mapCanvasActions,
+            frameToImageBitmap = frameToImageBitmap,
+        )
+    }
+}
+
+@Composable
+private fun ConnectionStatusPill(status: RelayConnectionStatus) {
+    val palette = LocalTableTonePalette.current
+    val statusColor = when (status) {
+        RelayConnectionStatus.CONNECTED -> palette.emeraldText
+        RelayConnectionStatus.ERROR -> palette.rosePrimary
+        RelayConnectionStatus.CONNECTING -> palette.accentBlue
+        else -> palette.textSecondary
+    }
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = palette.surfaceMuted,
+        border = BorderStroke(1.dp, palette.cardBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(statusColor),
+            )
+            Text(
+                text = status.label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = statusColor,
+            )
         }
     }
 }
