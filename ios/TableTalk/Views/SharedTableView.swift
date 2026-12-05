@@ -102,6 +102,26 @@ struct SharedTableView: View {
             Text("Tripod mode: joins audio-muted, dims screen, and streams cropped & keystoned 1080p overhead map.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+
+            Divider()
+
+            if viewModel.showQuickMapSetup {
+                QuickMapSetupView(
+                    initialSpec: viewModel.mapCanvasState.gridSpec,
+                    onLaunchQuickMap: { viewModel.applyQuickMap($0) },
+                    onCancel: { viewModel.showQuickMapSetup = false }
+                )
+            } else if viewModel.mapCanvasState.quickMapInitialized {
+                UnifiedMapCanvasView(viewModel: viewModel, showKeystoneButton: false)
+            } else {
+                Button {
+                    viewModel.showQuickMapSetup = true
+                } label: {
+                    Label("Quick Map Whiteboard Setup (Square / Hex)", systemImage: "square.grid.3x3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .padding()
         .background(Color.ttCardBackground)
@@ -167,27 +187,63 @@ struct SharedTableView: View {
                 viewModel.videoFrames["map"] != nil ||
                 viewModel.calibratingMapCam
 
-            if showMapSection {
-                MapCamFeedCard(viewModel: viewModel)
-            } else {
-                HStack(spacing: 10) {
-                    Button {
-                        viewModel.setCalibratingMapCam(true)
-                    } label: {
-                        Label("Calibrate Map Cam", systemImage: "crop")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+            if viewModel.showQuickMapSetup {
+                QuickMapSetupView(
+                    initialSpec: viewModel.mapCanvasState.gridSpec,
+                    onLaunchQuickMap: { viewModel.applyQuickMap($0) },
+                    onCancel: { viewModel.showQuickMapSetup = false }
+                )
+            }
 
+            if showMapSection || viewModel.mapCanvasState.quickMapInitialized {
+                UnifiedMapCanvasView(
+                    viewModel: viewModel,
+                    showKeystoneButton: showMapSection || viewModel.voipState.localRole != .mapCam
+                )
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    viewModel.showQuickMapSetup.toggle()
+                } label: {
+                    Label("Quick Map", systemImage: "square.grid.3x3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                if viewModel.voipState.localRole != .mapCam {
                     Button {
                         viewModel.toggleMapCamSharing()
                     } label: {
-                        Text("Share Overhead Map")
+                        Text(viewModel.voipState.mapCamStreaming ? "Stop Map Cam" : "Share Map Cam")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .tint(viewModel.voipState.mapCamStreaming ? .teal : .secondary)
                 }
-                .font(.caption.weight(.semibold))
+            }
+            .font(.caption.weight(.semibold))
+
+            if viewModel.voipState.localRole == .mapCam {
+                HStack {
+                    Toggle("Dim Screen", isOn: Binding(
+                        get: { viewModel.mapCamConfig.dimScreenWhenDedicated },
+                        set: { dim in
+                            var next = viewModel.mapCamConfig
+                            next.dimScreenWhenDedicated = dim
+                            viewModel.updateMapCamConfig(next)
+                        }
+                    ))
+                    .font(.caption)
+
+                    Spacer()
+
+                    Button("Exit Map Cam", role: .destructive) {
+                        viewModel.toggleMapCamRole()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                }
             }
 
             if viewModel.calibratingMapCam {

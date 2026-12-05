@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `6 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` complete**. **Next up:** Phase `3.1`.
+**Overall Progress:** `7 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1` complete**. **Next up:** Phase `3.2`.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -17,7 +17,7 @@
 | **`2.1`** | Video Calls & Map Cam | **Done** | Shared 4-corner `HomographySolver` + `core/vision/PerspectiveWarp` & paper cleanup |
 | **`2.2`** | Video Calls & Map Cam | **Done** | Adaptive face cams (`720p -> 360p -> 180p -> auto-pause`) with strict audio-first priority |
 | **`2.3`** | Video Calls & Map Cam | **Done** | Live keystone/cropped Top-Down Map Cam (`1080p @ 15-24 fps`) + muted Dedicated Map-Cam join mode |
-| **`3.1`** | Quick-Map & Pointers | Pending | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
+| **`3.1`** | Quick-Map & Pointers | Done | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
 | **`3.2`** | Quick-Map & Pointers | Pending | Whiteboard toolkit (Pen, Line, Circle/AoE, Cone, Eraser, Undo/Redo) & GM draw lock |
 | **`3.3`** | Quick-Map & Pointers | Pending | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
 | **`4.1`** | Sheets, Notes & Mini-Sheet | Pending | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
@@ -139,10 +139,10 @@ flowchart TD
 ## Phase 3 — Unified Quick-Map Whiteboard & Shared Player Pointers
 
 ### `3.1` — Unified Map Canvas & Quick-Map Configurable Grid Engine
-- [ ] Define immutable canvas models in `shared/src/main/kotlin/com/tabletalk/app/model/MapCanvasModels.kt` (`MapBackgroundMode`: `CAMERA_FEED` | `WHITEBOARD_GRID`; `GridSpec`: `SQUARE` | `HEX_POINTY` | `HEX_FLAT`, `8..40` columns/rows, opacity/color, optional virtual grid over camera feed; normalized `0..1` `VectorStroke`).
-- [ ] Build `QuickMapSetupSheet.kt` / `QuickMapSetupView.swift`: choose Square or Hex grid, drag grid size slider (`10x10..40x40`), select parchment/dark-slate/white canvas, and start drawing in 2 taps.
-- [ ] Build `UnifiedMapCanvas.kt` (`shared-ui/`) & `UnifiedMapCanvasView.swift` (`ios/`) with pinch-to-zoom, 2-finger/middle-mouse pan, and fit-to-screen reset.
-- [ ] Verify: `:shared` unit tests validate normalized grid hit-testing and stroke coordinate round-tripping across Phone (`390x844`), Alexa Tab 8 (`1340x800`), and Desktop (`1180x760`) viewports.
+- [x] Define immutable canvas models in `shared/src/main/kotlin/com/tabletalk/app/model/MapCanvasModels.kt` (`MapBackgroundMode`: `CAMERA_FEED` | `WHITEBOARD_GRID`; `GridSpec`: `SQUARE` | `HEX_POINTY` | `HEX_FLAT`, `8..40` columns/rows, opacity/color, optional virtual grid over camera feed; normalized `0..1` `VectorStroke`).
+- [x] Build `QuickMapSetupSheet.kt` / `QuickMapSetupView.swift`: choose Square or Hex grid, drag grid size slider (`10x10..40x40`), select parchment/dark-slate/white canvas, and start drawing in 2 taps.
+- [x] Build `UnifiedMapCanvas.kt` (`shared-ui/`) & `UnifiedMapCanvasView.swift` (`ios/`) with pinch-to-zoom, 2-finger/middle-mouse pan, and fit-to-screen reset.
+- [x] Verify: `:shared` unit tests validate normalized grid hit-testing and stroke coordinate round-tripping across Phone (`390x844`), Alexa Tab 8 (`1340x800`), and Desktop (`1180x760`) viewports.
 
 ### `3.2` — Whiteboard Drawing Toolkit & GM Permission Toggle
 - [ ] Implement compact whiteboard tools on both Compose and SwiftUI: Freehand Pen, Straight Wall Line (with optional grid snap), Circle/Radius AoE (cell radius readout), Cone Template, Stroke Eraser, 6 high-contrast ink swatches, Undo/Redo, Clear Ink, and local PNG snapshot export.

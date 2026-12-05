@@ -4,7 +4,11 @@ import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.GridCell
+import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.MapBackgroundMode
+import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.VocalProfile
@@ -69,6 +73,17 @@ class DesktopViewModel(
                 desktopWebRtcEngine.setLocalCameraRunning(false)
             }
         }
+        scope.launch {
+            voipState.collect { voip ->
+                if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
+                    !_mapCanvasState.value.quickMapInitialized
+                ) {
+                    _mapCanvasState.value = _mapCanvasState.value.copy(
+                        backgroundMode = MapBackgroundMode.CAMERA_FEED,
+                    )
+                }
+            }
+        }
     }
 
     val voipState: StateFlow<VoipMeshUiState> = voipCoordinator.state
@@ -87,6 +102,12 @@ class DesktopViewModel(
 
     private val _calibratingMapCam = MutableStateFlow(false)
     val calibratingMapCam: StateFlow<Boolean> = _calibratingMapCam.asStateFlow()
+
+    private val _mapCanvasState = MutableStateFlow(MapCanvasState())
+    val mapCanvasState: StateFlow<MapCanvasState> = _mapCanvasState.asStateFlow()
+
+    private val _showQuickMapSetup = MutableStateFlow(false)
+    val showQuickMapSetup: StateFlow<Boolean> = _showQuickMapSetup.asStateFlow()
 
     private val _loopbackHistory = MutableStateFlow<List<LoopbackResult>>(emptyList())
     val loopbackHistory: StateFlow<List<LoopbackResult>> = _loopbackHistory.asStateFlow()
@@ -400,12 +421,44 @@ class DesktopViewModel(
             desktopWebRtcEngine.updateMapCamConfig(_mapCamConfig.value)
             desktopWebRtcEngine.setMapCameraRunning(true)
             voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+            _mapCanvasState.value = _mapCanvasState.value.copy(backgroundMode = MapBackgroundMode.CAMERA_FEED)
         } else {
             voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
             if (!_calibratingMapCam.value) {
                 desktopWebRtcEngine.setMapCameraRunning(false)
             }
         }
+    }
+
+    fun setShowQuickMapSetup(show: Boolean) {
+        _showQuickMapSetup.value = show
+    }
+
+    fun applyQuickMap(spec: GridSpec) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            backgroundMode = MapBackgroundMode.WHITEBOARD_GRID,
+            gridSpec = spec.clamped(),
+            quickMapInitialized = true,
+            highlightedCell = null,
+        )
+        _showQuickMapSetup.value = false
+    }
+
+    fun setMapBackgroundMode(mode: MapBackgroundMode) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            backgroundMode = mode,
+            quickMapInitialized = true,
+        )
+    }
+
+    fun updateGridSpec(spec: GridSpec) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            gridSpec = spec.clamped(),
+        )
+    }
+
+    fun selectMapCell(cell: GridCell?) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(highlightedCell = cell)
     }
 
     private fun refreshMapCamDevices() {

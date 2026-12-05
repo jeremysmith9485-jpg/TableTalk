@@ -35,6 +35,8 @@ final class TableTalkViewModel: ObservableObject {
     @Published private(set) var mapCamPresets: [String: MapCamCalibrationConfig] = MapCamPresetStore.loadPresets()
     @Published var mapCamConfig: MapCamCalibrationConfig = MapCamPresetStore.loadPresets().values.first ?? MapCamCalibrationConfig()
     @Published var calibratingMapCam: Bool = false
+    @Published var mapCanvasState = MapCanvasState()
+    @Published var showQuickMapSetup: Bool = false
 
     #if os(iOS)
     private var previousBrightnessBeforeMapCam: CGFloat? = nil
@@ -108,6 +110,10 @@ final class TableTalkViewModel: ObservableObject {
             .sink { [weak self] next in
                 guard let self else { return }
                 self.voipState = next
+                if (next.localRole == .mapCam || next.mapCamStreaming || next.mapCamPeerId != nil) &&
+                    !self.mapCanvasState.quickMapInitialized {
+                    self.mapCanvasState.backgroundMode = .cameraFeed
+                }
                 self.updateDedicatedScreenBehavior(state: next, cfg: self.mapCamConfig, calibrating: self.calibratingMapCam)
             }
             .store(in: &cancellables)
@@ -465,6 +471,7 @@ final class TableTalkViewModel: ObservableObject {
                 self.appleWebRtcEngine.updateMapCamConfig(self.mapCamConfig)
                 self.appleWebRtcEngine.setMapCameraRunning(true)
                 self.voipCoordinator.setMapCamSharing(true, targetFps: self.mapCamConfig.targetFps)
+                self.mapCanvasState.backgroundMode = .cameraFeed
             }
         } else {
             voipCoordinator.setMapCamSharing(false, targetFps: mapCamConfig.targetFps)
@@ -472,6 +479,27 @@ final class TableTalkViewModel: ObservableObject {
                 appleWebRtcEngine.setMapCameraRunning(false)
             }
         }
+    }
+
+    func applyQuickMap(_ spec: GridSpec) {
+        mapCanvasState.backgroundMode = .whiteboardGrid
+        mapCanvasState.gridSpec = spec.clamped()
+        mapCanvasState.quickMapInitialized = true
+        mapCanvasState.highlightedCell = null
+        showQuickMapSetup = false
+    }
+
+    func setMapBackgroundMode(_ mode: MapBackgroundMode) {
+        mapCanvasState.backgroundMode = mode
+        mapCanvasState.quickMapInitialized = true
+    }
+
+    func updateGridSpec(_ spec: GridSpec) {
+        mapCanvasState.gridSpec = spec.clamped()
+    }
+
+    func selectMapCell(_ cell: GridCell?) {
+        mapCanvasState.highlightedCell = cell
     }
 
     private func refreshMapCamDevices() {

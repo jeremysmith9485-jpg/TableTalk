@@ -55,7 +55,11 @@ import com.tabletalk.app.audio.OboeBackendFormatter
 import com.tabletalk.app.audio.TableLayoutClass
 import com.tabletalk.app.model.AudioTelemetry
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.GridCell
+import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.MapBackgroundMode
+import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
@@ -134,6 +138,12 @@ fun TableToneApp(
     onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit = {},
     onSaveMapCamPreset: () -> Unit = {},
     onSelectMapCamera: (String) -> Unit = {},
+    mapCanvasState: MapCanvasState = MapCanvasState(),
+    showQuickMapSetup: Boolean = false,
+    onSetShowQuickMapSetup: (Boolean) -> Unit = {},
+    onApplyQuickMap: (GridSpec) -> Unit = {},
+    onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit = {},
+    onSelectMapCell: (GridCell?) -> Unit = {},
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap? = { null },
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
@@ -415,6 +425,12 @@ fun TableToneApp(
                                     onUpdateMapCamConfig = onUpdateMapCamConfig,
                                     onSaveMapCamPreset = onSaveMapCamPreset,
                                     onSelectMapCamera = onSelectMapCamera,
+                                    mapCanvasState = mapCanvasState,
+                                    showQuickMapSetup = showQuickMapSetup,
+                                    onSetShowQuickMapSetup = onSetShowQuickMapSetup,
+                                    onApplyQuickMap = onApplyQuickMap,
+                                    onSelectMapBackgroundMode = onSelectMapBackgroundMode,
+                                    onSelectMapCell = onSelectMapCell,
                                     frameToImageBitmap = frameToImageBitmap,
                                     onShareInvite = onShareInvite,
                                 )
@@ -515,6 +531,12 @@ fun TableToneApp(
                                     onUpdateMapCamConfig = onUpdateMapCamConfig,
                                     onSaveMapCamPreset = onSaveMapCamPreset,
                                     onSelectMapCamera = onSelectMapCamera,
+                                    mapCanvasState = mapCanvasState,
+                                    showQuickMapSetup = showQuickMapSetup,
+                                    onSetShowQuickMapSetup = onSetShowQuickMapSetup,
+                                    onApplyQuickMap = onApplyQuickMap,
+                                    onSelectMapBackgroundMode = onSelectMapBackgroundMode,
+                                    onSelectMapCell = onSelectMapCell,
                                     frameToImageBitmap = frameToImageBitmap,
                                     onShareInvite = onShareInvite,
                                 )
@@ -616,6 +638,12 @@ fun TableToneApp(
                                 onUpdateMapCamConfig = onUpdateMapCamConfig,
                                 onSaveMapCamPreset = onSaveMapCamPreset,
                                 onSelectMapCamera = onSelectMapCamera,
+                                mapCanvasState = mapCanvasState,
+                                showQuickMapSetup = showQuickMapSetup,
+                                onSetShowQuickMapSetup = onSetShowQuickMapSetup,
+                                onApplyQuickMap = onApplyQuickMap,
+                                onSelectMapBackgroundMode = onSelectMapBackgroundMode,
+                                onSelectMapCell = onSelectMapCell,
                                 frameToImageBitmap = frameToImageBitmap,
                                 onShareInvite = onShareInvite,
                             )

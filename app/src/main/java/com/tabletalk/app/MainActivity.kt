@@ -48,6 +48,8 @@ class MainActivity : ComponentActivity() {
             val mapCamConfig by vm.mapCamConfig.collectAsState()
             val mapCamPresets by vm.mapCamPresets.collectAsState()
             val calibratingMapCam by vm.calibratingMapCam.collectAsState()
+            val mapCanvasState by vm.mapCanvasState.collectAsState()
+            val showQuickMapSetup by vm.showQuickMapSetup.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -251,6 +253,12 @@ class MainActivity : ComponentActivity() {
                     onUpdateMapCamConfig = vm::updateMapCamConfig,
                     onSaveMapCamPreset = vm::saveMapCamPreset,
                     onSelectMapCamera = vm::selectMapCamera,
+                    mapCanvasState = mapCanvasState,
+                    showQuickMapSetup = showQuickMapSetup,
+                    onSetShowQuickMapSetup = vm::setShowQuickMapSetup,
+                    onApplyQuickMap = vm::applyQuickMap,
+                    onSelectMapBackgroundMode = vm::setMapBackgroundMode,
+                    onSelectMapCell = vm::selectMapCell,
                     frameToImageBitmap = { snap ->
                         if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                             Bitmap.createBitmap(snap.argbPixels, snap.width, snap.height, Bitmap.Config.ARGB_8888)

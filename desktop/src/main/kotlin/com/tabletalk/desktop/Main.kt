@@ -106,6 +106,8 @@ fun main() {
             val mapCamConfig by vm.mapCamConfig.collectAsState()
             val mapCamPresets by vm.mapCamPresets.collectAsState()
             val calibratingMapCam by vm.calibratingMapCam.collectAsState()
+            val mapCanvasState by vm.mapCanvasState.collectAsState()
+            val showQuickMapSetup by vm.showQuickMapSetup.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -232,6 +234,12 @@ fun main() {
                             onUpdateMapCamConfig = vm::updateMapCamConfig,
                             onSaveMapCamPreset = vm::saveMapCamPreset,
                             onSelectMapCamera = vm::selectMapCamera,
+                            mapCanvasState = mapCanvasState,
+                            showQuickMapSetup = showQuickMapSetup,
+                            onSetShowQuickMapSetup = vm::setShowQuickMapSetup,
+                            onApplyQuickMap = vm::applyQuickMap,
+                            onSelectMapBackgroundMode = vm::setMapBackgroundMode,
+                            onSelectMapCell = vm::selectMapCell,
                             frameToImageBitmap = { snap ->
                                 if (snap.width > 0 && snap.height > 0 && snap.argbPixels.size >= snap.width * snap.height) {
                                     BufferedImage(snap.width, snap.height, BufferedImage.TYPE_INT_ARGB).apply {

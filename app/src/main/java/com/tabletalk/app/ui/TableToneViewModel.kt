@@ -16,7 +16,11 @@ import com.tabletalk.app.model.BtRouteProfile
 import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.GridCell
+import com.tabletalk.app.model.GridSpec
 import com.tabletalk.app.model.LoopbackResult
+import com.tabletalk.app.model.MapBackgroundMode
+import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
@@ -74,6 +78,12 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _calibratingMapCam = MutableStateFlow(false)
     val calibratingMapCam: StateFlow<Boolean> = _calibratingMapCam.asStateFlow()
 
+    private val _mapCanvasState = MutableStateFlow(MapCanvasState())
+    val mapCanvasState: StateFlow<MapCanvasState> = _mapCanvasState.asStateFlow()
+
+    private val _showQuickMapSetup = MutableStateFlow(false)
+    val showQuickMapSetup: StateFlow<Boolean> = _showQuickMapSetup.asStateFlow()
+
     private var boundService: TableToneAudioService? = null
     private var isBound = false
     private var telemetryJob: Job? = null
@@ -115,7 +125,16 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
             voipJob?.cancel()
             voipJob = viewModelScope.launch {
-                svc.voipCoordinator.state.collect { _voipState.value = it }
+                svc.voipCoordinator.state.collect { voip ->
+                    _voipState.value = voip
+                    if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
+                        !_mapCanvasState.value.quickMapInitialized
+                    ) {
+                        _mapCanvasState.value = _mapCanvasState.value.copy(
+                            backgroundMode = MapBackgroundMode.CAMERA_FEED,
+                        )
+                    }
+                }
             }
 
             videoFramesJob?.cancel()
@@ -502,12 +521,44 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             svc.webRtcEngine.updateMapCamConfig(_mapCamConfig.value)
             svc.webRtcEngine.setMapCameraRunning(true)
             svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+            _mapCanvasState.value = _mapCanvasState.value.copy(backgroundMode = MapBackgroundMode.CAMERA_FEED)
         } else {
             svc.voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
             if (!_calibratingMapCam.value) {
                 svc.webRtcEngine.setMapCameraRunning(false)
             }
         }
+    }
+
+    fun setShowQuickMapSetup(show: Boolean) {
+        _showQuickMapSetup.value = show
+    }
+
+    fun applyQuickMap(spec: GridSpec) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            backgroundMode = MapBackgroundMode.WHITEBOARD_GRID,
+            gridSpec = spec.clamped(),
+            quickMapInitialized = true,
+            highlightedCell = null,
+        )
+        _showQuickMapSetup.value = false
+    }
+
+    fun setMapBackgroundMode(mode: MapBackgroundMode) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            backgroundMode = mode,
+            quickMapInitialized = true,
+        )
+    }
+
+    fun updateGridSpec(spec: GridSpec) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(
+            gridSpec = spec.clamped(),
+        )
+    }
+
+    fun selectMapCell(cell: GridCell?) {
+        _mapCanvasState.value = _mapCanvasState.value.copy(highlightedCell = cell)
     }
 
     fun toggleListenerMute() {
