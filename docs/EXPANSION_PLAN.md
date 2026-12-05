@@ -1,0 +1,193 @@
+# TableTalk v0.3 Multiphase Expansion Plan & Checklist
+
+**Overall Progress:** `2 / 14` sub-phases complete — **Phases `1.1` & `1.2` complete**. **Next up:** Phase `1.3`.
+
+> [!NOTE]
+> Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
+
+---
+
+## Phase Roadmap Overview
+
+| Sub-Phase | Phase & Milestone | Status | Core Deliverable |
+| :--- | :--- | :--- | :--- |
+| **`1.1`** | Audio-First VoIP & AEC | **Done** | C++17 `TableTalkAec`, route-aware duplex VoIP bus & Kotlin/Apple/Desktop parity |
+| **`1.2`** | Audio-First VoIP & AEC | **Done** | WebRTC `/ws-table` signaling extension (`server/signaling/`, `coturn`) & `:shared` + Swift mesh coordinator |
+| **`1.3`** | Audio-First VoIP & AEC | Pending | Custom WebRTC Opus VoIP transport wired directly into native DSP engines across 5 OSes |
+| **`2.1`** | Video Calls & Map Cam | Pending | Shared 4-corner `HomographySolver` + `core/vision/PerspectiveWarp` & paper cleanup |
+| **`2.2`** | Video Calls & Map Cam | Pending | Adaptive face cams (`720p -> 360p -> 180p -> auto-pause`) with strict audio-first priority |
+| **`2.3`** | Video Calls & Map Cam | Pending | Live keystone/cropped Top-Down Map Cam (`1080p @ 15-24 fps`) + muted Dedicated Map-Cam join mode |
+| **`3.1`** | Quick-Map & Pointers | Pending | Unified Battlemap Canvas (`Camera` or `Square`/`Hex` grid) & Quick-Map setup sheet |
+| **`3.2`** | Quick-Map & Pointers | Pending | Whiteboard toolkit (Pen, Line, Circle/AoE, Cone, Eraser, Undo/Redo) & GM draw lock |
+| **`3.3`** | Quick-Map & Pointers | Pending | Real-time `30 Hz` named colored laser pointers, tap-to-ping ripples & DataChannel state sync |
+| **`4.1`** | Sheets, Notes & Mini-Sheet | Pending | Multi-page camera/photo/PDF character sheet scanner with keystone & paper contrast cleanup |
+| **`4.2`** | Sheets, Notes & Mini-Sheet | Pending | Non-destructive vector ink markup layer (pencil/pen/highlighter/precision eraser) |
+| **`4.3`** | Sheets, Notes & Mini-Sheet | Pending | Tabbed Notes notebook (`+ Sketch Mode`), 1-tap `Sheet <-> Notes` / split view & Floating Mini-Sheet |
+| **`5.1`** | Polish & `v0.3.0` Release | Pending | 4-workspace adaptive console (`Audio`, `Call & Map`, `Sheet & Notes`, `Setup`) & desktop shortcuts |
+| **`5.2`** | Polish & `v0.3.0` Release | Pending | Full regression suite (`core/vision`, `server/signaling`, 5 OSes), CI & `v0.3.0` GitHub Release |
+
+---
+
+## Locked Architecture & Design Decisions
+
+1. **Unified Room Codes & QR Invites (Zero Login Required)**: Extends the existing 4-character Shared Table rooms (`/ws-table`) with peer roles (`GM / Host`, `Player`, and muted `Map Cam`), keeping zero-friction join links/QR codes and storing notes, campaigns, and scanned character sheets locally on-device.
+2. **Audio-First WebRTC P2P Mesh (`2–6` Players, `~$0` Hosting)**:
+   - Lightweight WebSocket signaling + STUN/TURN (`server/signaling/` + Docker `coturn` alongside existing relay).
+   - TableTalk's C++17 DSP + Oboe/WASAPI/PipeWire/CoreAudio owns VoIP audio (Opus over WebRTC UDP via custom external audio device bridges—no OS AGC/AEC mangling vocal fidelity).
+   - Video tracks (face cams + overhead map cam) run on separate lower-priority adaptive tracks that step down FPS/resolution before audio glitches.
+3. **Smart Route-Aware Hybrid Audio (Headphones vs. Speakerphone)**:
+   - **Headphones connected**: Bypasses `TableTalkAec` (`0.0 ms`), preserves `0 ms` FxNLMS Headphone ANC, and mixes optional local tabletop mic monitor with remote VoIP audio.
+   - **Speakerphone / Hybrid Table Speaker**: Automatically engages `TableTalkAec`, disables ANC, and mutes local sidetone loopback to prevent feedback howl (`VoipAecMode`: `AUTO_BY_ROUTE`, `FORCE_ON`, `FORCE_OFF`).
+4. **Unified Map Canvas + Dedicated Map-Cam Mode**:
+   - Single layered Battlemap Canvas supporting **Top-Down Keystone Camera** or **Quick-Map Whiteboard (`Square` & `Hex` grids)** as the background layer.
+   - Shared live player pointers/pings and whiteboard ink work on top of **both** camera and grid backgrounds; GM draws by default with a 1-tap *"Allow Players to Draw"* toggle.
+   - Extra phone/tablet joins muted with orientation/wake lock as a **Dedicated Map Cam**.
+5. **Scanned Multi-Page Character Sheets + Non-Destructive Ink + Notes + Floating Mini-Sheet**:
+   - Reuses the exact same 4-corner homography/perspective engine as the overhead map camera to flatten photographed/imported/PDF character sheets with paper contrast cleanup.
+   - Drawing markup persists in a separate vector ink layer over the locked sheet image.
+   - Multi-tab local notebook (`Session Log`, `NPCs`, `Quests`, `Scratchpad` + optional Sketch Mode), 1-tap `Character Sheet <-> Notes` switcher, automatic side-by-side split view on Alexa Tab 8 landscape (`1340x800`) and Desktop (`1180x760`), and a draggable/resizable/collapsible **Floating Mini-Sheet** that remembers your zoomed stat crop.
+
+```mermaid
+flowchart TD
+    subgraph AUDIO["Audio-First Real-Time Engine (C++17 Core)"]
+        MIC["Local Mic Capture (Oboe / WASAPI / PipeWire / CoreAudio)"]
+        AEC["Route-Aware C++17 TableTalkAec (Speakerphone Only)"]
+        DSP["TableTalkDsp (Crowd Wiener + WDRC + Neural Focus + EQ)"]
+        ANC["AdaptiveAncCanceller (0 ms FxNLMS, Headphones Only)"]
+        MIX["VoIP Far-End Mix + Local Monitor"]
+        MIC --> AEC --> DSP --> TX["Clean VoIP Near-End TX (WebRTC Opus, Priority 1)"]
+        RX["Remote Peers Opus Audio"] --> MIX --> SPK["Headphones / Speaker Output"]
+        MIX -. "Far-End Reference" .-> AEC
+        DSP -. "Local Monitor (Headphones)" .-> MIX
+        ANC --> SPK
+    end
+
+    subgraph MAP["Adaptive Video & Unified Map Canvas"]
+        FACE["Player Face Cams (360p-720p, Priority 3)"]
+        MAPCAM["Top-Down Map Cam + 4-Corner Keystone (Priority 2)"]
+        SYNC["WebRTC DataChannel: Pointers / Pings / Grid / Vector Ink"]
+        MAPCAM --> CANVAS["Unified Battlemap Canvas"]
+        SYNC --> CANVAS
+    end
+
+    subgraph PLAY["Local Player Workspace"]
+        SCAN["Multi-Page Sheet Scanner (Shared 4-Corner Homography)"]
+        SHEET["Non-Destructive Vector Ink Layer"]
+        NOTES["Tabbed Notes (Session / NPCs / Quests / Sketch)"]
+        FLOAT["Draggable Floating Mini-Sheet (Saved Zoom Crop)"]
+        SCAN --> SHEET --> FLOAT
+        SHEET <--> NOTES
+        FLOAT -. "Pins Over" .-> CANVAS
+    end
+```
+
+---
+
+## Phase 1 — Audio-First Full-Duplex VoIP & Route-Aware Echo Cancellation
+
+### `1.1` — Route-Aware C++17 Acoustic Echo Canceller (`TableTalkAec`) & Duplex VoIP Bus ✅
+- [x] Build zero-allocation C++17 PBFDAF echo canceller in [`TableTalkAec.h`](../core/dsp/TableTalkAec.h) and [`TableTalkAec.cpp`](../core/dsp/TableTalkAec.cpp) (`256`-pt FFT / `128`-sample hop, `48` partitions = `128 ms` tail @ 48 kHz, dual Main/Shadow filters, double-talk detector, residual echo suppressor, SIMD `dotProduct` & FTZ) and add to [`core/dsp/CMakeLists.txt`](../core/dsp/CMakeLists.txt).
+- [x] Mirror AEC in pure Kotlin [`TableTalkAec.kt`](../shared/src/main/kotlin/com/tabletalk/app/audio/TableTalkAec.kt) and add `VoipAecMode` (`AUTO_BY_ROUTE`, `FORCE_ON`, `FORCE_OFF`) + VoIP settings/telemetry to [`TableToneModels.kt`](../shared/src/main/kotlin/com/tabletalk/app/model/TableToneModels.kt).
+- [x] Wire route-aware headphone bypass vs. speakerphone AEC (auto-disabling ANC & muting local sidetone on speakerphone, tapping clean `voipNearEndTxOut`) in [`TableTalkDsp.h`](../core/dsp/TableTalkDsp.h), [`TableTalkDsp.cpp`](../core/dsp/TableTalkDsp.cpp), and [`DspProcessor.kt`](../shared/src/main/kotlin/com/tabletalk/app/audio/DspProcessor.kt).
+- [x] Add lock-free `pushVoipFarEndBlock` / `popVoipNearEndTx` duplex rings, telemetry, and bridge methods on Android ([`OboeAudioEngine.h`](../app/src/main/cpp/OboeAudioEngine.h), [`OboeAudioEngine.cpp`](../app/src/main/cpp/OboeAudioEngine.cpp), [`jni_bridge.cpp`](../app/src/main/cpp/jni_bridge.cpp), [`OboeNativeBridge.kt`](../app/src/main/java/com/tabletalk/app/audio/OboeNativeBridge.kt), [`NativeAudioEngine.kt`](../app/src/main/java/com/tabletalk/app/audio/NativeAudioEngine.kt)).
+- [x] Add lock-free duplex VoIP rings & telemetry on Desktop Windows, Linux, and JVM JavaSound fallback ([`desktop/native/CMakeLists.txt`](../desktop/native/CMakeLists.txt), [`DesktopAudioDriver.h`](../desktop/native/DesktopAudioDriver.h), [`WasapiAsioEngine.h`](../desktop/native/win/WasapiAsioEngine.h), [`WasapiAsioEngine.cpp`](../desktop/native/win/WasapiAsioEngine.cpp), [`PipeWireAlsaEngine.h`](../desktop/native/linux/PipeWireAlsaEngine.h), [`PipeWireAlsaEngine.cpp`](../desktop/native/linux/PipeWireAlsaEngine.cpp), [`desktop_jni.cpp`](../desktop/native/desktop_jni.cpp), [`DesktopNativeBridge.kt`](../desktop/src/main/kotlin/com/tabletalk/desktop/audio/DesktopNativeBridge.kt), [`DesktopAudioEngine.kt`](../desktop/src/main/kotlin/com/tabletalk/desktop/audio/DesktopAudioEngine.kt)).
+- [x] Add lock-free duplex VoIP rings, Swift models/ViewModel, and Xcode wiring on iOS & macOS ([`project.yml`](../ios/project.yml), [`project.pbxproj`](../ios/TableTalk.xcodeproj/project.pbxproj), [`CoreAudioEngine.h`](../ios/TableTalk/Audio/CoreAudioEngine.h), [`CoreAudioEngine.mm`](../ios/TableTalk/Audio/CoreAudioEngine.mm), [`TableTalkAudioBridge.h`](../ios/TableTalk/Audio/TableTalkAudioBridge.h), [`TableTalkAudioBridge.mm`](../ios/TableTalk/Audio/TableTalkAudioBridge.mm), [`MacCoreAudioEngine.h`](../ios/TableTalkMac/Audio/MacCoreAudioEngine.h), [`MacCoreAudioEngine.mm`](../ios/TableTalkMac/Audio/MacCoreAudioEngine.mm), [`TableTalkMacBridge.h`](../ios/TableTalkMac/Audio/TableTalkMacBridge.h), [`TableTalkMacBridge.mm`](../ios/TableTalkMac/Audio/TableTalkMacBridge.mm), [`TableTalkModels.swift`](../ios/TableTalk/Models/TableTalkModels.swift), [`TableTalkViewModel.swift`](../ios/TableTalk/ViewModels/TableTalkViewModel.swift)).
+- [x] Persist `voipAecMode`, `voipMixGainDb`, and `voipLocalMonitorEnabled` in [`TableTonePreferences.kt`](../app/src/main/java/com/tabletalk/app/data/TableTonePreferences.kt) and [`DesktopPreferences.kt`](../desktop/src/main/kotlin/com/tabletalk/desktop/data/DesktopPreferences.kt).
+- [x] Verify C++ & JVM tests + 5-OS CI:
+  - [x] `ctest --test-dir build-dsp` passed (`100% tests passed out of 1`: `aecErle=26.51dB`, `dtDist=0.01dB`, `spkErle=27.20dB`) via [`dsp_core_test.cpp`](../core/dsp/tests/dsp_core_test.cpp).
+  - [x] Gradle `:shared:test :desktop:test :desktop:buildDesktopNative :app:testDebugUnitTest :app:assembleDebug` passed (`48/48` tests, `0` failures, `0` skipped) via [`DspProcessorTest.kt`](../app/src/test/java/com/tabletalk/app/DspProcessorTest.kt) and sibling suites; `objdump -p` showed Windows system/UCRT DLLs only.
+  - [x] All 5 OS GitHub Actions CI jobs passed (`C++17 DSP Core & CTest`, `Linux`, `Windows`, `Android`, `iOS & macOS`) on Run `47531348465`.
+
+### `1.2` — WebRTC Signaling Extension (`server/signaling/`) & Cross-Platform Mesh Core (`:shared`) ✅
+- [x] Add lightweight Node/TypeScript signaling server under [`server/signaling/`](../server/signaling/src/server.ts) ([`protocol.ts`](../server/signaling/src/protocol.ts), [`roomManager.ts`](../server/signaling/src/roomManager.ts), [`package.json`](../server/signaling/package.json), [`Dockerfile`](../server/signaling/Dockerfile), [`docker-compose.yml`](../server/signaling/docker-compose.yml)) with [`coturn`](../server/signaling/coturn/turnserver.conf) STUN/TURN credential vending (`HMAC-SHA1`).
+- [x] Extend `/ws-table` protocol with `welcome.iceServers`, `rtc:offer`, `rtc:answer`, `rtc:ice`, `peer:role` (`gm` | `player` | `map_cam`), `peer:left`, and `room:permissions` while keeping backward compatibility with legacy `0xA1`/`0xA2`/`0xA3` binary audio frames.
+- [x] Implement pure-Kotlin [`VoipMeshCoordinator.kt`](../shared/src/main/kotlin/com/tabletalk/app/network/VoipMeshCoordinator.kt) + [`VoipModels.kt`](../shared/src/main/kotlin/com/tabletalk/app/model/VoipModels.kt) + [`SharedTableClient.kt`](../shared/src/main/kotlin/com/tabletalk/app/network/SharedTableClient.kt) + [`TableToneModels.kt`](../shared/src/main/kotlin/com/tabletalk/app/model/TableToneModels.kt), plus immediate iOS & macOS Swift parity ([`VoipMeshCoordinator.swift`](../ios/TableTalk/Network/VoipMeshCoordinator.swift), [`SharedTableClient.swift`](../ios/TableTalk/Network/SharedTableClient.swift), [`TableTalkModels.swift`](../ios/TableTalk/Models/TableTalkModels.swift), [`project.pbxproj`](../ios/TableTalk.xcodeproj/project.pbxproj)).
+- [x] Verify: [`signaling.test.ts`](../server/signaling/test/signaling.test.ts) (`npm test`: `2/2` passing) + [`VoipMeshCoordinatorTest.kt`](../shared/src/test/kotlin/com/tabletalk/app/VoipMeshCoordinatorTest.kt) (`5/5` passing, total `53/53` JVM tests passing) + `signaling-server` job added to [`.github/workflows/build-tabletalk.yml`](../.github/workflows/build-tabletalk.yml).
+
+### `1.3` — Audio-First WebRTC Transport Integration (Android/Desktop -> iOS/macOS)
+- [ ] **Android (`:app`)**: Add WebRTC dependency with custom external `AudioDeviceModule` (`TableTalkWebRtcAdm.kt`) bridged directly to `NativeAudioEngine` / `OboeAudioEngine` (`popVoipNearEndTx` / `pushVoipFarEndBlock`), bypassing OS AGC/AEC.
+- [ ] **Windows & Linux (`:desktop`)**: Add `dev.onvoid.webrtc:webrtc-java` native JNI client wired directly to `DesktopAudioEngine` (`WasapiAsioEngine` / `PipeWireAlsaEngine` + JavaSound fallback).
+- [ ] **iOS & macOS (`ios/`)**: Integrate `WebRTC.xcframework` in `ios/project.yml` with a custom `RTCAudioDevice` bridged directly to `CoreAudioEngine` / `MacCoreAudioEngine`.
+- [ ] Add shared in-room VoIP controls (`Join Voice Call`, `Mic Mute`, `Speakerphone AEC` indicator & override selector, per-peer volume/speaking ring, `Audio-Only` toggle).
+- [ ] Verify: Live full-duplex VoIP call between Desktop and Android/Alexa Tab 8 sustains `< 55 ms` LAN latency, zero echo on speakerphone, and active ANC on wired headphones.
+
+---
+
+## Phase 2 — Video Calls & Top-Down Keystone Battlemap Camera
+
+### `2.1` — Shared 4-Corner Homography & Perspective Warp Engine (`:shared` + `core/vision/`)
+- [ ] Implement `shared/src/main/kotlin/com/tabletalk/app/vision/HomographySolver.kt` (exact 8-DOF Direct Linear Transform `3x3` projective matrix + inverse warp from 4 normalized corners `(TL, TR, BR, BL)` to configurable target aspect ratio + convexity clamp).
+- [ ] Implement `core/vision/PerspectiveWarp.{h,cpp}` (fast SIMD/LUT bilinear frame warp for live camera video + high-res still image rectification + adaptive paper contrast/whitening filter for character sheets).
+- [ ] Add Apple hardware-accelerated `ios/TableTalk/Vision/HomographySolver.swift` wrapping `CIFilter.perspectiveCorrection()`.
+- [ ] Verify: Unit tests in `:shared` and `core/vision` assert tilted trapezoid grids rectify within `< 0.5 px` RMSE and warp a `1280x720` frame in `< 8 ms` on CPU.
+
+### `2.2` — Adaptive Player Face Cams ("Video Call, VoIP Audio" Priority)
+- [ ] Configure WebRTC VP8/H.264 video tracks with strict **Audio-First Bitrate Policy** (`high` priority Opus audio, lower-priority face cams that auto-step `720p -> 360p -> 180p -> auto-pause` before audio drops) + 1-tap **"Audio-Only Saver"** toggle.
+- [ ] Build collapsible, non-intrusive **Face-Cam Filmstrip** (`CallVideoStrip.kt` in `shared-ui/`, `CallVideoStrip.swift` in `ios/`) docked above or beside the Battlemap.
+- [ ] Implement platform camera capture sources: Android `CameraX`/`Camera2` (Alexa Tab 8 landscape-aware), Desktop webcam capture via `webrtc-java`, and Apple `AVCaptureSession`.
+- [ ] Verify: Under simulated `300 kbps` / `5%` packet loss throttling, face cams step down or pause cleanly while Opus VoIP audio stays continuous.
+
+### `2.3` — Live Top-Down Map Camera (Crop + Keystone) & Dedicated Map-Cam Mode
+- [ ] Build **Map Cam Calibration UI** (`MapCamCalibrationOverlay.kt` / `MapCamCalibrationView.swift`): raw camera feed with 4 draggable loupe-magnified corner handles, aspect-ratio lock (`Free` / `16:9` / `4:3` / `Square`), rotation (`0/90/180/270`), focus/exposure lock, and per-camera saved presets.
+- [ ] Stream live keystone-warped `1080p @ 15-24 fps` overhead map frames via `KeystoneVideoCapturer` (GPU GLSL/Skia on Android/Desktop, CoreImage/Metal on Apple) on a dedicated map video track.
+- [ ] Add 1-tap **"Join as Dedicated Map Cam"** flow on the room join screen (joins audio-muted, keeps screen dim/awake, locks orientation, publishes only the deskewed overhead map stream for tripod/stand devices).
+- [ ] Verify: Phone mounted at a `~40 deg` oblique angle over a gridded tabletop mat streams a flat, cropped, orthogonal `1080p` top-down feed to Desktop and mobile peers.
+
+---
+
+## Phase 3 — Unified Quick-Map Whiteboard & Shared Player Pointers
+
+### `3.1` — Unified Map Canvas & Quick-Map Configurable Grid Engine
+- [ ] Define immutable canvas models in `shared/src/main/kotlin/com/tabletalk/app/model/MapCanvasModels.kt` (`MapBackgroundMode`: `CAMERA_FEED` | `WHITEBOARD_GRID`; `GridSpec`: `SQUARE` | `HEX_POINTY` | `HEX_FLAT`, `8..40` columns/rows, opacity/color, optional virtual grid over camera feed; normalized `0..1` `VectorStroke`).
+- [ ] Build `QuickMapSetupSheet.kt` / `QuickMapSetupView.swift`: choose Square or Hex grid, drag grid size slider (`10x10..40x40`), select parchment/dark-slate/white canvas, and start drawing in 2 taps.
+- [ ] Build `UnifiedMapCanvas.kt` (`shared-ui/`) & `UnifiedMapCanvasView.swift` (`ios/`) with pinch-to-zoom, 2-finger/middle-mouse pan, and fit-to-screen reset.
+- [ ] Verify: `:shared` unit tests validate normalized grid hit-testing and stroke coordinate round-tripping across Phone (`390x844`), Alexa Tab 8 (`1340x800`), and Desktop (`1180x760`) viewports.
+
+### `3.2` — Whiteboard Drawing Toolkit & GM Permission Toggle
+- [ ] Implement compact whiteboard tools on both Compose and SwiftUI: Freehand Pen, Straight Wall Line (with optional grid snap), Circle/Radius AoE (cell radius readout), Cone Template, Stroke Eraser, 6 high-contrast ink swatches, Undo/Redo, Clear Ink, and local PNG snapshot export.
+- [ ] Add room-level `allowPlayersToDraw: Boolean` flag (default `false`): 1-tap GM lock/unlock button; players see Pointer/Ping + Zoom/Pan when locked, and can draw/erase their own strokes when unlocked.
+- [ ] Verify: Rendering `200+` cached vector strokes maintains `60 fps` on Alexa Tab 8, and permission toggles sync across connected peers in `< 150 ms`.
+
+### `3.3` — Real-Time Shared Player Pointers, Tap-to-Ping & DataChannel Sync
+- [ ] Implement `MapSyncChannel.kt` & `MapSyncChannel.swift` over dual WebRTC DataChannels:
+  - Unreliable unordered `map-ephemeral` channel (`30 Hz` live named colored laser cursors + `1.8 s` expanding tap-to-ping rings) with zero head-of-line blocking.
+  - Reliable ordered `map-state` channel (`GridSpec`, stroke add/erase/undo/clear, and automatic full-state snapshot hydration for late joiners).
+- [ ] Set **Pointer Mode** as default player tool on both camera and grid maps (touch/drag shows colored laser dot; double-tap/long-press emits ping ripple).
+- [ ] Verify: Multi-peer tests verify `< 40 ms` LAN pointer sync, late-joiner full snapshot recovery, and synchronized stroke undo/erase.
+
+---
+
+## Phase 4 — Scanned Character Sheets, Notes Notebook & Floating Mini-Sheet
+
+### `4.1` — Multi-Page Character Sheet Scanner (Camera + Photo/PDF + Keystone + Cleanup)
+- [ ] Implement `CharacterSheetStore.kt` (local JSON metadata + flattened PNG pages under app storage / `%LOCALAPPDATA%\TableTalk\sheets\` / `Application Support/TableTalk/sheets/`) supporting multiple characters and multi-page sheets (add, reorder, delete pages).
+- [ ] Build `SheetScannerScreen.kt` & `SheetScannerView.swift` reusing Phase `2.1`'s `HomographySolver` + `PerspectiveWarp`:
+  - Import from live camera, photo gallery, or multi-page PDF (`PdfRenderer` on Android, `PDFKit` on Apple, `PDFBox` on Desktop).
+  - 4-corner keystone editor with corner loupes, rotation, and **Document Enhance Filter** (`Original Photo`, `Clean Paper` shadow removal, `High-Contrast B&W`).
+- [ ] Verify: Skewed photos of a 2-page character sheet flatten cleanly into crisp upright pages and survive app restarts.
+
+### `4.2` — Non-Destructive Drawing-App Markup Layer for Character Sheets
+- [ ] Build `SheetCanvasView.kt` (`shared-ui/`) & `SheetCanvasView.swift` (`ios/`) rendering the flattened sheet image as a locked background under a separate persisted vector ink layer (`SheetInkPage` JSON).
+- [ ] Add drawing-app toolbar: Pencil, Pen (black/blue/red), Highlighter, **Precision Eraser** (erases *only* user ink strokes—printed sheet lines stay untouched), quick Number/Text stamp (HP/AC/XP), Undo/Redo, pinch zoom/pan + stylus/palm rejection, and quick bottom page strip (`Page 1 · Page 2 · + Add Page`).
+- [ ] Verify: Repeatedly writing and erasing HP across restarts leaves underlying sheet pixels untouched and vectors crisp at `4x` zoom.
+
+### `4.3` — Tabbed Notes Workspace, 1-Tap Switcher & Floating Quick-Reference Mini-Sheet
+- [ ] Build `NotesWorkspace.kt` (`shared-ui/`) & `NotesWorkspaceView.swift` (`ios/`): multi-tab notebook (`Session Log`, `NPCs`, `Quests`, `Scratchpad`, `+ New Note`) with auto-saved text editor, search, and per-note **Sketch Mode** toggle reusing the vector ink canvas.
+- [ ] Wire 1-tap `Character Sheet <-> Notes` header pill on compact phones, plus automatic **side-by-side Split View (`Character Sheet | Notes`)** on Alexa Tab 8 landscape (`1340x800`) and Desktop (`1180x760`).
+- [ ] Build root-mounted **`FloatingSheetOverlay.kt`** (in [`TableToneApp.kt`](../shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt)) & **`FloatingSheetOverlay.swift`** (in `ContentView.swift`): 1-tap **"Pin Mini-Sheet"** launches a draggable, resizable, edge-snapping card over any tab with **Saved Zoom Crop**, Quick-Edit Ink, collapse-to-pill, and 1-tap full-screen expand.
+- [ ] Verify: Pinning Page 1 zoomed onto HP, switching to the Battlemap tab, dragging the mini-sheet, editing HP, and collapsing/re-expanding preserves zoom, position, and ink across Phone, Alexa Tab 8, and Desktop.
+
+---
+
+## Phase 5 — Unified Navigation Polish, End-to-End Verification & `v0.3.0` Release
+
+### `5.1` — Adaptive 5-OS Navigation Shell & Hardware Polish
+- [ ] Organize top-level navigation in [`TableToneApp.kt`](../shared-ui/src/main/kotlin/com/tabletalk/app/ui/TableToneApp.kt) and `ContentView.swift` into 4 workspaces: **Audio** (`Amplifier + EQ + ANC`), **Call & Map** (`VoIP + Face Cams + Unified Battlemap`), **Sheet & Notes** (`Character Sheet <-> Notes + Floating Mini-Sheet`), and **Setup** (`Hardware, BT, Room Host/Join, Dedicated Map-Cam`).
+- [ ] Add Desktop keyboard shortcuts (`Ctrl/Cmd+Shift+M` Mute, `Ctrl/Cmd+Shift+F` Toggle Floating Sheet, `Space` hold-to-point on map) and Alexa Tab 8 `1340x800` landscape split-pane polish.
+- [ ] Verify: Layout and interaction pass on Phone (`390x844`), Alexa Tab 8 (`1340x800`), and Desktop (`1180x760`) in Light and Tabletop Dim Dark themes with zero overlapping controls.
+
+### `5.2` — End-to-End Test Suite, 5-OS CI & `v0.3.0` GitHub Release
+- [ ] Expand automated unit/integration coverage for `TableTalkAec`, `HomographySolver`/`PerspectiveWarp`, `VoipMeshCoordinator`, `MapSyncChannel`, and `CharacterSheetStore`.
+- [ ] Update [`.github/workflows/build-tabletalk.yml`](../.github/workflows/build-tabletalk.yml) to build & test `core/vision` and `server/signaling` alongside all 5 OS binaries (`Android .apk`, `Windows .msi`, `Linux .deb`, `macOS Universal .dmg`, `iOS .ipa`).
+- [ ] Bump version to `v0.3.0`, update [`CHANGELOG.md`](../CHANGELOG.md) & [`README.md`](../README.md), tag `v0.3.0`, and verify GitHub Release publishes cleanly.
+- [ ] Verify: All CI jobs pass green + live 3-device rehearsal (Alexa Tab 8 console + Dedicated Map-Cam phone + Windows Desktop player).

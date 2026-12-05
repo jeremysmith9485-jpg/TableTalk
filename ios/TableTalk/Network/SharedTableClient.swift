@@ -26,8 +26,10 @@ enum QrCodeGenerator {
     }
 }
 
-final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDelegate {
+final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDelegate, VoipSignalingTransport {
     @Published private(set) var uiState = SharedTableUiState()
+
+    weak var voipSignalingListener: VoipSignalingListener?
 
     private let jitterBuffer: RemoteJitterBuffer
     private let localSampleRateProvider: () -> Int
@@ -46,6 +48,7 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
     private var currentJoinRoomCode: String?
     private var currentParticipantName: String = "iPhone Guest"
     private var currentHeadphoneLabel: String = "Headphones"
+    private var currentJoinRole: PeerRole = .player
     private var shouldStayConnected: Bool = false
 
     init(jitterBuffer: RemoteJitterBuffer, localSampleRateProvider: @escaping () -> Int) {
@@ -93,7 +96,8 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
         serverOrigin: String,
         roomCode: String,
         guestName: String,
-        headphoneLabel: String
+        headphoneLabel: String,
+        peerRole: PeerRole = .player
     ) {
         let cleanCode = roomCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard cleanCode.count == 4 else {
@@ -104,7 +108,9 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
         }
         shouldStayConnected = true
         currentJoinRoomCode = cleanCode
-        currentParticipantName = guestName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iPhone Guest" : guestName
+        currentJoinRole = peerRole
+        let fallbackName = (peerRole == .mapCam) ? "Map Cam" : "iPhone Guest"
+        currentParticipantName = guestName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackName : guestName
         currentHeadphoneLabel = headphoneLabel
         pendingAction = { [weak self] in
             guard let self else { return }
@@ -113,22 +119,91 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
                 "roomCode": cleanCode,
                 "name": self.currentParticipantName,
                 "headphoneLabel": self.currentHeadphoneLabel,
+                "peerRole": self.currentJoinRole.rawValue,
             ])
         }
         connectOrReuse(serverOrigin: serverOrigin)
     }
 
-    func leaveRoom() {
+    func joinAsMapCam(serverOrigin: String, roomCode: String, camName: String = "Map Cam") {
+        joinTable(
+            serverOrigin: serverOrigin,
+            roomCode: roomCode,
+            guestName: camName,
+            headphoneLabel: "Dedicated Map Cam",
+            peerRole: .mapCam
+        )
+    }
+
+    func leaveRoom(closeRoom: Bool = false) {
         shouldStayConnected = false
         pendingAction = nil
         currentJoinRoomCode = nil
+        currentJoinRole = .player
         broadcastAccumCount = 0
         jitterBuffer.clear()
-        sendJson(["type": "room:leave"])
+        sendJson(["type": "room:leave", "closeRoom": closeRoom])
         closeSocket()
         DispatchQueue.main.async {
             self.uiState = SharedTableUiState(connectionStatus: .ready)
+            self.voipSignalingListener?.onRoomClosed()
         }
+    }
+
+    func sendOffer(targetPeerId: String, sdp: SessionDescription) {
+        sendJson([
+            "type": "rtc:offer",
+            "targetPeerId": targetPeerId,
+            "sdp": ["type": sdp.type.rawValue, "sdp": sdp.sdp],
+        ])
+    }
+
+    func sendAnswer(targetPeerId: String, sdp: SessionDescription) {
+        sendJson([
+            "type": "rtc:answer",
+            "targetPeerId": targetPeerId,
+            "sdp": ["type": sdp.type.rawValue, "sdp": sdp.sdp],
+        ])
+    }
+
+    func sendIceCandidate(targetPeerId: String, candidate: IceCandidateSpec) {
+        sendJson([
+            "type": "rtc:ice",
+            "targetPeerId": targetPeerId,
+            "candidate": [
+                "sdpMid": candidate.sdpMid,
+                "sdpMLineIndex": candidate.sdpMLineIndex,
+                "candidate": candidate.candidate,
+            ],
+        ])
+    }
+
+    func sendPeerRole(_ role: PeerRole, targetPeerId: String?) {
+        var payload: [String: Any] = [
+            "type": "peer:role",
+            "peerRole": role.rawValue,
+        ]
+        if let targetPeerId, !targetPeerId.isEmpty {
+            payload["targetPeerId"] = targetPeerId
+        }
+        sendJson(payload)
+    }
+
+    func sendRoomPermissions(_ permissions: RoomPermissions) {
+        sendJson([
+            "type": "room:permissions",
+            "allowPlayersToDraw": permissions.allowPlayersToDraw,
+        ])
+    }
+
+    func sendParticipantVoiceState(voipJoined: Bool, audioMuted: Bool, videoEnabled: Bool) {
+        guard uiState.room != nil else { return }
+        sendJson([
+            "type": "participant:update",
+            "voipJoined": voipJoined,
+            "audioMuted": audioMuted,
+            "videoEnabled": videoEnabled,
+        ])
     }
 
     func setListenerMuted(_ muted: Bool) {
@@ -295,6 +370,7 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
                             "roomCode": code,
                             "name": self.currentParticipantName,
                             "headphoneLabel": self.currentHeadphoneLabel,
+                            "peerRole": self.currentJoinRole.rawValue,
                         ])
                     }
                 }
@@ -314,6 +390,23 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
             switch type {
             case "welcome":
                 self.uiState.myClientId = json["clientId"] as? String
+                let rawIce = json["iceServers"] as? [[String: Any]] ?? []
+                let parsedIce: [IceServerSpec] = rawIce.compactMap { item in
+                    var urls: [String] = []
+                    if let arr = item["urls"] as? [String] {
+                        urls = arr
+                    } else if let u = item["url"] as? String {
+                        urls = [u]
+                    }
+                    guard !urls.isEmpty else { return nil }
+                    return IceServerSpec(
+                        urls: urls,
+                        username: item["username"] as? String,
+                        credential: item["credential"] as? String
+                    )
+                }
+                self.uiState.iceServers = parsedIce
+                self.voipSignalingListener?.onIceServersUpdated(parsedIce)
 
             case "pong":
                 if let ts = json["clientTs"] as? Int64, ts > 0 {
@@ -329,16 +422,28 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
             case "room:state":
                 guard let roomObj = json["room"] as? [String: Any] else { return }
                 let partsRaw = roomObj["participants"] as? [[String: Any]] ?? []
-                let participants = partsRaw.map { p in
-                    SharedTableParticipant(
+                let participants = partsRaw.map { p -> SharedTableParticipant in
+                    let legacyRole = p["role"] as? String ?? "listener"
+                    let muted = p["isMuted"] as? Bool ?? false
+                    let resolvedPeerRole: PeerRole = (p["peerRole"] as? String).map { PeerRole.fromWire($0) }
+                        ?? (legacyRole == "host" ? .gm : .player)
+                    return SharedTableParticipant(
                         id: p["id"] as? String ?? UUID().uuidString,
                         name: p["name"] as? String ?? "Guest",
-                        role: p["role"] as? String ?? "listener",
+                        role: legacyRole,
                         headphoneLabel: p["headphoneLabel"] as? String ?? "Headphones",
-                        isMuted: p["isMuted"] as? Bool ?? false,
-                        rttMs: p["rttMs"] as? Int
+                        isMuted: muted,
+                        rttMs: p["rttMs"] as? Int,
+                        peerRole: resolvedPeerRole,
+                        voipJoined: p["voipJoined"] as? Bool ?? false,
+                        audioMuted: p["audioMuted"] as? Bool ?? muted,
+                        videoEnabled: p["videoEnabled"] as? Bool ?? false
                     )
                 }
+                let permObj = roomObj["permissions"] as? [String: Any]
+                let permissions = RoomPermissions(
+                    allowPlayersToDraw: permObj?["allowPlayersToDraw"] as? Bool ?? false
+                )
                 let room = SharedTableRoomState(
                     roomCode: roomObj["roomCode"] as? String ?? "",
                     hostId: roomObj["hostId"] as? String ?? "",
@@ -347,12 +452,56 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
                     processingMode: ProcessingMode.fromWire(roomObj["processingMode"] as? String),
                     fidelityMode: AudioFidelityMode.fromWire(roomObj["audioFidelityMode"] as? String),
                     streamingActive: roomObj["streamingActive"] as? Bool ?? false,
-                    participants: participants
+                    participants: participants,
+                    maxVoipPeers: roomObj["maxVoipPeers"] as? Int ?? 6,
+                    voipEnabled: roomObj["voipEnabled"] as? Bool ?? true,
+                    permissions: permissions,
+                    mapCamPeerId: roomObj["mapCamPeerId"] as? String
                 )
                 let myId = self.uiState.myClientId
                 self.uiState.room = room
                 self.uiState.isHost = (myId != nil && myId == room.hostId)
                 self.uiState.statusError = nil
+                self.voipSignalingListener?.onRoomState(localPeerId: myId, room: room)
+
+            case "peer:left":
+                if let peerId = json["peerId"] as? String, !peerId.isEmpty {
+                    self.voipSignalingListener?.onPeerLeft(peerId: peerId)
+                }
+
+            case "rtc:offer":
+                if let fromPeerId = json["fromPeerId"] as? String,
+                   let sdpObj = json["sdp"] as? [String: Any],
+                   let sdpStr = sdpObj["sdp"] as? String {
+                    let sdp = SessionDescription(
+                        type: SdpType.fromWire(sdpObj["type"] as? String),
+                        sdp: sdpStr
+                    )
+                    self.voipSignalingListener?.onOfferReceived(fromPeerId: fromPeerId, sdp: sdp)
+                }
+
+            case "rtc:answer":
+                if let fromPeerId = json["fromPeerId"] as? String,
+                   let sdpObj = json["sdp"] as? [String: Any],
+                   let sdpStr = sdpObj["sdp"] as? String {
+                    let sdp = SessionDescription(
+                        type: SdpType.fromWire(sdpObj["type"] as? String),
+                        sdp: sdpStr
+                    )
+                    self.voipSignalingListener?.onAnswerReceived(fromPeerId: fromPeerId, sdp: sdp)
+                }
+
+            case "rtc:ice":
+                if let fromPeerId = json["fromPeerId"] as? String,
+                   let candObj = json["candidate"] as? [String: Any],
+                   let cand = candObj["candidate"] as? String {
+                    let ice = IceCandidateSpec(
+                        sdpMid: candObj["sdpMid"] as? String ?? "0",
+                        sdpMLineIndex: candObj["sdpMLineIndex"] as? Int ?? 0,
+                        candidate: cand
+                    )
+                    self.voipSignalingListener?.onIceCandidateReceived(fromPeerId: fromPeerId, candidate: ice)
+                }
 
             case "room:error":
                 self.uiState.statusError = json["message"] as? String ?? "Shared Table error"
@@ -361,7 +510,12 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
                 let reason = json["reason"] as? String ?? "Host ended the Shared Table session."
                 self.shouldStayConnected = false
                 self.jitterBuffer.clear()
-                self.uiState = SharedTableUiState(connectionStatus: .ready, statusError: reason)
+                self.uiState = SharedTableUiState(
+                    connectionStatus: .ready,
+                    statusError: reason,
+                    iceServers: self.uiState.iceServers
+                )
+                self.voipSignalingListener?.onRoomClosed()
 
             default:
                 break

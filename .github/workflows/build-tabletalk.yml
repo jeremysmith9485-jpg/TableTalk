@@ -6,6 +6,24 @@ on:
   workflow_dispatch:
 
 jobs:
+  signaling-server:
+    name: WebRTC Signaling Server & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install, Build & Test Signaling Server
+        working-directory: server/signaling
+        run: |
+          npm ci
+          npm test
+
   dsp-core-ctest:
     name: C++17 DSP Core & CTest
     runs-on: ubuntu-latest

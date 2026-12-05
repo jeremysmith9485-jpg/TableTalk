@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { WebSocket } from "ws";
+import { buildIceServers } from "../src/protocol.js";
+import { createSignalingServer, RunningSignalingServer } from "../src/server.js";
+
+interface TestClient {
+  ws: WebSocket;
+  clientId: string;
+  welcomeIceCount: number;
+  jsonMessages: Array<Record<string, unknown>>;
+  binaryMessages: Buffer[];
+  nextJson(predicate?: (msg: Record<string, unknown>) => boolean): Promise<Record<string, unknown>>;
+  nextBinary(): Promise<Buffer>;
+  close(): Promise<void>;
+}
+
+async function connectTestClient(wsUrl: string): Promise<TestClient> {
+  const ws = new WebSocket(wsUrl);
+  const jsonQueue: Array<Record<string, unknown>> = [];
+  const binaryQueue: Buffer[] = [];
+  const jsonWaiters: Array<() => void> = [];
+  const binaryWaiters: Array<() => void> = [];
+
+  ws.on("message", (data, isBinary) => {
+    if (isBinary) {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      binaryQueue.push(buf);
+      binaryWaiters.shift()?.();
+    } else {
+      const text = typeof data === "string" ? data : data.toString("utf8");
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      jsonQueue.push(parsed);
+      while (jsonWaiters.length > 0) {
+        jsonWaiters.shift()?.();
+      }
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
+  });
+
+  const nextJson = async (
+    predicate: (msg: Record<string, unknown>) => boolean = () => true
+  ): Promise<Record<string, unknown>> => {
+    const deadline = Date.now() + 3000;
+    while (true) {
+      const idx = jsonQueue.findIndex(predicate);
+      if (idx >= 0) {
+        return jsonQueue.splice(idx, 1)[0];
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for JSON message. Queue=${JSON.stringify(jsonQueue)}`);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 40);
+        jsonWaiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+  };
+
+  const nextBinary = async (): Promise<Buffer> => {
+    const deadline = Date.now() + 3000;
+    while (binaryQueue.length === 0) {
+      if (Date.now() > deadline) {
+        throw new Error("Timed out waiting for binary message.");
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 40);
+        binaryWaiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    return binaryQueue.shift()!;
+  };
+
+  const welcome = await nextJson((m) => m.type === "welcome");
+  const clientId = String(welcome.clientId);
+  const iceServers = Array.isArray(welcome.iceServers) ? welcome.iceServers : [];
+
+  return {
+    ws,
+    clientId,
+    welcomeIceCount: iceServers.length,
+    jsonMessages: jsonQueue,
+    binaryMessages: binaryQueue,
+    nextJson,
+    nextBinary,
+    async close() {
+      if (ws.readyState === WebSocket.CLOSED) return;
+      await new Promise<void>((resolve) => {
+        ws.once("close", () => resolve());
+        ws.close();
+      });
+    },
+  };
+}
+
+test("buildIceServers generates coturn HMAC-SHA1 ephemeral TURN credentials", () => {
+  const servers = buildIceServers(
+    {
+      STUN_URLS: "stun:stun.l.google.com:19302",
+      TURN_URLS: "turn:relay.example.com:3478?transport=udp",
+      TURN_SHARED_SECRET: "super-secret",
+      TURN_TTL_SECONDS: "3600",
+    },
+    1000
+  );
+  assert.equal(servers.length, 2);
+  assert.deepEqual(servers[0].urls, ["stun:stun.l.google.com:19302"]);
+  assert.equal(servers[1].username, "4600:tabletalk");
+  assert.ok(typeof servers[1].credential === "string" && servers[1].credential.length > 10);
+});
+
+test("WebSocket signaling enforces 6 voice peer cap, muted map_cam role, targeted SDP/ICE, permissions, GM transfer & binary audio relay", async () => {
+  const server: RunningSignalingServer = await createSignalingServer({
+    port: 0,
+    host: "127.0.0.1",
+    iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }],
+  });
+
+  const clients: TestClient[] = [];
+  try {
+    const gm = await connectTestClient(server.wsUrl);
+    clients.push(gm);
+    assert.equal(gm.welcomeIceCount, 1);
+
+    gm.ws.send(JSON.stringify({ type: "room:create", hostName: "GM Alice", voipJoined: true }));
+    const created = await gm.nextJson((m) => m.type === "room:state");
+    const room = created.room as Record<string, unknown>;
+    const roomCode = String(room.roomCode);
+    assert.equal(roomCode.length, 4);
+    assert.equal(room.hostId, gm.clientId);
+
+    // Join 5 more voice players (reaching maxVoipPeers = 6)
+    const players: TestClient[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const p = await connectTestClient(server.wsUrl);
+      clients.push(p);
+      players.push(p);
+      p.ws.send(
+        JSON.stringify({
+          type: "room:join",
+          roomCode,
+          name: `Player ${i}`,
+          peerRole: "player",
+          voipJoined: true,
+        })
+      );
+      await p.nextJson((m) => m.type === "room:state");
+    }
+
+    // 7th voice player is rejected
+    const extraPlayer = await connectTestClient(server.wsUrl);
+    clients.push(extraPlayer);
+    extraPlayer.ws.send(
+      JSON.stringify({ type: "room:join", roomCode, name: "Too Many", peerRole: "player" })
+    );
+    const fullErr = await extraPlayer.nextJson((m) => m.type === "room:error");
+    assert.match(String(fullErr.message), /maximum 6 voice participants/i);
+
+    // Dedicated Map Cam can still join muted without taking a voice slot
+    const mapCam = await connectTestClient(server.wsUrl);
+    clients.push(mapCam);
+    mapCam.ws.send(
+      JSON.stringify({ type: "room:join", roomCode, name: "Overhead Cam", peerRole: "map_cam" })
+    );
+    const mapState = await mapCam.nextJson((m) => m.type === "room:state");
+    const mapRoom = mapState.room as Record<string, unknown>;
+    assert.equal(mapRoom.mapCamPeerId, mapCam.clientId);
+    const participants = mapRoom.participants as Array<Record<string, unknown>>;
+    const camEntry = participants.find((p) => p.id === mapCam.clientId)!;
+    assert.equal(camEntry.peerRole, "map_cam");
+    assert.equal(camEntry.isMuted, true);
+    assert.equal(camEntry.voipJoined, false);
+
+    // Targeted WebRTC signaling: gm -> players[0] does not leak to players[1]
+    gm.ws.send(
+      JSON.stringify({
+        type: "rtc:offer",
+        targetPeerId: players[0].clientId,
+        sdp: { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" },
+      })
+    );
+    const offerMsg = await players[0].nextJson((m) => m.type === "rtc:offer");
+    assert.equal(offerMsg.fromPeerId, gm.clientId);
+    assert.equal((offerMsg.sdp as Record<string, unknown>).type, "offer");
+    assert.equal(
+      players[1].jsonMessages.some((m) => m.type === "rtc:offer"),
+      false
+    );
+
+    players[0].ws.send(
+      JSON.stringify({
+        type: "rtc:ice",
+        targetPeerId: gm.clientId,
+        candidate: { sdpMid: "0", sdpMLineIndex: 0, candidate: "candidate:1 1 UDP 2122 127.0.0.1 9 typ host" },
+      })
+    );
+    const iceMsg = await gm.nextJson((m) => m.type === "rtc:ice");
+    assert.equal(iceMsg.fromPeerId, players[0].clientId);
+
+    // Non-host permission mutation rejected; host permission mutation succeeds
+    players[0].ws.send(JSON.stringify({ type: "room:permissions", allowPlayersToDraw: true }));
+    const permErr = await players[0].nextJson((m) => m.type === "room:error");
+    assert.match(String(permErr.message), /Only the GM\/Host/i);
+
+    gm.ws.send(JSON.stringify({ type: "room:permissions", allowPlayersToDraw: true }));
+    const permState = await players[0].nextJson(
+      (m) =>
+        m.type === "room:state" &&
+        ((m.room as Record<string, unknown>).permissions as Record<string, unknown>)
+          .allowPlayersToDraw === true
+    );
+    assert.ok(permState);
+
+    // Legacy 0xA2 binary audio from host reaches unmuted player, NOT map_cam
+    const dummyAdpcm = Buffer.alloc(16, 0x42);
+    dummyAdpcm[0] = 0xa2;
+    gm.ws.send(dummyAdpcm);
+    const receivedAudio = await players[0].nextBinary();
+    assert.equal(receivedAudio[0], 0xa2);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(mapCam.binaryMessages.length, 0);
+
+    // Disconnecting GM without closeRoom transfers GM cleanly to earliest player (players[0])
+    await gm.close();
+    const transferState = await players[0].nextJson(
+      (m) =>
+        m.type === "room:state" &&
+        (m.room as Record<string, unknown>).hostId === players[0].clientId
+    );
+    assert.ok(transferState);
+    const leftNotice = await players[1].nextJson(
+      (m) => m.type === "peer:left" && m.peerId === gm.clientId
+    );
+    assert.equal(leftNotice.peerId, gm.clientId);
+
+    // Explicit closeRoom sends room:closed to remaining peers
+    players[0].ws.send(JSON.stringify({ type: "room:leave", closeRoom: true }));
+    const closed = await players[1].nextJson((m) => m.type === "room:closed");
+    assert.equal(closed.type, "room:closed");
+  } finally {
+    await Promise.all(clients.map((c) => c.close()));
+    await server.close();
+  }
+});

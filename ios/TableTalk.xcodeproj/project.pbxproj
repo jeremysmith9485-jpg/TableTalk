@@ -16,6 +16,7 @@
 		AD0000000000000000000011 /* TableTalkModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000011 /* TableTalkModels.swift */; };
 		AD0000000000000000000012 /* SharedTableCodec.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000012 /* SharedTableCodec.swift */; };
 		AD0000000000000000000013 /* SharedTableClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000013 /* SharedTableClient.swift */; };
+		AD0000000000000000000025 /* VoipMeshCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000027 /* VoipMeshCoordinator.swift */; };
 		AD0000000000000000000014 /* TableTalkViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000014 /* TableTalkViewModel.swift */; };
 		AD0000000000000000000015 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000015 /* ContentView.swift */; };
 		AD0000000000000000000016 /* AmplifierView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000016 /* AmplifierView.swift */; };
@@ -46,6 +47,7 @@
 		AC0000000000000000000011 /* TableTalkModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTalkModels.swift; sourceTree = "<group>"; };
 		AC0000000000000000000012 /* SharedTableCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTableCodec.swift; sourceTree = "<group>"; };
 		AC0000000000000000000013 /* SharedTableClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTableClient.swift; sourceTree = "<group>"; };
+		AC0000000000000000000027 /* VoipMeshCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoipMeshCoordinator.swift; sourceTree = "<group>"; };
 		AC0000000000000000000014 /* TableTalkViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTalkViewModel.swift; sourceTree = "<group>"; };
 		AC0000000000000000000015 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AC0000000000000000000016 /* AmplifierView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmplifierView.swift; sourceTree = "<group>"; };
@@ -156,6 +158,7 @@
 			children = (
 				AC0000000000000000000012 /* SharedTableCodec.swift */,
 				AC0000000000000000000013 /* SharedTableClient.swift */,
+				AC0000000000000000000027 /* VoipMeshCoordinator.swift */,
 			);
 			path = Network;
 			sourceTree = "<group>";
@@ -257,6 +260,7 @@
 				AD0000000000000000000011 /* TableTalkModels.swift in Sources */,
 				AD0000000000000000000012 /* SharedTableCodec.swift in Sources */,
 				AD0000000000000000000013 /* SharedTableClient.swift in Sources */,
+				AD0000000000000000000025 /* VoipMeshCoordinator.swift in Sources */,
 				AD0000000000000000000014 /* TableTalkViewModel.swift in Sources */,
 				AD0000000000000000000015 /* ContentView.swift in Sources */,
 				AD0000000000000000000016 /* AmplifierView.swift in Sources */,

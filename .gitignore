@@ -25,3 +25,5 @@ ios/TableTalk.xcodeproj/project.xcworkspace/
 *.rpm
 *.AppImage
 *.dmg
+server/signaling/node_modules/
+server/signaling/dist/

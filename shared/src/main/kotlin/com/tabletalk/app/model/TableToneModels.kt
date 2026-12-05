@@ -372,6 +372,10 @@ data class SharedTableParticipant(
     val headphoneLabel: String,
     val isMuted: Boolean,
     val rttMs: Int?,
+    val peerRole: PeerRole = if (role == "host") PeerRole.GM else PeerRole.PLAYER,
+    val voipJoined: Boolean = false,
+    val audioMuted: Boolean = isMuted,
+    val videoEnabled: Boolean = false,
 )
 
 data class SharedTableRoomState(
@@ -383,6 +387,10 @@ data class SharedTableRoomState(
     val fidelityMode: AudioFidelityMode,
     val streamingActive: Boolean,
     val participants: List<SharedTableParticipant>,
+    val maxVoipPeers: Int = 6,
+    val voipEnabled: Boolean = true,
+    val permissions: RoomPermissions = RoomPermissions(),
+    val mapCamPeerId: String? = null,
 )
 
 enum class RelayConnectionStatus(val label: String) {
@@ -401,4 +409,5 @@ data class SharedTableUiState(
     val isListenerMuted: Boolean = false,
     val statusError: String? = null,
     val rttMs: Int? = null,
+    val iceServers: List<IceServerSpec> = emptyList(),
 )

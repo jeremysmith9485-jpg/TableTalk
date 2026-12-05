@@ -447,6 +447,103 @@ enum RelayConnectionStatus: String {
     case error = "Error"
 }
 
+enum PeerRole: String, CaseIterable, Codable, Identifiable {
+    case gm = "gm"
+    case player = "player"
+    case mapCam = "map_cam"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .gm: return "GM / Host"
+        case .player: return "Player"
+        case .mapCam: return "Map Cam"
+        }
+    }
+
+    static func fromWire(_ value: String?) -> PeerRole {
+        allCases.first { $0.rawValue == value } ?? .player
+    }
+}
+
+struct RoomPermissions: Equatable, Codable {
+    var allowPlayersToDraw: Bool = false
+}
+
+struct IceServerSpec: Equatable, Codable {
+    let urls: [String]
+    var username: String? = nil
+    var credential: String? = nil
+}
+
+enum PeerConnectionState: String {
+    case new = "new"
+    case connecting = "connecting"
+    case connected = "connected"
+    case disconnected = "disconnected"
+    case failed = "failed"
+    case closed = "closed"
+}
+
+enum SignalingState: String {
+    case stable = "stable"
+    case haveLocalOffer = "have_local_offer"
+    case haveRemoteOffer = "have_remote_offer"
+}
+
+enum SdpType: String {
+    case offer = "offer"
+    case answer = "answer"
+
+    static func fromWire(_ value: String?) -> SdpType {
+        value == "answer" ? .answer : .offer
+    }
+}
+
+struct SessionDescription: Equatable {
+    let type: SdpType
+    let sdp: String
+}
+
+struct IceCandidateSpec: Equatable {
+    let sdpMid: String
+    let sdpMLineIndex: Int
+    let candidate: String
+}
+
+struct VoipPeerState: Equatable, Identifiable {
+    let peerId: String
+    var displayName: String
+    var role: PeerRole = .player
+    var connectionState: PeerConnectionState = .new
+    var signalingState: SignalingState = .stable
+    var sendAudio: Bool = true
+    var receiveAudio: Bool = true
+    var sendVideo: Bool = false
+    var localMuted: Bool = false
+    var remoteAudioMuted: Bool = false
+    var remoteVideoEnabled: Bool = false
+    var volumeGain: Float = 1.0
+    var rmsDb: Float = -85.0
+    var isSpeaking: Bool = false
+    var iceRestartCount: Int = 0
+
+    var id: String { peerId }
+}
+
+struct VoipMeshUiState: Equatable {
+    var inVoiceCall: Bool = false
+    var localPeerId: String? = nil
+    var localRole: PeerRole = .player
+    var localMicMuted: Bool = false
+    var audioOnlySaver: Bool = false
+    var permissions: RoomPermissions = RoomPermissions()
+    var mapCamPeerId: String? = nil
+    var activeSpeakerPeerId: String? = nil
+    var peers: [String: VoipPeerState] = [:]
+}
+
 struct SharedTableParticipant: Identifiable {
     let id: String
     let name: String
@@ -454,6 +551,34 @@ struct SharedTableParticipant: Identifiable {
     let headphoneLabel: String
     let isMuted: Bool
     let rttMs: Int?
+    let peerRole: PeerRole
+    let voipJoined: Bool
+    let audioMuted: Bool
+    let videoEnabled: Bool
+
+    init(
+        id: String,
+        name: String,
+        role: String,
+        headphoneLabel: String,
+        isMuted: Bool,
+        rttMs: Int?,
+        peerRole: PeerRole? = nil,
+        voipJoined: Bool = false,
+        audioMuted: Bool? = nil,
+        videoEnabled: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.headphoneLabel = headphoneLabel
+        self.isMuted = isMuted
+        self.rttMs = rttMs
+        self.peerRole = peerRole ?? (role == "host" ? .gm : .player)
+        self.voipJoined = voipJoined
+        self.audioMuted = audioMuted ?? isMuted
+        self.videoEnabled = videoEnabled
+    }
 }
 
 struct SharedTableRoomState {
@@ -465,6 +590,38 @@ struct SharedTableRoomState {
     let fidelityMode: AudioFidelityMode
     let streamingActive: Bool
     let participants: [SharedTableParticipant]
+    let maxVoipPeers: Int
+    let voipEnabled: Bool
+    let permissions: RoomPermissions
+    let mapCamPeerId: String?
+
+    init(
+        roomCode: String,
+        hostId: String,
+        hostName: String,
+        streamCodec: StreamCodec,
+        processingMode: ProcessingMode,
+        fidelityMode: AudioFidelityMode,
+        streamingActive: Bool,
+        participants: [SharedTableParticipant],
+        maxVoipPeers: Int = 6,
+        voipEnabled: Bool = true,
+        permissions: RoomPermissions = RoomPermissions(),
+        mapCamPeerId: String? = nil
+    ) {
+        self.roomCode = roomCode
+        self.hostId = hostId
+        self.hostName = hostName
+        self.streamCodec = streamCodec
+        self.processingMode = processingMode
+        self.fidelityMode = fidelityMode
+        self.streamingActive = streamingActive
+        self.participants = participants
+        self.maxVoipPeers = maxVoipPeers
+        self.voipEnabled = voipEnabled
+        self.permissions = permissions
+        self.mapCamPeerId = mapCamPeerId
+    }
 }
 
 struct SharedTableUiState {
@@ -475,4 +632,5 @@ struct SharedTableUiState {
     var isListenerMuted: Bool = false
     var rttMs: Int? = nil
     var statusError: String? = nil
+    var iceServers: [IceServerSpec] = []
 }

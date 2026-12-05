@@ -1,0 +1,20 @@
+{
+  "name": "tabletalk-signaling",
+  "version": "0.3.0",
+  "description": "TableTalk WebRTC signaling + Shared Table /ws-table relay server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/server.js",
+    "test": "tsc && node --test dist/test/signaling.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.7.3"
+  }
+}

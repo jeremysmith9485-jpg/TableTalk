@@ -8,8 +8,14 @@ import com.tabletalk.app.audio.RemoteJitterBuffer
 import com.tabletalk.app.audio.SharedTableCodec
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.IceCandidateSpec
+import com.tabletalk.app.model.IceServerSpec
+import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.RelayConnectionStatus
+import com.tabletalk.app.model.RoomPermissions
+import com.tabletalk.app.model.SdpType
+import com.tabletalk.app.model.SessionDescription
 import com.tabletalk.app.model.SharedTableParticipant
 import com.tabletalk.app.model.SharedTableRoomState
 import com.tabletalk.app.model.SharedTableUiState
@@ -63,7 +69,7 @@ object QrCodeGenerator {
 class SharedTableClient(
     private val jitterBuffer: RemoteJitterBuffer,
     private val localSampleRateProvider: () -> Int,
-) {
+) : VoipSignalingTransport {
     private val multiSenderMixer = MultiSenderJitterMixer()
     private val multiMixScratch = FloatArray(1024)
     private val client = OkHttpClient.Builder()
@@ -88,7 +94,11 @@ class SharedTableClient(
     private var currentJoinRoomCode: String? = null
     private var currentParticipantName: String = "Table Guest"
     private var currentHeadphoneLabel: String = "Headphones"
+    private var currentJoinRole: PeerRole = PeerRole.PLAYER
     private var shouldStayConnected: Boolean = false
+
+    @Volatile
+    var voipSignalingListener: VoipSignalingListener? = null
 
     fun release() {
         leaveRoom()
@@ -126,6 +136,7 @@ class SharedTableClient(
         roomCode: String,
         guestName: String,
         headphoneLabel: String,
+        peerRole: PeerRole = PeerRole.PLAYER,
     ) {
         val cleanCode = roomCode.trim().uppercase()
         if (cleanCode.length != 4) {
@@ -134,7 +145,8 @@ class SharedTableClient(
         }
         shouldStayConnected = true
         currentJoinRoomCode = cleanCode
-        currentParticipantName = guestName.ifBlank { "Table Guest" }
+        currentJoinRole = peerRole
+        currentParticipantName = guestName.ifBlank { if (peerRole == PeerRole.MAP_CAM) "Map Cam" else "Table Guest" }
         currentHeadphoneLabel = headphoneLabel
         pendingAction = {
             sendJson(
@@ -142,22 +154,39 @@ class SharedTableClient(
                     .put("type", "room:join")
                     .put("roomCode", cleanCode)
                     .put("name", currentParticipantName)
-                    .put("headphoneLabel", currentHeadphoneLabel),
+                    .put("headphoneLabel", currentHeadphoneLabel)
+                    .put("peerRole", currentJoinRole.wireValue),
             )
         }
         connectOrReuse(serverOrigin)
     }
 
-    fun leaveRoom() {
+    fun joinAsMapCam(
+        serverOrigin: String,
+        roomCode: String,
+        camName: String = "Map Cam",
+    ) {
+        joinTable(
+            serverOrigin = serverOrigin,
+            roomCode = roomCode,
+            guestName = camName,
+            headphoneLabel = "Dedicated Map Cam",
+            peerRole = PeerRole.MAP_CAM,
+        )
+    }
+
+    fun leaveRoom(closeRoom: Boolean = false) {
         shouldStayConnected = false
         pendingAction = null
         currentJoinRoomCode = null
+        currentJoinRole = PeerRole.PLAYER
         broadcastAccumCount = 0
         jitterBuffer.clear()
         multiSenderMixer.clear()
-        sendJson(TableJsonObj().put("type", "room:leave"))
+        sendJson(TableJsonObj().put("type", "room:leave").put("closeRoom", closeRoom))
         closeSocket()
         _uiState.value = SharedTableUiState(connectionStatus = RelayConnectionStatus.READY)
+        voipSignalingListener?.onRoomClosed()
     }
 
     fun setListenerMuted(muted: Boolean) {
@@ -192,6 +221,82 @@ class SharedTableClient(
                     .put("headphoneLabel", label),
             )
         }
+    }
+
+    override fun sendOffer(targetPeerId: String, sdp: SessionDescription) {
+        sendJson(
+            TableJsonObj()
+                .put("type", "rtc:offer")
+                .put("targetPeerId", targetPeerId)
+                .put(
+                    "sdp",
+                    TableJsonObj()
+                        .put("type", sdp.type.wireValue)
+                        .put("sdp", sdp.sdp),
+                ),
+        )
+    }
+
+    override fun sendAnswer(targetPeerId: String, sdp: SessionDescription) {
+        sendJson(
+            TableJsonObj()
+                .put("type", "rtc:answer")
+                .put("targetPeerId", targetPeerId)
+                .put(
+                    "sdp",
+                    TableJsonObj()
+                        .put("type", sdp.type.wireValue)
+                        .put("sdp", sdp.sdp),
+                ),
+        )
+    }
+
+    override fun sendIceCandidate(targetPeerId: String, candidate: IceCandidateSpec) {
+        sendJson(
+            TableJsonObj()
+                .put("type", "rtc:ice")
+                .put("targetPeerId", targetPeerId)
+                .put(
+                    "candidate",
+                    TableJsonObj()
+                        .put("sdpMid", candidate.sdpMid)
+                        .put("sdpMLineIndex", candidate.sdpMLineIndex)
+                        .put("candidate", candidate.candidate),
+                ),
+        )
+    }
+
+    override fun sendPeerRole(role: PeerRole, targetPeerId: String?) {
+        val obj = TableJsonObj()
+            .put("type", "peer:role")
+            .put("peerRole", role.wireValue)
+        if (!targetPeerId.isNullOrBlank()) {
+            obj.put("targetPeerId", targetPeerId)
+        }
+        sendJson(obj)
+    }
+
+    override fun sendRoomPermissions(permissions: RoomPermissions) {
+        sendJson(
+            TableJsonObj()
+                .put("type", "room:permissions")
+                .put("allowPlayersToDraw", permissions.allowPlayersToDraw),
+        )
+    }
+
+    override fun sendParticipantVoiceState(
+        voipJoined: Boolean,
+        audioMuted: Boolean,
+        videoEnabled: Boolean,
+    ) {
+        if (_uiState.value.room == null) return
+        sendJson(
+            TableJsonObj()
+                .put("type", "participant:update")
+                .put("voipJoined", voipJoined)
+                .put("audioMuted", audioMuted)
+                .put("videoEnabled", videoEnabled),
+        )
     }
 
     /**
@@ -328,7 +433,8 @@ class SharedTableClient(
                                         .put("type", "room:join")
                                         .put("roomCode", code)
                                         .put("name", currentParticipantName)
-                                        .put("headphoneLabel", currentHeadphoneLabel),
+                                        .put("headphoneLabel", currentHeadphoneLabel)
+                                        .put("peerRole", currentJoinRole.wireValue),
                                 )
                             }
                         }
@@ -341,13 +447,20 @@ class SharedTableClient(
         }
     }
 
+    internal fun handleJsonMessageForTest(raw: String) = handleJsonMessage(raw)
+
     private fun handleJsonMessage(raw: String) {
         runCatching {
             val json = TableJsonObj.parseObject(raw)
             when (json.optString("type")) {
                 "welcome" -> {
                     val clientId = json.optString("clientId")
-                    _uiState.value = _uiState.value.copy(myClientId = clientId)
+                    val iceList = parseIceServers(json.optArr("iceServers"))
+                    _uiState.value = _uiState.value.copy(
+                        myClientId = clientId,
+                        iceServers = iceList,
+                    )
+                    voipSignalingListener?.onIceServersUpdated(iceList)
                 }
                 "pong" -> {
                     val sentTs = json.optLong("clientTs", 0L)
@@ -368,19 +481,34 @@ class SharedTableClient(
                         if (partsArr != null) {
                             for (i in 0 until partsArr.length()) {
                                 val p = partsArr.getObj(i)
+                                val legacyRole = p.optString("role", "listener")
+                                val peerRole = if (p.has("peerRole") && !p.isNull("peerRole")) {
+                                    PeerRole.fromWire(p.optString("peerRole"))
+                                } else {
+                                    if (legacyRole == "host") PeerRole.GM else PeerRole.PLAYER
+                                }
+                                val muted = p.optBoolean("isMuted", false)
                                 add(
                                     SharedTableParticipant(
                                         id = p.optString("id"),
                                         name = p.optString("name", "Guest"),
-                                        role = p.optString("role", "listener"),
+                                        role = legacyRole,
                                         headphoneLabel = p.optString("headphoneLabel", "Headphones"),
-                                        isMuted = p.optBoolean("isMuted", false),
+                                        isMuted = muted,
                                         rttMs = if (p.has("rttMs") && !p.isNull("rttMs")) p.optInt("rttMs") else null,
+                                        peerRole = peerRole,
+                                        voipJoined = p.optBoolean("voipJoined", false),
+                                        audioMuted = p.optBoolean("audioMuted", muted),
+                                        videoEnabled = p.optBoolean("videoEnabled", false),
                                     ),
                                 )
                             }
                         }
                     }
+                    val permObj = roomObj.optObj("permissions")
+                    val permissions = RoomPermissions(
+                        allowPlayersToDraw = permObj?.optBoolean("allowPlayersToDraw", false) ?: false,
+                    )
                     val room = SharedTableRoomState(
                         roomCode = roomObj.optString("roomCode"),
                         hostId = roomObj.optString("hostId"),
@@ -390,6 +518,12 @@ class SharedTableClient(
                         fidelityMode = AudioFidelityMode.fromWire(roomObj.optString("audioFidelityMode")),
                         streamingActive = roomObj.optBoolean("streamingActive", false),
                         participants = participants,
+                        maxVoipPeers = roomObj.optInt("maxVoipPeers", 6),
+                        voipEnabled = roomObj.optBoolean("voipEnabled", true),
+                        permissions = permissions,
+                        mapCamPeerId = if (roomObj.has("mapCamPeerId") && !roomObj.isNull("mapCamPeerId")) {
+                            roomObj.optString("mapCamPeerId")
+                        } else null,
                     )
                     val myId = _uiState.value.myClientId
                     val isHost = myId != null && myId == room.hostId
@@ -398,6 +532,53 @@ class SharedTableClient(
                         isHost = isHost,
                         statusError = null,
                     )
+                    voipSignalingListener?.onRoomState(myId, room)
+                }
+                "peer:left" -> {
+                    val peerId = json.optString("peerId")
+                    if (peerId.isNotEmpty()) {
+                        voipSignalingListener?.onPeerLeft(peerId)
+                    }
+                }
+                "rtc:offer" -> {
+                    val fromPeerId = json.optString("fromPeerId")
+                    val sdpObj = json.optObj("sdp") ?: return
+                    if (fromPeerId.isNotEmpty()) {
+                        voipSignalingListener?.onOfferReceived(
+                            fromPeerId = fromPeerId,
+                            sdp = SessionDescription(
+                                type = SdpType.fromWire(sdpObj.optString("type", "offer")),
+                                sdp = sdpObj.optString("sdp"),
+                            ),
+                        )
+                    }
+                }
+                "rtc:answer" -> {
+                    val fromPeerId = json.optString("fromPeerId")
+                    val sdpObj = json.optObj("sdp") ?: return
+                    if (fromPeerId.isNotEmpty()) {
+                        voipSignalingListener?.onAnswerReceived(
+                            fromPeerId = fromPeerId,
+                            sdp = SessionDescription(
+                                type = SdpType.fromWire(sdpObj.optString("type", "answer")),
+                                sdp = sdpObj.optString("sdp"),
+                            ),
+                        )
+                    }
+                }
+                "rtc:ice" -> {
+                    val fromPeerId = json.optString("fromPeerId")
+                    val cObj = json.optObj("candidate") ?: return
+                    if (fromPeerId.isNotEmpty()) {
+                        voipSignalingListener?.onIceCandidateReceived(
+                            fromPeerId = fromPeerId,
+                            candidate = IceCandidateSpec(
+                                sdpMid = cObj.optString("sdpMid", "0"),
+                                sdpMLineIndex = cObj.optInt("sdpMLineIndex", 0),
+                                candidate = cObj.optString("candidate"),
+                            ),
+                        )
+                    }
                 }
                 "room:error" -> {
                     val msg = json.optString("message", "Shared Table error")
@@ -410,6 +591,42 @@ class SharedTableClient(
                     _uiState.value = SharedTableUiState(
                         connectionStatus = RelayConnectionStatus.READY,
                         statusError = reason,
+                        iceServers = _uiState.value.iceServers,
+                    )
+                    voipSignalingListener?.onRoomClosed()
+                }
+            }
+        }
+    }
+
+    private fun parseIceServers(arr: TableJsonArr?): List<IceServerSpec> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val item = runCatching { arr.getObj(i) }.getOrNull() ?: continue
+                val urlsArr = item.optArr("urls")
+                val urls = buildList {
+                    if (urlsArr != null) {
+                        for (j in 0 until urlsArr.length()) {
+                            val u = urlsArr.getRaw(j)?.toString()?.trim()
+                            if (!u.isNullOrEmpty()) add(u)
+                        }
+                    } else if (item.has("url") && !item.isNull("url")) {
+                        val u = item.optString("url").trim()
+                        if (u.isNotEmpty()) add(u)
+                    }
+                }
+                if (urls.isNotEmpty()) {
+                    add(
+                        IceServerSpec(
+                            urls = urls,
+                            username = if (item.has("username") && !item.isNull("username")) {
+                                item.optString("username")
+                            } else null,
+                            credential = if (item.has("credential") && !item.isNull("credential")) {
+                                item.optString("credential")
+                            } else null,
+                        ),
                     )
                 }
             }
