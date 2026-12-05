@@ -402,20 +402,27 @@ void PerspectiveWarper::warpRgba(
             const uint32_t fy = e.fy;
             const uint32_t wx0 = 256u - fx;
             const uint32_t wy0 = 256u - fy;
-            const uint32_t w00 = wx0 * wy0;
-            const uint32_t w10 = fx * wy0;
-            const uint32_t w01 = wx0 * fy;
-            const uint32_t w11 = fx * fy;
 
             const uint8_t* p00 = srcRgba + e.srcOffset;
-            const uint8_t* p10 = p00 + 4;
             const uint8_t* p01 = p00 + srcStride;
-            const uint8_t* p11 = p01 + 4;
+            uint32_t c00 = 0;
+            uint32_t c10 = 0;
+            uint32_t c01 = 0;
+            uint32_t c11 = 0;
+            std::memcpy(&c00, p00, 4);
+            std::memcpy(&c10, p00 + 4, 4);
+            std::memcpy(&c01, p01, 4);
+            std::memcpy(&c11, p01 + 4, 4);
 
-            outPx[0] = static_cast<uint8_t>((p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768u) >> 16);
-            outPx[1] = static_cast<uint8_t>((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768u) >> 16);
-            outPx[2] = static_cast<uint8_t>((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768u) >> 16);
-            outPx[3] = static_cast<uint8_t>((p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11 + 32768u) >> 16);
+            const uint32_t rb0 = (((c00 & 0x00FF00FFu) * wx0 + (c10 & 0x00FF00FFu) * fx + 0x00800080u) >> 8) & 0x00FF00FFu;
+            const uint32_t ga0 = ((((c00 >> 8) & 0x00FF00FFu) * wx0 + ((c10 >> 8) & 0x00FF00FFu) * fx + 0x00800080u) >> 8) & 0x00FF00FFu;
+            const uint32_t rb1 = (((c01 & 0x00FF00FFu) * wx0 + (c11 & 0x00FF00FFu) * fx + 0x00800080u) >> 8) & 0x00FF00FFu;
+            const uint32_t ga1 = ((((c01 >> 8) & 0x00FF00FFu) * wx0 + ((c11 >> 8) & 0x00FF00FFu) * fx + 0x00800080u) >> 8) & 0x00FF00FFu;
+
+            const uint32_t rb = ((rb0 * wy0 + rb1 * fy + 0x00800080u) >> 8) & 0x00FF00FFu;
+            const uint32_t ga = (ga0 * wy0 + ga1 * fy + 0x00800080u) & 0xFF00FF00u;
+            const uint32_t out = rb | ga;
+            std::memcpy(outPx, &out, 4);
         }
     }
 }
