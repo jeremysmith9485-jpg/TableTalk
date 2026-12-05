@@ -8,7 +8,7 @@ struct ContentView: View {
     @State private var audioSubPane: AudioSubPane = .amplifier
 
     private var versionLabel: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
         return "v\(ver)"
     }
 

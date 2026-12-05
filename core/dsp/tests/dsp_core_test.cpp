@@ -432,6 +432,52 @@ int main() {
         }
     }
 
+    // 9. Verify AdaptiveAudioRing bridges asynchronous 480-frame (10 ms) capture bursts into
+    //    128-frame (2.67 ms) WASAPI render callbacks without starvation clicks or discontinuities.
+    {
+        AdaptiveAudioRing<65536> usbRing;
+        usbRing.reset(736u); // Shared WASAPI target fill: 480f cap + 2 * 128f burst
+        std::vector<float> capChunk(480);
+        std::vector<float> renChunk(128);
+        int64_t totalCap = 0;
+        int64_t totalRen = 0;
+        double sumSq = 0.0;
+        float maxStep = 0.0f;
+        float prevOut = 0.0f;
+        bool havePrev = false;
+
+        for (int iter = 0; iter < 500; ++iter) {
+            while ((totalCap - totalRen) < 736) {
+                for (int i = 0; i < 480; ++i) {
+                    const int64_t idx = totalCap + i;
+                    capChunk[static_cast<size_t>(i)] = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 440.0 * idx / kSr));
+                }
+                usbRing.push(capChunk.data(), 480u);
+                totalCap += 480;
+            }
+            usbRing.popAdaptive(renChunk.data(), 128u);
+            totalRen += 128;
+            if (iter >= 40) { // After initial prime
+                for (int i = 0; i < 128; ++i) {
+                    const float y = renChunk[static_cast<size_t>(i)];
+                    sumSq += static_cast<double>(y) * y;
+                    if (havePrev) {
+                        const float diff = std::abs(y - prevOut);
+                        if (diff > maxStep) maxStep = diff;
+                    }
+                    prevOut = y;
+                    havePrev = true;
+                }
+            }
+        }
+        const double ringRms = std::sqrt(sumSq / ((500 - 40) * 128.0));
+        if (ringRms < 0.25 || maxStep > 0.08f) {
+            std::fprintf(stderr, "AdaptiveAudioRing async USB-to-WASAPI bridge continuity failed (rms=%.3f maxStep=%.4f)\n",
+                         ringRms, maxStep);
+            return 18;
+        }
+    }
+
     std::printf(
         "tabletalk_dsp_test PASSED (inputDb=%.1f outputDb=%.1f ancLockDb=%.1f impLag=%d aecErle=%.2fdB dtDist=%.2fdB spkErle=%.2fdB shiftErle=%.2fdB)\n",
         metrics.inputDb, metrics.outputDb, metrics.ancLockDb, impPeakIdx - 10,

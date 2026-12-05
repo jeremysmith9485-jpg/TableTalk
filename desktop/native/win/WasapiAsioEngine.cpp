@@ -113,6 +113,23 @@ void convertToMono(
         return;
     }
 
+    if (fmt->wBitsPerSample == 24) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(src);
+        constexpr float kInv = 1.0f / 8388608.0f;
+        for (uint32_t i = 0; i < frames; ++i) {
+            float sum = 0.0f;
+            for (uint16_t c = 0; c < ch; ++c) {
+                const uint32_t off = (i * ch + c) * 3u;
+                const int32_t s24 = static_cast<int32_t>(p[off]) |
+                    (static_cast<int32_t>(p[off + 1]) << 8) |
+                    (static_cast<int32_t>(static_cast<int8_t>(p[off + 2])) << 16);
+                sum += static_cast<float>(s24) * kInv;
+            }
+            dstMono[i] = sum / static_cast<float>(ch);
+        }
+        return;
+    }
+
     if (fmt->wBitsPerSample == 32) {
         const int32_t* s = reinterpret_cast<const int32_t*>(src);
         constexpr float kInv = 1.0f / 2147483648.0f;
@@ -172,6 +189,35 @@ void writeStereoInterleavedToFormat(
         return;
     }
 
+    if (fmt->wBitsPerSample == 24) {
+        uint8_t* p = reinterpret_cast<uint8_t*>(dst);
+        auto write24 = [](uint8_t* slot, float sample) {
+            const float clamped = std::max(-1.0f, std::min(1.0f, sample));
+            const int32_t v = static_cast<int32_t>(clamped * 8388607.0f);
+            slot[0] = static_cast<uint8_t>(v & 0xFF);
+            slot[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+            slot[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+        };
+        for (uint32_t i = 0; i < frames; ++i) {
+            const float l = stereoIn[i * 2];
+            const float r = stereoIn[i * 2 + 1];
+            const uint32_t base = i * ch * 3u;
+            if (ch == 1) {
+                write24(p + base, 0.5f * (l + r));
+            } else {
+                write24(p + base, l);
+                write24(p + base + 3u, r);
+                for (uint16_t c = 2; c < ch; ++c) {
+                    const uint32_t zOff = base + static_cast<uint32_t>(c) * 3u;
+                    p[zOff] = 0;
+                    p[zOff + 1] = 0;
+                    p[zOff + 2] = 0;
+                }
+            }
+        }
+        return;
+    }
+
     if (fmt->wBitsPerSample == 32) {
         int32_t* s = reinterpret_cast<int32_t*>(dst);
         for (uint32_t i = 0; i < frames; ++i) {
@@ -185,7 +231,10 @@ void writeStereoInterleavedToFormat(
                 for (uint16_t c = 2; c < ch; ++c) s[i * ch + c] = 0;
             }
         }
+        return;
     }
+
+    std::memset(dst, 0, static_cast<size_t>(frames) * fmt->nBlockAlign);
 }
 
 void enumerateWasapiFlow(
@@ -569,8 +618,8 @@ bool WasapiAsioDriver::runWasapiDuplex(
             props.cbSize = sizeof(AudioClientProperties);
             props.bIsOffload = FALSE;
             props.eCategory = AudioCategory_Communications;
-            // 0x1 = AUDCLNT_STREAMOPTIONS_RAW, 0x2 = AUDCLNT_STREAMOPTIONS_MATCH_FORMAT
-            props.Options = static_cast<AUDCLNT_STREAMOPTIONS>(0x1 | 0x2);
+            // 0x1 = AUDCLNT_STREAMOPTIONS_RAW (keep mix float format while bypassing APO effects)
+            props.Options = static_cast<AUDCLNT_STREAMOPTIONS>(0x1);
             if (FAILED(c2->SetClientProperties(&props))) {
                 props.Options = AUDCLNT_STREAMOPTIONS_NONE;
                 c2->SetClientProperties(&props);
@@ -597,6 +646,7 @@ bool WasapiAsioDriver::runWasapiDuplex(
     }
 
     const int32_t sampleRate = static_cast<int32_t>(renFmt->nSamplesPerSec);
+    const int32_t capSampleRate = static_cast<int32_t>(capFmt->nSamplesPerSec);
     mSampleRate.store(sampleRate, std::memory_order_release);
 
     HANDLE renEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -606,6 +656,8 @@ bool WasapiAsioDriver::runWasapiDuplex(
     UINT32 renBufFrames = 0;
     UINT32 capBufFrames = 0;
     UINT32 renMinPeriod = 0;
+    UINT32 capMinPeriod = 0;
+    bool capLowLatency3 = false;
 
     HRESULT hrRen = E_FAIL;
     HRESULT hrCap = E_FAIL;
@@ -665,10 +717,10 @@ bool WasapiAsioDriver::runWasapiDuplex(
             );
         }
 
-        bool capLowLatency3 = false;
         if (capClient3) {
             UINT32 defP = 0, fundP = 0, minP = 0, maxP = 0;
             if (SUCCEEDED(capClient3->GetSharedModeEnginePeriod(capFmt, &defP, &fundP, &minP, &maxP)) && minP > 0) {
+                capMinPeriod = minP;
                 hrCap = capClient3->InitializeSharedAudioStream(
                     AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
                     minP,
@@ -722,7 +774,28 @@ bool WasapiAsioDriver::runWasapiDuplex(
     const uint32_t burst = (renMinPeriod > 0) ? renMinPeriod : std::max<uint32_t>(64u, renBufFrames / 2u);
     mHardwareBurstFrames.store(static_cast<int32_t>(burst), std::memory_order_release);
     mBufferFrames.store(static_cast<int32_t>(renBufFrames), std::memory_order_release);
-    mCaptureRing.reset(std::max<uint32_t>(burst * 2u, 192u));
+
+    REFERENCE_TIME capDefHns = 0, capMinHns = 0;
+    capClient->GetDevicePeriod(&capDefHns, &capMinHns);
+    uint32_t capPeriodFrames = burst;
+    if (!isExclusive) {
+        if (capLowLatency3 && capMinPeriod > 0 && capSampleRate > 0) {
+            capPeriodFrames = static_cast<uint32_t>(
+                (static_cast<uint64_t>(capMinPeriod) * static_cast<uint64_t>(sampleRate) +
+                 static_cast<uint64_t>(capSampleRate) - 1ull) /
+                static_cast<uint64_t>(capSampleRate)
+            );
+        } else {
+            const uint32_t defCap = (capDefHns > 0)
+                ? static_cast<uint32_t>((capDefHns * static_cast<REFERENCE_TIME>(sampleRate)) / 10000000LL)
+                : 480u;
+            capPeriodFrames = std::max<uint32_t>(480u, defCap);
+        }
+    }
+    const uint32_t targetRingFill = isExclusive
+        ? std::max<uint32_t>(burst * 2u, 256u)
+        : std::max<uint32_t>(512u, std::max<uint32_t>(burst * 3u, capPeriodFrames + burst * 2u));
+    mCaptureRing.reset(targetRingFill);
 
     REFERENCE_TIME renLatHns = 0, capLatHns = 0;
     renClient->GetStreamLatency(&renLatHns);
@@ -737,18 +810,30 @@ bool WasapiAsioDriver::runWasapiDuplex(
     }
 
     // Prime initial silence on render before Start()
+    const UINT32 primeFrames = isExclusive
+        ? renBufFrames
+        : std::min<UINT32>(renBufFrames, burst * 2u);
     BYTE* initData = nullptr;
-    if (SUCCEEDED(renderSvc->GetBuffer(renBufFrames, &initData)) && initData) {
-        std::memset(initData, 0, static_cast<size_t>(renBufFrames) * renFmt->nBlockAlign);
-        renderSvc->ReleaseBuffer(renBufFrames, 0);
+    if (primeFrames > 0 && SUCCEEDED(renderSvc->GetBuffer(primeFrames, &initData)) && initData) {
+        std::memset(initData, 0, static_cast<size_t>(primeFrames) * renFmt->nBlockAlign);
+        renderSvc->ReleaseBuffer(primeFrames, AUDCLNT_BUFFERFLAGS_SILENT);
     }
 
     capClient->Start();
     renClient->Start();
 
     std::vector<float> capTempMono(4096);
+    std::vector<float> resampledCapMono(4096);
     std::vector<float> adaptiveCap(4096);
     mStereoOutScratch.resize(8192);
+
+    double capResamplePos = 0.0;
+    float prevCapMonoSample = 0.0f;
+    bool hasPrevCapSample = false;
+    const double capToRenStep = (sampleRate > 0 && capSampleRate > 0)
+        ? (static_cast<double>(capSampleRate) / static_cast<double>(sampleRate))
+        : 1.0;
+    const UINT32 minRenderWrite = std::max<UINT32>(64u, burst / 2u);
 
     HANDLE handles[2] = {capEvent, renEvent};
     while (!mStopRequested.load(std::memory_order_acquire)) {
@@ -768,15 +853,48 @@ bool WasapiAsioDriver::runWasapiDuplex(
             } else {
                 convertToMono(capBytes, numCap, capFmt, capTempMono.data());
             }
-            mCaptureRing.push(capTempMono.data(), numCap);
+            if (capSampleRate == sampleRate || capToRenStep <= 0.0) {
+                mCaptureRing.push(capTempMono.data(), numCap);
+            } else if (numCap > 0) {
+                if (!hasPrevCapSample) {
+                    prevCapMonoSample = capTempMono[0];
+                    hasPrevCapSample = true;
+                }
+                resampledCapMono.clear();
+                while (capResamplePos < static_cast<double>(numCap)) {
+                    const int32_t i0 = static_cast<int32_t>(std::floor(capResamplePos));
+                    const double frac = capResamplePos - static_cast<double>(i0);
+                    const int32_t i1 = i0 + 1;
+                    if (i1 >= static_cast<int32_t>(numCap)) {
+                        break;
+                    }
+                    const float s0 = (i0 < 0) ? prevCapMonoSample : capTempMono[static_cast<size_t>(i0)];
+                    const float s1 = (i1 < 0) ? prevCapMonoSample : capTempMono[static_cast<size_t>(i1)];
+                    resampledCapMono.push_back(s0 + static_cast<float>(frac) * (s1 - s0));
+                    capResamplePos += capToRenStep;
+                }
+                capResamplePos -= static_cast<double>(numCap);
+                prevCapMonoSample = capTempMono[numCap - 1u];
+                if (!resampledCapMono.empty()) {
+                    mCaptureRing.push(resampledCapMono.data(), static_cast<uint32_t>(resampledCapMono.size()));
+                }
+            }
             captureSvc->ReleaseBuffer(numCap);
         }
 
-        // Fill all writable render frames
-        UINT32 padding = 0;
-        if (SUCCEEDED(renClient->GetCurrentPadding(&padding))) {
-            const UINT32 availWrite = isExclusive ? renBufFrames : (renBufFrames - padding);
-            if (availWrite > 0) {
+        const bool shouldRender = isExclusive ? (waitRes == WAIT_OBJECT_0 + 1) : true;
+        if (shouldRender) {
+            UINT32 padding = 0;
+            UINT32 availWrite = 0;
+            if (isExclusive) {
+                availWrite = renBufFrames;
+            } else if (SUCCEEDED(renClient->GetCurrentPadding(&padding))) {
+                if (padding == 0 && !mStopRequested.load(std::memory_order_acquire)) {
+                    mUnderruns.fetch_add(1, std::memory_order_relaxed);
+                }
+                availWrite = (renBufFrames > padding) ? (renBufFrames - padding) : 0u;
+            }
+            if ((isExclusive && availWrite > 0) || (!isExclusive && availWrite >= minRenderWrite)) {
                 BYTE* renBytes = nullptr;
                 if (SUCCEEDED(renderSvc->GetBuffer(availWrite, &renBytes)) && renBytes) {
                     if (adaptiveCap.size() < availWrite) adaptiveCap.resize(availWrite);

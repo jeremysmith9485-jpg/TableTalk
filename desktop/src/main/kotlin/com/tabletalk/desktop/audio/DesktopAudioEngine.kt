@@ -307,7 +307,7 @@ class DesktopAudioEngine(
 
     private fun startJvmJavaSound(settings: DspSettings, config: DesktopAudioConfig) {
         val sr = 48000
-        val blockFrames = settings.bufferProfile.defaultFrames.coerceIn(96, 512)
+        val blockFrames = max(512, settings.bufferProfile.defaultFrames * 2).coerceIn(512, 1024)
         val inFmt = AudioFormat(sr.toFloat(), 16, 1, true, false)
         val outFmt = AudioFormat(sr.toFloat(), 16, 2, true, false)
 
@@ -333,17 +333,22 @@ class DesktopAudioEngine(
             } else null
         }
 
+        val capRingFrames = max(8192, blockFrames * 16)
+        val renRingFrames = max(4096, blockFrames * 8)
+
         val openedIn = runCatching {
             captureLine?.apply {
-                open(inFmt, blockFrames * 4 * 2)
+                open(inFmt, capRingFrames * 2)
                 start()
             }
         }.getOrNull()
 
         val openedOut = runCatching {
             playbackLine?.apply {
-                open(outFmt, blockFrames * 4 * 4)
+                open(outFmt, renRingFrames * 4)
                 start()
+                // Prime 2 blocks of silence (~21 ms) so DirectSound never underruns on first block
+                write(ByteArray(blockFrames * 4 * 2), 0, blockFrames * 4 * 2)
             }
         }.getOrNull()
 

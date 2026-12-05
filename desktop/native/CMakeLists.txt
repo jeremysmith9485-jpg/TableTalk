@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(tabletalk_desktop_audio LANGUAGES CXX)
 
+if (MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -52,7 +56,7 @@ target_include_directories(tabletalk_desktop_audio PRIVATE
 if (WIN32)
     set_target_properties(tabletalk_desktop_audio PROPERTIES PREFIX "")
     if (MSVC)
-        target_compile_options(tabletalk_desktop_audio PRIVATE /O2 /arch:AVX2 /EHsc /W3)
+        target_compile_options(tabletalk_desktop_audio PRIVATE /MT /O2 /arch:AVX2 /EHsc /W3)
     else()
         target_compile_options(tabletalk_desktop_audio PRIVATE -O3 -mavx2 -mfma)
         target_link_options(tabletalk_desktop_audio PRIVATE -static -static-libgcc -static-libstdc++)

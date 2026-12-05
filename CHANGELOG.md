@@ -2,6 +2,14 @@
 
 Version numbers are tracked here with `gradle.properties` (`tabletalkVersion` / `tabletalkBuildNumber`) as the single source of truth across all 5 OS targets and `server/signaling`.
 
+## v1.3.2 (Build 16)
+- **Windows Native WASAPI/ASIO Audio Fix & Zero-Click Buffering**:
+  - Fixed [desktop/build.gradle.kts](desktop/build.gradle.kts) CMake Ninja generator + compiler configuration and added static `/MT` MSVC runtime linkage in [desktop/native/CMakeLists.txt](desktop/native/CMakeLists.txt) so CI-built Windows MSIs always bundle `tabletalk_desktop_audio.dll` (and fail CI if missing).
+  - Updated [WasapiAsioEngine.cpp](desktop/native/win/WasapiAsioEngine.cpp) to remove `AUDCLNT_STREAMOPTIONS_MATCH_FORMAT`, support 24-bit PCM conversion, resample mismatched capture-to-render sample rates (e.g., `16/44.1 kHz` USB mics to `48 kHz`), size `AdaptiveAudioRing` above capture period + render burst to eliminate `10 ms` starvation clicking, and fix Exclusive event-wait render pacing.
+  - Increased `startJvmJavaSound` line buffering & silence priming in [DesktopAudioEngine.kt](desktop/src/main/kotlin/com/tabletalk/desktop/audio/DesktopAudioEngine.kt) and moved `DesktopViewModel` property initialization ahead of `init {}` in [DesktopViewModel.kt](desktop/src/main/kotlin/com/tabletalk/desktop/ui/DesktopViewModel.kt) to eliminate startup `NullPointerException` on the AWT EDT.
+- **Android Reliable Sideload & Upgrade APK Packaging**:
+  - Updated [app/build.gradle.kts](app/build.gradle.kts) and [build-tabletalk.yml](.github/workflows/build-tabletalk.yml) to package non-debuggable V1+V2+V3-signed Release APKs (`TableTalk-v1.3.2-release.apk`) and updated [sync-releases.ps1](scripts/sync-releases.ps1) to align/sign downloaded CI APKs with the consistent local signing certificate (`SHA-256: 66f0e2af...`).
+
 ## v1.3.1 (Build 15)
 - **Strict Per-Platform Codecs, Settings & Terminology Isolation Across All 5 OSes**:
   - Added [PlatformCapabilities](shared/src/main/kotlin/com/tabletalk/app/model/PlatformCapabilities.kt) and [DesktopDriverBackend](desktop/src/main/kotlin/com/tabletalk/desktop/audio/DesktopNativeBridge.kt) target filtering so **Android** (Oboe/AAudio/OpenSL ES, LE Audio LC3, BT SCO, Spatializer bypass, Pixel 8a & Alexa Tab 8 presets/tips, Phone/Tablet Mic), **Windows** (`WASAPI Shared Raw`/`Exclusive`/`ASIO Direct`, `Ctrl + ...` shortcuts, Windows tips), and **Linux** (`PipeWire RT`/`ALSA mmap`, `"TableTalk Denoised Mic"` virtual mic, `Ctrl + ...` shortcuts, Linux tips) show only hardware controls, codecs, and terminology supported on that OS.

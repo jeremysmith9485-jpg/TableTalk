@@ -99,17 +99,32 @@ val buildDesktopNative by tasks.registering {
         val cxxExe = if (!isWin) findExecutable("c++") else null
         val ninjaExe = findExecutable("ninja")
         val compilerExe = clExe ?: gxxExe ?: clangxxExe ?: cxxExe
+        val requireNative = System.getenv("CI")?.equals("true", ignoreCase = true) == true ||
+            project.findProperty("tabletalkRequireNative")?.toString()?.equals("true", ignoreCase = true) == true
 
         if (cmakeExe == null || compilerExe == null) {
+            if (requireNative) {
+                throw GradleException("[TableTalk] Required native desktop audio toolchain not found (cmake=$cmakeExe compiler=$compilerExe)")
+            }
             logger.lifecycle("[TableTalk] Host C++ toolchain not found; packaging with JVM JavaSound fallback")
             return@doLast
         }
 
-        val useMinGwNinja = isWin && clExe == null && gxxExe != null && ninjaExe != null
+        val useNinja = ninjaExe != null && (isWin || clExe != null || gxxExe != null || clangxxExe != null)
+        val desiredCxxCompiler = when {
+            clExe != null -> clExe.absolutePath.replace('\\', '/')
+            gxxExe != null -> gxxExe.absolutePath.replace('\\', '/')
+            clangxxExe != null -> clangxxExe.absolutePath.replace('\\', '/')
+            cxxExe != null -> cxxExe.absolutePath.replace('\\', '/')
+            else -> null
+        }
         val cacheFile = File(cmakeBuildDir, "CMakeCache.txt")
-        if (cacheFile.exists() && useMinGwNinja) {
+        if (cacheFile.exists()) {
             val cacheText = cacheFile.readText()
-            if (!cacheText.contains("CMAKE_GENERATOR:INTERNAL=Ninja")) {
+            val generatorMismatch = useNinja && !cacheText.contains("CMAKE_GENERATOR:INTERNAL=Ninja")
+            val compilerMismatch = desiredCxxCompiler != null &&
+                !cacheText.contains("CMAKE_CXX_COMPILER:FILEPATH=$desiredCxxCompiler")
+            if (generatorMismatch || compilerMismatch) {
                 cmakeBuildDir.deleteRecursively()
             }
         }
@@ -119,10 +134,13 @@ val buildDesktopNative by tasks.registering {
             add(cmakeExe.absolutePath)
             add(nativeSrc.absolutePath)
             add("-DCMAKE_BUILD_TYPE=Release")
-            if (useMinGwNinja) {
+            if (useNinja) {
                 add("-G")
                 add("Ninja")
-                add("-DCMAKE_CXX_COMPILER=${gxxExe!!.absolutePath.replace('\\', '/')}")
+                add("-DCMAKE_MAKE_PROGRAM=${ninjaExe!!.absolutePath.replace('\\', '/')}")
+            }
+            if (desiredCxxCompiler != null && (isWin || useNinja)) {
+                add("-DCMAKE_CXX_COMPILER=$desiredCxxCompiler")
             }
         }
 
@@ -137,6 +155,9 @@ val buildDesktopNative by tasks.registering {
             isIgnoreExitValue = true
         }
         if (cfgRes.exitValue != 0) {
+            if (requireNative) {
+                throw GradleException("[TableTalk] Native CMake configure failed (exit=${cfgRes.exitValue})")
+            }
             logger.warn("[TableTalk] Native CMake configure skipped (exit=${cfgRes.exitValue}); using JVM fallback")
             return@doLast
         }
@@ -148,6 +169,9 @@ val buildDesktopNative by tasks.registering {
             isIgnoreExitValue = true
         }
         if (buildRes.exitValue != 0) {
+            if (requireNative) {
+                throw GradleException("[TableTalk] Native CMake build failed (exit=${buildRes.exitValue})")
+            }
             logger.warn("[TableTalk] Native CMake build failed (exit=${buildRes.exitValue}); using JVM fallback")
             return@doLast
         }
@@ -157,13 +181,18 @@ val buildDesktopNative by tasks.registering {
         } else {
             listOf("libtabletalk_desktop_audio.so")
         }
+        var copiedNative = 0
         cmakeBuildDir.walkTopDown()
             .filter { it.isFile && it.name in libNames }
             .forEach { libFile ->
                 val targetFile = File(targetOut, libFile.name)
                 libFile.copyTo(targetFile, overwrite = true)
+                copiedNative++
                 logger.lifecycle("[TableTalk] Bundled native audio library: ${targetFile.absolutePath} (${targetFile.length()} bytes)")
             }
+        if (requireNative && copiedNative == 0) {
+            throw GradleException("[TableTalk] Required native desktop audio library was not produced in $cmakeBuildDir")
+        }
     }
 }
 

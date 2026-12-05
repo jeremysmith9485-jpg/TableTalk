@@ -67,16 +67,16 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Run Unit Tests & Build Debug APK
+      - name: Run Unit Tests & Build Release APK
         run: |
           chmod +x gradlew
-          ./gradlew :shared:test :app:testDebugUnitTest :app:assembleDebug --no-daemon
+          ./gradlew :shared:test :app:testDebugUnitTest :app:assembleRelease --no-daemon
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-Android-APK
-          path: app/build/outputs/apk/debug/TableTalk-*-debug.apk
+          path: app/build/outputs/apk/release/TableTalk-*-release.apk
 
   windows:
     name: Windows Desktop MSI & WASAPI Engine
@@ -110,6 +110,10 @@ jobs:
       - name: Run Desktop Tests & Package Windows MSI
         run: |
           .\gradlew.bat :shared:test :desktop:test :desktop:packageMsi --no-daemon
+          $dll = "desktop\build\generated-native-resources\native\windows-x86_64\tabletalk_desktop_audio.dll"
+          if (-not (Test-Path $dll) -or (Get-Item $dll).Length -le 50000) {
+            throw "Native Windows WASAPI/ASIO DLL missing or invalid at $dll"
+          }
 
       - name: Upload Windows MSI
         uses: actions/upload-artifact@v4
@@ -139,6 +143,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :shared:test :desktop:test :desktop:packageDeb --no-daemon
+          so="desktop/build/generated-native-resources/native/linux-x86_64/libtabletalk_desktop_audio.so"
+          test -f "$so" && test "$(wc -c < "$so")" -gt 50000
 
       - name: Upload Linux DEB
         uses: actions/upload-artifact@v4

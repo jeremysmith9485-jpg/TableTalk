@@ -10,10 +10,15 @@ import com.tabletalk.desktop.audio.DesktopAudioEngine
 import com.tabletalk.desktop.audio.DesktopDriverBackend
 import com.tabletalk.desktop.audio.DesktopNativeBridge
 import com.tabletalk.desktop.data.DesktopPreferences
+import com.tabletalk.desktop.ui.DesktopViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.SwingUtilities
 
 class DesktopEngineTest {
     @Test
@@ -112,9 +117,32 @@ class DesktopEngineTest {
             }
             val snap = engine.telemetry.value
             assertTrue("Expected desktop engine running", snap.isRunning)
+            assertEquals("Expected zero underruns on primed JavaSound fallback", 0, snap.underrunCount)
             assertTrue("Expected finite output level above -85 dBFS, got ${snap.outputDb}", snap.outputDb > -80f)
         } finally {
             engine.release()
+        }
+    }
+
+    @Test
+    fun desktopViewModel_initializesCleanlyOnEdtWithoutUncaughtExceptions() {
+        val node = "com/tabletalk/desktop/vm_test_${System.nanoTime()}"
+        val uncaught = AtomicReference<Throwable?>(null)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e ->
+            uncaught.compareAndSet(null, e)
+        }
+        try {
+            SwingUtilities.invokeAndWait {
+                val vm = DesktopViewModel(prefs = DesktopPreferences(node))
+                assertNotNull(vm.sharedTable)
+                assertNotNull(vm.voipState)
+                assertNotNull(vm.telemetry)
+                vm.dispose()
+            }
+            assertNull("DesktopViewModel init threw uncaught exception: ${uncaught.get()}", uncaught.get())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
         }
     }
 

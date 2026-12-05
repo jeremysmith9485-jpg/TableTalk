@@ -156,51 +156,6 @@ class DesktopViewModel(
     private var pinnedEraseSnapshot: SheetInkPage? = null
     private var pinnedEraseMutated: Boolean = false
 
-    init {
-        engine.sharedTableClient.voipSignalingListener = voipCoordinator
-        voipCoordinator.dataChannelListener = mapSyncChannel
-        mapSyncChannel.transport = voipCoordinator
-        desktopWebRtcEngine.onPeerAudioLevel = voipCoordinator::updatePeerAudioLevel
-        desktopWebRtcEngine.onNetworkQualitySample = { sample ->
-            val dec = voipCoordinator.reportNetworkQuality(sample)
-            if (!dec.videoActive || voipState.value.audioOnlySaver || !voipState.value.localCameraEnabled) {
-                desktopWebRtcEngine.setLocalCameraRunning(false)
-            }
-        }
-        scope.launch {
-            sharedTable.collect { tableState ->
-                val voip = voipState.value
-                mapSyncChannel.updateRoomContext(
-                    inRoom = tableState.room != null,
-                    localPeerId = tableState.myClientId,
-                    displayName = _settings.value.userName,
-                    localRole = voip.localRole,
-                    hostPeerId = tableState.room?.hostId,
-                    allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-                )
-                voipCoordinator.setMapSyncActive(tableState.room != null)
-            }
-        }
-        scope.launch {
-            voipState.collect { voip ->
-                val tableState = sharedTable.value
-                mapSyncChannel.updateRoomContext(
-                    inRoom = tableState.room != null,
-                    localPeerId = tableState.myClientId,
-                    displayName = _settings.value.userName,
-                    localRole = voip.localRole,
-                    hostPeerId = tableState.room?.hostId,
-                    allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
-                )
-                if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
-                    !mapSyncChannel.state.value.quickMapInitialized
-                ) {
-                    mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
-                }
-            }
-        }
-    }
-
     val voipState: StateFlow<VoipMeshUiState> = voipCoordinator.state
     val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = desktopWebRtcEngine.videoFrames
 
@@ -250,6 +205,51 @@ class DesktopViewModel(
     private var lastNonKaraokeMode: ProcessingMode =
         if (_settings.value.processingMode == ProcessingMode.KARAOKE) ProcessingMode.LOW_LATENCY
         else _settings.value.processingMode
+
+    init {
+        engine.sharedTableClient.voipSignalingListener = voipCoordinator
+        voipCoordinator.dataChannelListener = mapSyncChannel
+        mapSyncChannel.transport = voipCoordinator
+        desktopWebRtcEngine.onPeerAudioLevel = voipCoordinator::updatePeerAudioLevel
+        desktopWebRtcEngine.onNetworkQualitySample = { sample ->
+            val dec = voipCoordinator.reportNetworkQuality(sample)
+            if (!dec.videoActive || voipState.value.audioOnlySaver || !voipState.value.localCameraEnabled) {
+                desktopWebRtcEngine.setLocalCameraRunning(false)
+            }
+        }
+        scope.launch {
+            sharedTable.collect { tableState ->
+                val voip = voipState.value
+                mapSyncChannel.updateRoomContext(
+                    inRoom = tableState.room != null,
+                    localPeerId = tableState.myClientId,
+                    displayName = _settings.value.userName,
+                    localRole = voip.localRole,
+                    hostPeerId = tableState.room?.hostId,
+                    allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+                )
+                voipCoordinator.setMapSyncActive(tableState.room != null)
+            }
+        }
+        scope.launch {
+            voipState.collect { voip ->
+                val tableState = sharedTable.value
+                mapSyncChannel.updateRoomContext(
+                    inRoom = tableState.room != null,
+                    localPeerId = tableState.myClientId,
+                    displayName = _settings.value.userName,
+                    localRole = voip.localRole,
+                    hostPeerId = tableState.room?.hostId,
+                    allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
+                )
+                if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
+                    !mapSyncChannel.state.value.quickMapInitialized
+                ) {
+                    mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
+                }
+            }
+        }
+    }
 
     fun startAmplifier() {
         engine.start(_settings.value, _desktopConfig.value)

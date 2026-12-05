@@ -82,6 +82,63 @@ function Copy-OrMoveToArchive {
     return $destPath
 }
 
+function Ensure-LocalAndroidKeystoreSignature {
+    param([string]$ApkPath)
+    if (-not (Test-Path $ApkPath)) { return }
+    $localKeystore = Join-Path $env:USERPROFILE ".android\debug.keystore"
+    if (-not (Test-Path $localKeystore)) {
+        Write-Warning "Local debug keystore not found at $localKeystore; keeping CI APK signature as-is."
+        return
+    }
+    $sdkRoot = $env:ANDROID_HOME
+    if ([string]::IsNullOrWhiteSpace($sdkRoot) -and $env:LOCALAPPDATA) {
+        $candidate = Join-Path $env:LOCALAPPDATA "Android\Sdk"
+        if (Test-Path $candidate) { $sdkRoot = $candidate }
+    }
+    if ([string]::IsNullOrWhiteSpace($sdkRoot)) {
+        Write-Warning "Android SDK root not found; keeping CI APK signature as-is."
+        return
+    }
+    $buildToolsRoot = Join-Path $sdkRoot "build-tools"
+    if (-not (Test-Path $buildToolsRoot)) { return }
+    $latestBt = Get-ChildItem -Path $buildToolsRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+    if (-not $latestBt) { return }
+    $apksigner = Join-Path $latestBt.FullName "apksigner.bat"
+    if (-not (Test-Path $apksigner)) { $apksigner = Join-Path $latestBt.FullName "apksigner" }
+    $zipalign = Join-Path $latestBt.FullName "zipalign.exe"
+    if (-not (Test-Path $zipalign)) { $zipalign = Join-Path $latestBt.FullName "zipalign" }
+    if (-not (Test-Path $apksigner)) { return }
+
+    $workApk = $ApkPath
+    if (Test-Path $zipalign) {
+        $alignedTmp = "$ApkPath.aligned.apk"
+        & $zipalign -P 16 -f 4 $ApkPath $alignedTmp
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $alignedTmp)) {
+            Move-Item -Path $alignedTmp -Destination $ApkPath -Force
+        } else {
+            Remove-Item -Path $alignedTmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    & $apksigner sign `
+        --ks $localKeystore `
+        --ks-pass "pass:android" `
+        --key-pass "pass:android" `
+        --ks-key-alias "androiddebugkey" `
+        --v1-signing-enabled true `
+        --v2-signing-enabled true `
+        --v3-signing-enabled true `
+        $workApk
+    if ($LASTEXITCODE -ne 0) {
+        throw "apksigner sign failed for $workApk with exit code $LASTEXITCODE"
+    }
+    & $apksigner verify $workApk | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "apksigner verify failed for $workApk with exit code $LASTEXITCODE"
+    }
+    Write-Output "Re-signed CI APK with consistent local keystore (V1/V2/V3): $(Split-Path -Leaf $ApkPath)"
+}
+
 $gitExe = Find-Executable -CommandName "git" -FallbackPaths @(
     (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages\Git.MinGit_Microsoft.Winget.Source_8wekyb3d8bbwe\cmd\git.exe"),
     "C:\Program Files\Git\cmd\git.exe"
@@ -167,6 +224,9 @@ try {
     if ($stageDir -and (Test-Path $stageDir)) {
         $ciFiles = @(Get-ChildItem -Path $stageDir -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() })
         foreach ($f in $ciFiles) {
+            if ($f.Extension.ToLowerInvariant() -eq ".apk") {
+                Ensure-LocalAndroidKeystoreSignature -ApkPath $f.FullName
+            }
             $ver = Get-ArtifactVersionInfo -FileName $f.Name -LastWriteUtc $f.LastWriteTimeUtc
             $candidates.Add([pscustomobject]@{
                 File       = $f
