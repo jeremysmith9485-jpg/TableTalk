@@ -1,6 +1,21 @@
 # TableTalk Changelog
 
-Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`) and `ios/project.yml` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
+Version numbers are tracked here and defined in `app/build.gradle.kts` (`appVersionName` / `appVersionCode`), `desktop/build.gradle.kts` (`packageVersion`), and `ios/project.yml` (`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`).
+
+## v0.3.0 (Build 13)
+- **Audio-First WebRTC VoIP Mesh & Route-Aware Echo Cancellation (`TableTalkAec`)**:
+  - Added zero-allocation C++17 PBFDAF acoustic echo canceller ([TableTalkAec.h](core/dsp/TableTalkAec.h), [TableTalkAec.cpp](core/dsp/TableTalkAec.cpp)) (`>= 18 dB` ERLE, double-talk protection, dynamic path shift re-convergence, `0.0 ms` headphone bypass preserving `FxNLMS` ANC) wired into Android Oboe, Desktop WASAPI/PipeWire/ALSA, and Apple CoreAudio (`AURemoteIO` / `AUHAL`).
+  - Extended `server/signaling/` (`/ws-table`) and Docker `coturn` for `2–6` player VoIP signaling, ephemeral TURN credentials, `PeerRole` (`GM`, `PLAYER`, muted `MAP_CAM`), and `VoipMeshCoordinator` + `VoipPeerAudioMixer` (Dugan gain-sharing) across Kotlin and Swift.
+- **Adaptive Face Cams & Live Keystoned Top-Down Map Cam (`core/vision/`)**:
+  - Built C++17 `core/vision/PerspectiveWarp` (`HomographySolver`, direct/LUT bilinear Q8 warp, adaptive `CleanPaper` & `HighContrastBw` enhancement) plus zero-copy `KeystoneI420Warper` for `1080p @ 15–24 fps` overhead map streaming and muted **Dedicated Map-Cam** tripod mode.
+  - Added adaptive face cam strip (`720p -> 360p -> 180p -> auto-pause`) with `4x` Opus audio priority and **Audio-Only Saver** toggle.
+- **Unified Tactical Battlemap, Whiteboard Toolkit & `30 Hz` Live Pointers**:
+  - Built `UnifiedMapCanvas` (`CAMERA_FEED` or `Square`/`Hex` `WHITEBOARD_GRID`), Quick-Map setup sheet, O(1) incremental offscreen ink caching, Pen, Wall Line, Circle/Cone AoE distance overlays, Eraser, Undo/Redo, PNG export, GM *"Allow Players to Draw"* lock, `30 Hz` named laser pointers, tap-to-ping ripples, and reliable late-joiner snapshot sync (`MapSyncChannel`).
+- **Multi-Page Character Sheet Scanner, Vector Markup, Tabbed Notes & Floating Mini-Sheet**:
+  - Implemented `CharacterSheetStore` and `SheetScannerScreen` / `SheetScannerView` supporting camera, gallery, and multi-page PDF import with 4-corner keystone editor, rotation, and shadow cleanup.
+  - Added non-destructive `SheetCanvasView` vector ink layer (Pencil, Pen, Highlighter, Precision Eraser, Text/Number Stamp, stylus rejection), `NotesStore` & tabbed `NotesWorkspace` with per-note Sketch Mode, 1-tap `Character Sheet <-> Notes` / split view, and root-mounted draggable/resizable edge-snapping `FloatingSheetOverlay` with Saved Zoom Crop & Quick-Edit Ink.
+- **Adaptive 4-Workspace 5-OS Shell & Full Verification**:
+  - Unified Phone (`390x844`), Alexa Tablet 8 (`1340x800`), and Desktop (`1180x760`) around 4 workspaces (`Audio`, `Call & Map`, `Sheet & Notes`, `Setup`) with bottom bar / left rail navigation, Desktop shortcuts (`Ctrl/Cmd+Shift+M`, `Ctrl/Cmd+Shift+F`, `Space` hold-to-point, `Ctrl/Cmd+1..4`), headless `AdaptiveLayoutRenderTest`, `EndToEndTableRehearsalTest`, C++17 CTest suites (`core/dsp` & `core/vision`), and automated 8-job 5-OS CI & GitHub Release publishing.
 
 ## v0.2.0 (Build 12)
 - **Shared C++17 DSP Core (`core/dsp/`) & Cross-Platform SIMD (`TableTalkSimd.h`)**:

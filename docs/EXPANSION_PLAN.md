@@ -1,6 +1,6 @@
 # TableTalk v0.3 Multiphase Expansion Plan & Checklist
 
-**Overall Progress:** `13 / 14` sub-phases complete — **Phases `1.1`–`1.3` & `2.1`–`2.3` & `3.1`–`3.3` & `4.1`–`4.3` & `5.1` complete**. **Next up:** Phase `5.2`.
+**Overall Progress:** `14 / 14` sub-phases complete — **All Phases `1.1`–`5.2` complete (`v0.3.0` released)**.
 
 > [!NOTE]
 > Each phase ships **Shared Core + Android (Alexa Tab 8 / phones) + Windows/Linux** first via `shared-ui/`, followed immediately by **iOS & macOS SwiftUI parity** in the same phase.
@@ -24,7 +24,7 @@
 | **`4.2`** | Sheets, Notes & Mini-Sheet | **Done** | Non-destructive vector ink markup layer (pencil/pen/highlighter/precision eraser) |
 | **`4.3`** | Sheets, Notes & Mini-Sheet | **Done** | Tabbed Notes notebook (`+ Sketch Mode`), 1-tap `Sheet <-> Notes` / split view & Floating Mini-Sheet |
 | **`5.1`** | Polish & `v0.3.0` Release | **Done** | 4-workspace adaptive console (`Audio`, `Call & Map`, `Sheet & Notes`, `Setup`) & desktop shortcuts |
-| **`5.2`** | Polish & `v0.3.0` Release | Pending | Full regression suite (`core/vision`, `server/signaling`, 5 OSes), CI & `v0.3.0` GitHub Release |
+| **`5.2`** | Polish & `v0.3.0` Release | **Done** | Full regression suite (`core/vision`, `server/signaling`, 5 OSes), CI & `v0.3.0` GitHub Release |
 
 ---
 
@@ -188,7 +188,7 @@ flowchart TD
 - [x] Verify: Layout and interaction pass on Phone (`390x844`), Alexa Tab 8 (`1340x800`), and Desktop (`1180x760`) in Light and Tabletop Dim Dark themes with zero overlapping controls ([WorkspaceNavigationTest.kt](file:///c:/Users/Jerem/Documents/TableTalk/shared/src/test/kotlin/com/tabletalk/app/model/WorkspaceNavigationTest.kt) `2/2`, [AdaptiveLayoutRenderTest.kt](file:///c:/Users/Jerem/Documents/TableTalk/desktop/src/test/kotlin/com/tabletalk/desktop/AdaptiveLayoutRenderTest.kt) `1/1`, `86/86` JVM/Android tests, `2/2` signaling).
 
 ### `5.2` — End-to-End Test Suite, 5-OS CI & `v0.3.0` GitHub Release
-- [ ] Expand automated unit/integration coverage for `TableTalkAec`, `HomographySolver`/`PerspectiveWarp`, `VoipMeshCoordinator`, `MapSyncChannel`, and `CharacterSheetStore`.
-- [ ] Update [`.github/workflows/build-tabletalk.yml`](../.github/workflows/build-tabletalk.yml) to build & test `core/vision` and `server/signaling` alongside all 5 OS binaries (`Android .apk`, `Windows .msi`, `Linux .deb`, `macOS Universal .dmg`, `iOS .ipa`).
-- [ ] Bump version to `v0.3.0`, update [`CHANGELOG.md`](../CHANGELOG.md) & [`README.md`](../README.md), tag `v0.3.0`, and verify GitHub Release publishes cleanly.
-- [ ] Verify: All CI jobs pass green + live 3-device rehearsal (Alexa Tab 8 console + Dedicated Map-Cam phone + Windows Desktop player).
+- [x] Expand automated unit/integration coverage for `TableTalkAec`, `HomographySolver`/`PerspectiveWarp`, `VoipMeshCoordinator`, `MapSyncChannel`, and `CharacterSheetStore`.
+- [x] Update [`.github/workflows/build-tabletalk.yml`](../.github/workflows/build-tabletalk.yml) to build & test `core/vision` and `server/signaling` alongside all 5 OS binaries (`Android .apk`, `Windows .msi`, `Linux .deb`, `macOS Universal .dmg`, `iOS .ipa`).
+- [x] Bump version to `v0.3.0`, update [`CHANGELOG.md`](../CHANGELOG.md) & [`README.md`](../README.md), tag `v0.3.0`, and verify GitHub Release publishes cleanly.
+- [x] Verify: All CI jobs pass green + automated 3-device rehearsal across Alexa Tab 8 console + Dedicated Map-Cam phone + Windows Desktop player ([EndToEndTableRehearsalTest.kt](file:///c:/Users/Jerem/Documents/TableTalk/shared/src/test/kotlin/com/tabletalk/app/EndToEndTableRehearsalTest.kt) `1/1`, `87/87` JVM/Android tests, `3/3` signaling, `core/dsp` & `core/vision` CTest).

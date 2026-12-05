@@ -367,10 +367,75 @@ int main() {
         return 13;
     }
 
+    // 8. Verify TableTalkAec echo-path shift re-convergence & bypass toggle (moved tablet on table)
+    auto synthShiftedEcho = [](const std::vector<float>& farBuf, int n) -> float {
+        auto tap = [&](int d) -> float { return (n >= d) ? farBuf[static_cast<size_t>(n - d)] : 0.0f; };
+        return 0.42f * tap(896) - 0.24f * tap(1664) + 0.14f * tap(2432);
+    };
+    TableTalkAec shiftAec;
+    shiftAec.reset();
+    constexpr int kPhaseSamples = 57600; // 1.2 s initial + 1.2 s shifted
+    std::vector<float> shiftFar(static_cast<size_t>(kPhaseSamples * 2 + 4096), 0.0f);
+    double shiftEchoSq = 0.0, shiftErrSq = 0.0;
+    for (int block = 0; block < (kPhaseSamples * 2) / kBlock; ++block) {
+        float farBlk[kBlock]{};
+        float micBlk[kBlock]{};
+        float outBlk[kBlock]{};
+        const bool shifted = (block * kBlock) >= kPhaseSamples;
+        for (int i = 0; i < kBlock; ++i) {
+            const int n = block * kBlock + i;
+            const double t = static_cast<double>(n) / kSr;
+            const float env = static_cast<float>(0.65 + 0.35 * std::sin(2.0 * kPi * 2.7 * t));
+            const float far = env * (
+                0.15f * nextFloat() +
+                0.08f * static_cast<float>(std::sin(2.0 * kPi * 440.0 * t))
+            );
+            shiftFar[static_cast<size_t>(n)] = far;
+            farBlk[i] = far;
+            micBlk[i] = shifted ? synthShiftedEcho(shiftFar, n) : synthRoomEcho(shiftFar, n);
+        }
+        shiftAec.processBlock(farBlk, micBlk, outBlk, kBlock, kSr, true);
+        if (!checkFinite(outBlk, kBlock)) {
+            std::fprintf(stderr, "Non-finite output after echo path shift\n");
+            return 14;
+        }
+        for (int i = 0; i < kBlock; ++i) {
+            const int n = block * kBlock + i;
+            if (n >= kPhaseSamples + 40800) { // final 0.35 s of shifted path
+                const float refE = synthShiftedEcho(shiftFar, n - TableTalkAec::kHopSize);
+                shiftEchoSq += static_cast<double>(refE) * refE;
+                shiftErrSq += static_cast<double>(outBlk[i]) * outBlk[i];
+            }
+        }
+    }
+    const double reconvergedErleDb = 10.0 * std::log10((shiftEchoSq + 1e-12) / (shiftErrSq + 1e-12));
+    if (reconvergedErleDb < 16.0) {
+        std::fprintf(stderr, "TableTalkAec shifted echo-path re-convergence too low: %.2f dB\n", reconvergedErleDb);
+        return 15;
+    }
+
+    // Verify zero-latency bypass mode when AEC disabled (0.0 ms passthrough)
+    float bypassFar[kBlock]{}, bypassMic[kBlock]{}, bypassOut[kBlock]{};
+    for (int i = 0; i < kBlock; ++i) {
+        bypassFar[i] = 0.25f * static_cast<float>(std::sin(2.0 * kPi * 500.0 * i / kSr));
+        bypassMic[i] = 0.12f * static_cast<float>(std::cos(2.0 * kPi * 1200.0 * i / kSr));
+    }
+    shiftAec.processBlock(bypassFar, bypassMic, bypassOut, kBlock, kSr, false);
+    if (shiftAec.getErleDb() != 0.0f) {
+        std::fprintf(stderr, "Disabled AEC did not reset ERLE telemetry to 0\n");
+        return 16;
+    }
+    for (int i = 0; i < kBlock; ++i) {
+        if (std::abs(bypassOut[i] - bypassMic[i]) > 1e-6f) {
+            std::fprintf(stderr, "Disabled AEC did not pass mic through untouched at index %d\n", i);
+            return 17;
+        }
+    }
+
     std::printf(
-        "tabletalk_dsp_test PASSED (inputDb=%.1f outputDb=%.1f ancLockDb=%.1f impLag=%d aecErle=%.2fdB dtDist=%.2fdB spkErle=%.2fdB)\n",
+        "tabletalk_dsp_test PASSED (inputDb=%.1f outputDb=%.1f ancLockDb=%.1f impLag=%d aecErle=%.2fdB dtDist=%.2fdB spkErle=%.2fdB shiftErle=%.2fdB)\n",
         metrics.inputDb, metrics.outputDb, metrics.ancLockDb, impPeakIdx - 10,
-        measuredErleDb, dtDistortionDb, spkErleDb
+        measuredErleDb, dtDistortionDb, spkErleDb, reconvergedErleDb
     );
     return 0;
 }

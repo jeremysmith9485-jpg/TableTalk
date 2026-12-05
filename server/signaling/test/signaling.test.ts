@@ -275,3 +275,90 @@ test("WebSocket signaling enforces 6 voice peer cap, muted map_cam role, targete
     await server.close();
   }
 });
+
+test("3-device tabletop rehearsal over /ws-table & /health: Alexa Tab 8 GM + Dedicated Map-Cam + Windows Desktop player", async () => {
+  const server: RunningSignalingServer = await createSignalingServer({
+    port: 0,
+    host: "127.0.0.1",
+    iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }],
+  });
+
+  const clients: TestClient[] = [];
+  try {
+    const healthRes = await fetch(`http://127.0.0.1:${server.port}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthJson.ok, true);
+
+    const alexaTabGm = await connectTestClient(server.wsUrl);
+    const mapCamPhone = await connectTestClient(server.wsUrl);
+    const windowsDesktop = await connectTestClient(server.wsUrl);
+    clients.push(alexaTabGm, mapCamPhone, windowsDesktop);
+
+    alexaTabGm.ws.send(JSON.stringify({ type: "room:create", hostName: "Alexa Tab 8 GM", voipJoined: true }));
+    const created = await alexaTabGm.nextJson((m) => m.type === "room:state");
+    const roomCode = String((created.room as Record<string, unknown>).roomCode);
+
+    mapCamPhone.ws.send(
+      JSON.stringify({ type: "room:join", roomCode, name: "Tripod Phone", peerRole: "map_cam" })
+    );
+    const camRoomState = await mapCamPhone.nextJson((m) => m.type === "room:state");
+    assert.equal((camRoomState.room as Record<string, unknown>).mapCamPeerId, mapCamPhone.clientId);
+
+    windowsDesktop.ws.send(
+      JSON.stringify({ type: "room:join", roomCode, name: "Windows Desktop", peerRole: "player", voipJoined: true })
+    );
+    const desktopRoomState = await windowsDesktop.nextJson((m) => m.type === "room:state");
+    assert.equal(((desktopRoomState.room as Record<string, unknown>).participants as unknown[]).length, 3);
+
+    // Targeted WebRTC signaling across all 3 devices (GM <-> Desktop audio+video, Map-Cam -> Desktop video)
+    alexaTabGm.ws.send(
+      JSON.stringify({
+        type: "rtc:offer",
+        targetPeerId: windowsDesktop.clientId,
+        sdp: { type: "offer", sdp: "v=0\r\nm=audio 9\r\n" },
+      })
+    );
+    const offerFromGm = await windowsDesktop.nextJson((m) => m.type === "rtc:offer" && m.fromPeerId === alexaTabGm.clientId);
+    assert.equal((offerFromGm.sdp as Record<string, unknown>).type, "offer");
+
+    windowsDesktop.ws.send(
+      JSON.stringify({
+        type: "rtc:answer",
+        targetPeerId: alexaTabGm.clientId,
+        sdp: { type: "answer", sdp: "v=0\r\nm=audio 9\r\n" },
+      })
+    );
+    const ansToGm = await alexaTabGm.nextJson((m) => m.type === "rtc:answer" && m.fromPeerId === windowsDesktop.clientId);
+    assert.equal((ansToGm.sdp as Record<string, unknown>).type, "answer");
+
+    mapCamPhone.ws.send(
+      JSON.stringify({
+        type: "rtc:offer",
+        targetPeerId: windowsDesktop.clientId,
+        sdp: { type: "offer", sdp: "v=0\r\nm=video 9\r\n" },
+      })
+    );
+    const camOffer = await windowsDesktop.nextJson((m) => m.type === "rtc:offer" && m.fromPeerId === mapCamPhone.clientId);
+    assert.equal((camOffer.sdp as Record<string, unknown>).type, "offer");
+
+    // GM unlocks player drawing and both other devices receive synchronized permissions
+    alexaTabGm.ws.send(JSON.stringify({ type: "room:permissions", allowPlayersToDraw: true }));
+    const [deskPerm, camPerm] = await Promise.all([
+      windowsDesktop.nextJson(
+        (m) =>
+          m.type === "room:state" &&
+          ((m.room as Record<string, unknown>).permissions as Record<string, unknown>).allowPlayersToDraw === true
+      ),
+      mapCamPhone.nextJson(
+        (m) =>
+          m.type === "room:state" &&
+          ((m.room as Record<string, unknown>).permissions as Record<string, unknown>).allowPlayersToDraw === true
+      ),
+    ]);
+    assert.ok(deskPerm && camPerm);
+  } finally {
+    await Promise.all(clients.map((c) => c.close()));
+    await server.close();
+  }
+});

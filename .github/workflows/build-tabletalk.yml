@@ -181,7 +181,7 @@ jobs:
           mkdir -p build/ipa/Payload
           cp -R build/ios/Build/Products/Release-iphoneos/TableTalk.app build/ipa/Payload/
           cd build/ipa
-          zip -r ../TableTalk-v0.2.0-ios-unsigned.ipa Payload
+          zip -r ../TableTalk-v0.3.0-ios-unsigned.ipa Payload
 
       - name: Build macOS Universal2 App (arm64 + x86_64)
         run: |
@@ -207,19 +207,19 @@ jobs:
           mkdir -p build/dmg_stage
           cp -R build/macos/Build/Products/Release/TableTalk.app build/dmg_stage/
           ln -s /Applications build/dmg_stage/Applications
-          hdiutil create -volname "TableTalk" -srcfolder build/dmg_stage -ov -format UDZO build/TableTalk-v0.2.0-macOS-universal.dmg
+          hdiutil create -volname "TableTalk" -srcfolder build/dmg_stage -ov -format UDZO build/TableTalk-v0.3.0-macOS-universal.dmg
 
       - name: Upload Unsigned iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-iOS-Unsigned-IPA
-          path: build/TableTalk-v0.2.0-ios-unsigned.ipa
+          path: build/TableTalk-v0.3.0-ios-unsigned.ipa
 
       - name: Upload macOS Universal DMG
         uses: actions/upload-artifact@v4
         with:
           name: TableTalk-macOS-Universal-DMG
-          path: build/TableTalk-v0.2.0-macOS-universal.dmg
+          path: build/TableTalk-v0.3.0-macOS-universal.dmg
 
   release:
     name: Publish GitHub Release
@@ -269,15 +269,22 @@ jobs:
               print("\n".join(section).strip())
           else:
               print(f"## {tag}\n\nMulti-platform release of TableTalk.")
-          print(textwrap.dedent("""
-          ### Installable Assets
-          - **Android / Alexa Tab 8**: `TableTalk-v0.2.0-debug.apk`
-          - **Windows Desktop (WASAPI / ASIO)**: `TableTalk-1.2.0.msi`
-          - **Linux Desktop (PipeWire / ALSA)**: `tabletalk_1.2.0-1_amd64.deb`
-          - **macOS Universal2 (Apple Silicon + Intel)**: `TableTalk-v0.2.0-macOS-universal.dmg`
-          - **iOS 16+ (Sideloadable Unsigned)**: `TableTalk-v0.2.0-ios-unsigned.ipa`
-          - **Checksums**: `SHA256SUMS.txt`
-          """))
+          artifacts = sorted(p.name for p in pathlib.Path("release-artifacts").iterdir() if p.is_file())
+          labels = {
+              ".apk": "Android / Alexa Tab 8",
+              ".msi": "Windows Desktop (WASAPI / ASIO)",
+              ".deb": "Linux Desktop (PipeWire / ALSA)",
+              ".dmg": "macOS Universal2 (Apple Silicon + Intel)",
+              ".ipa": "iOS 16+ (Sideloadable Unsigned)",
+          }
+          print("\n### Installable Assets")
+          for name in artifacts:
+              if name == "SHA256SUMS.txt":
+                  print(f"- **Checksums**: `{name}`")
+                  continue
+              ext = pathlib.Path(name).suffix.lower()
+              platform_label = labels.get(ext, "Package")
+              print(f"- **{platform_label}**: `{name}`")
           PY
           cat release_notes.md
 

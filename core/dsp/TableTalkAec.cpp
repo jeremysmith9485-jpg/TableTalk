@@ -312,8 +312,8 @@ void TableTalkAec::processHop() {
             eShadEng < 0.85f * eMainEng &&
             eShadEng < 0.88f * (micEng + 1e-9f);
         const bool shadowEchoPathChange =
-            eShadEng < 0.25f * eMainEng &&
-            eShadEng < 0.15f * (micEng + 1e-9f);
+            eShadEng < 0.40f * eMainEng &&
+            eShadEng < 0.35f * (micEng + 1e-9f);
         if (shadowSafeImprove || shadowEchoPathChange) {
             ++mShadowBeatStreak;
         } else {
@@ -326,6 +326,10 @@ void TableTalkAec::processHop() {
             std::memcpy(eMain, eShad, sizeof(eMain));
             mShadowBeatStreak = 0;
             mConverged = true;
+            if (shadowEchoPathChange) {
+                mDtHangover = 0;
+                mDoubleTalkActive = false;
+            }
         } else if (eShadEng > 1.6f * (eMainEng + 1e-7f) && !mDoubleTalkActive) {
             std::memcpy(mWShadRe, mWMainRe, sizeof(mWShadRe));
             std::memcpy(mWShadIm, mWMainIm, sizeof(mWShadIm));

@@ -197,6 +197,55 @@ int testDocumentEnhanceShadowRemoval() {
     return 0;
 }
 
+int testQuarterTurnRotationsAndDegenerateQuadGuard() {
+    const int32_t outW = 1000;
+    const int32_t outH = 600;
+    const Point2f tiltedSrc[4] = {
+        {160.0f, 80.0f},
+        {980.0f, 110.0f},
+        {1110.0f, 640.0f},
+        {90.0f, 590.0f},
+    };
+    const Point2f dstCorners[4] = {
+        {0.0f, 0.0f},
+        {static_cast<float>(outW - 1), 0.0f},
+        {static_cast<float>(outW - 1), static_cast<float>(outH - 1)},
+        {0.0f, static_cast<float>(outH - 1)},
+    };
+
+    for (int32_t q = 1; q <= 3; ++q) {
+        float hInv[9]{};
+        if (assertTrue(computeRectificationMatrix(tiltedSrc, outW, outH, q, hInv),
+                       "computeRectificationMatrix for quarter turn")) {
+            return 1;
+        }
+        for (int i = 0; i < 4; ++i) {
+            float sx = 0.0f, sy = 0.0f;
+            projectPoint(hInv, dstCorners[i].x, dstCorners[i].y, sx, sy);
+            const Point2f expected = tiltedSrc[(i + 4 - q) & 3];
+            const double err = std::hypot(sx - expected.x, sy - expected.y);
+            if (assertTrue(err < 0.5, "Rotated corner reprojection must match expected source corner within 0.5 px")) {
+                return 1;
+            }
+        }
+    }
+
+    const Point2f collinear[4] = {
+        {10.0f, 10.0f},
+        {20.0f, 20.0f},
+        {30.0f, 30.0f},
+        {40.0f, 40.0f},
+    };
+    float badH[9]{};
+    if (assertTrue(!solveHomography8Dof(collinear, dstCorners, badH), "Collinear quad must fail solveHomography8Dof cleanly")) {
+        return 1;
+    }
+    if (assertTrue(!computeRectificationMatrix(collinear, outW, outH, 0, badH), "Collinear quad must fail computeRectificationMatrix cleanly")) {
+        return 1;
+    }
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -204,6 +253,7 @@ int main() {
     fail |= testTiltedTrapezoidRectificationAccuracy();
     fail |= test720pLutWarpBenchmarkAndParity();
     fail |= testDocumentEnhanceShadowRemoval();
+    fail |= testQuarterTurnRotationsAndDegenerateQuadGuard();
     if (fail == 0) {
         std::printf("ALL VISION CORE TESTS PASSED\n");
     }
