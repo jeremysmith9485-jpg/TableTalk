@@ -50,7 +50,12 @@ final class TableTalkViewModel: ObservableObject {
     @Published var sheetScannerCameraOpen: Bool = false
     @Published private(set) var sheetScannerProcessing: Bool = false
     @Published private(set) var sheetStatusMessage: String? = nil
+    private let sheetInkHistory = SheetInkHistory()
+    @Published private(set) var activeSheetInkPage: SheetInkPage = SheetInkPage(pageId: "")
+    @Published var sheetToolbarState = SheetCanvasToolbarState()
     private var sheetPreviewTask: Task<Void, Never>? = nil
+    private var sheetEraseSnapshot: SheetInkPage? = nil
+    private var sheetEraseMutated: Bool = false
 
     #if os(iOS)
     private var previousBrightnessBeforeMapCam: CGFloat? = nil
@@ -71,6 +76,9 @@ final class TableTalkViewModel: ObservableObject {
             self.settings = DspSettings()
         }
         self.sheetLibrary = characterSheetStore.loadLibrary()
+        if let ch = self.sheetLibrary.activeCharacter, let pg = self.sheetLibrary.activePage {
+            self.activeSheetInkPage = characterSheetStore.loadInkPage(characterId: ch.id, page: pg)
+        }
 
         let engineBridge = bridge
         weak var weakBridge = bridge
@@ -1081,7 +1089,7 @@ final class TableTalkViewModel: ObservableObject {
 
     func createCharacter(name: String, subtitle: String = "") {
         let (lib, msg) = characterSheetStore.createCharacter(name: name, subtitle: subtitle)
-        sheetLibrary = lib
+        applySheetLibraryAndReloadInk(lib)
         sheetStatusMessage = msg
     }
 
@@ -1093,17 +1101,19 @@ final class TableTalkViewModel: ObservableObject {
 
     func deleteCharacter(_ characterId: String) {
         let (lib, msg) = characterSheetStore.deleteCharacter(characterId: characterId)
-        sheetLibrary = lib
+        applySheetLibraryAndReloadInk(lib)
         sheetStatusMessage = msg
     }
 
     func selectCharacter(_ characterId: String) {
-        sheetLibrary = characterSheetStore.selectCharacter(characterId: characterId)
+        let lib = characterSheetStore.selectCharacter(characterId: characterId)
+        applySheetLibraryAndReloadInk(lib)
         sheetStatusMessage = nil
     }
 
     func selectSheetPage(characterId: String, pageId: String) {
-        sheetLibrary = characterSheetStore.selectPage(characterId: characterId, pageId: pageId)
+        let lib = characterSheetStore.selectPage(characterId: characterId, pageId: pageId)
+        applySheetLibraryAndReloadInk(lib)
         sheetStatusMessage = nil
     }
 
@@ -1114,8 +1124,9 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func deleteSheetPage(characterId: String, pageId: String) {
+        sheetInkHistory.clearPage(pageId)
         let (lib, msg) = characterSheetStore.deletePage(characterId: characterId, pageId: pageId)
-        sheetLibrary = lib
+        applySheetLibraryAndReloadInk(lib)
         if !msg.isEmpty { sheetStatusMessage = msg }
     }
 
@@ -1269,11 +1280,143 @@ final class TableTalkViewModel: ObservableObject {
                 )
             }.value
             guard let self else { return }
-            self.sheetLibrary = nextLib
+            self.applySheetLibraryAndReloadInk(nextLib)
             self.sheetStatusMessage = msg
             self.sheetScannerProcessing = false
             self.advanceScannerQueue(from: draft)
         }
+    }
+
+    // MARK: - Phase 4.2 Non-Destructive Sheet Ink & Stamps
+
+    private func applySheetLibraryAndReloadInk(_ lib: CharacterSheetLibrary) {
+        sheetLibrary = lib
+        if let ch = lib.activeCharacter, let pg = lib.activePage {
+            activeSheetInkPage = characterSheetStore.loadInkPage(characterId: ch.id, page: pg)
+        } else {
+            activeSheetInkPage = SheetInkPage(pageId: "")
+        }
+        refreshSheetToolbarHistoryFlags()
+    }
+
+    private func refreshSheetToolbarHistoryFlags() {
+        let pgId = activeSheetInkPage.pageId
+        sheetToolbarState.canUndo = sheetInkHistory.canUndo(pageId: pgId)
+        sheetToolbarState.canRedo = sheetInkHistory.canRedo(pageId: pgId)
+    }
+
+    private func persistCurrentInk(charId: String, page: CharacterSheetPage, nextInk: SheetInkPage) {
+        let store = characterSheetStore
+        Task { @MainActor [weak self] in
+            let updatedLib = await Task.detached(priority: .utility) {
+                store.saveInkPage(characterId: charId, page: page, ink: nextInk)
+            }.value
+            guard let self else { return }
+            if self.sheetLibrary.activeCharacterId == updatedLib.activeCharacterId {
+                self.sheetLibrary = updatedLib
+            }
+        }
+    }
+
+    func selectSheetTool(_ tool: SheetInkTool) {
+        sheetToolbarState.activeTool = tool
+    }
+
+    func selectSheetPenColor(_ argb: UInt64) {
+        sheetToolbarState.penColorArgb = argb
+    }
+
+    func selectSheetHighlighterColor(_ argb: UInt64) {
+        sheetToolbarState.highlighterColorArgb = argb
+    }
+
+    func toggleSheetStylusOnly(_ enabled: Bool) {
+        sheetToolbarState.stylusOnlyDraw = enabled
+    }
+
+    func updateSheetStampConfig(preset: String, text: String) {
+        sheetToolbarState.stampPreset = preset
+        sheetToolbarState.stampText = text
+    }
+
+    func commitSheetInkStroke(_ stroke: SheetInkStroke) {
+        guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
+        let before = activeSheetInkPage.pageId == pg.id ? activeSheetInkPage : SheetInkPage(pageId: pg.id)
+        sheetInkHistory.pushUndo(before)
+        var after = before
+        after.strokes.append(stroke)
+        after.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        activeSheetInkPage = after
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: after)
+    }
+
+    func beginSheetEraseSession() {
+        guard let pg = sheetLibrary.activePage else { return }
+        sheetEraseSnapshot = activeSheetInkPage.pageId == pg.id ? activeSheetInkPage : SheetInkPage(pageId: pg.id)
+        sheetEraseMutated = false
+    }
+
+    func eraseSheetInkAt(_ point: NormalizedPoint, radiusNorm: Float, pageAspect: Float) {
+        guard let pg = sheetLibrary.activePage else { return }
+        let current = activeSheetInkPage.pageId == pg.id ? activeSheetInkPage : SheetInkPage(pageId: pg.id)
+        let result = SheetInkEngine.eraseAt(page: current, point: point, radiusNorm: radiusNorm, pageAspect: pageAspect)
+        if result.changed {
+            if !sheetEraseMutated, let snap = sheetEraseSnapshot {
+                sheetInkHistory.pushUndo(snap)
+                sheetEraseMutated = true
+            }
+            activeSheetInkPage = result.page
+            refreshSheetToolbarHistoryFlags()
+        }
+    }
+
+    func endSheetEraseSession() {
+        if sheetEraseMutated, let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage,
+           activeSheetInkPage.pageId == pg.id {
+            persistCurrentInk(charId: ch.id, page: pg, nextInk: activeSheetInkPage)
+        }
+        sheetEraseSnapshot = nil
+        sheetEraseMutated = false
+    }
+
+    func placeSheetStamp(_ stamp: SheetTextStamp) {
+        guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
+        let before = activeSheetInkPage.pageId == pg.id ? activeSheetInkPage : SheetInkPage(pageId: pg.id)
+        sheetInkHistory.pushUndo(before)
+        var after = before
+        after.stamps.append(stamp)
+        after.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        activeSheetInkPage = after
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: after)
+    }
+
+    func undoSheetInk() {
+        guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
+        guard let prev = sheetInkHistory.undo(current: activeSheetInkPage) else { return }
+        activeSheetInkPage = prev
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: prev)
+    }
+
+    func redoSheetInk() {
+        guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
+        guard let next = sheetInkHistory.redo(current: activeSheetInkPage) else { return }
+        activeSheetInkPage = next
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: next)
+    }
+
+    func clearSheetInk() {
+        guard let ch = sheetLibrary.activeCharacter, let pg = sheetLibrary.activePage else { return }
+        let current = activeSheetInkPage
+        guard !current.strokes.isEmpty || !current.stamps.isEmpty else { return }
+        sheetInkHistory.pushUndo(current)
+        let cleared = SheetInkPage(pageId: pg.id, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
+        activeSheetInkPage = cleared
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(charId: ch.id, page: pg, nextInk: cleared)
     }
 
     func skipSheetDraftPage() {

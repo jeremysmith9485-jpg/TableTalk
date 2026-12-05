@@ -506,87 +506,26 @@ struct SheetScannerView: View {
     @ViewBuilder
     private var pagesViewerCard: some View {
         if let activeChar = viewModel.sheetLibrary.activeCharacter, !activeChar.pages.isEmpty {
+            let activePage = viewModel.sheetLibrary.activePage ?? activeChar.pages[0]
+            let activeIdx = activeChar.pages.firstIndex(where: { $0.id == activePage.id }) ?? 0
+
             VStack(alignment: .leading, spacing: 10) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(activeChar.pages.enumerated()), id: \.element.id) { idx, page in
-                            let selected = page.id == viewModel.sheetLibrary.activePage?.id
-                            Button {
-                                viewModel.selectSheetPage(characterId: activeChar.id, pageId: page.id)
-                            } label: {
-                                Text("P\(idx + 1) · \(page.title)")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(selected ? Color.teal.opacity(0.22) : Color.secondary.opacity(0.14))
-                                    .foregroundStyle(selected ? .teal : .primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                HStack {
+                    Text("\(activePage.title) (\(activeIdx + 1)/\(activeChar.pages.count))")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(activePage.width)×\(activePage.height) · \(activePage.enhanceMode.label)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
 
-                if let activePage = viewModel.sheetLibrary.activePage,
-                   let activeIdx = activeChar.pages.firstIndex(where: { $0.id == activePage.id }) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(activePage.title) (\(activeIdx + 1)/\(activeChar.pages.count))")
-                                .font(.subheadline.weight(.semibold))
-                            Text("\(activePage.width)×\(activePage.height) · \(activePage.enhanceMode.label)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-
-                        Button {
-                            viewModel.reorderSheetPage(characterId: activeChar.id, fromIndex: activeIdx, toIndex: activeIdx - 1)
-                        } label: {
-                            Image(systemName: "arrow.left")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(activeIdx <= 0)
-
-                        Button {
-                            viewModel.reorderSheetPage(characterId: activeChar.id, fromIndex: activeIdx, toIndex: activeIdx + 1)
-                        } label: {
-                            Image(systemName: "arrow.right")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(activeIdx >= activeChar.pages.count - 1)
-
-                        Button(role: .destructive) {
-                            viewModel.deleteSheetPage(characterId: activeChar.id, pageId: activePage.id)
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    let pageAspect = (activePage.width > 0 && activePage.height > 0)
-                        ? clampCgFloat(CGFloat(activePage.width) / CGFloat(activePage.height), minVal: 0.55, maxVal: 1.85)
-                        : CGFloat(8.5 / 11.0)
-
-                    ZStack {
-                        if let cgImage = viewModel.loadSavedSheetPageCGImage(characterId: activeChar.id, page: activePage) {
-                            Image(decorative: cgImage, scale: 1.0)
-                                .resizable()
-                                .scaledToFit()
-                        } else {
-                            Color.black.opacity(0.85)
-                            Text("Unable to load saved PNG (\(activePage.pngFileName))")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.75))
-                        }
-                    }
-                    .aspectRatio(pageAspect, contentMode: .fit)
-                    .frame(maxHeight: 520)
-                    .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
+                SheetCanvasView(
+                    viewModel: viewModel,
+                    activeCharacter: activeChar,
+                    page: activePage,
+                    onRequestImport: { showFileImporter = true }
+                )
             }
             .sheetCardStyle()
         } else {

@@ -64,6 +64,8 @@ import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.MapCanvasState
 import com.tabletalk.app.model.SharedTableUiState
+import com.tabletalk.app.model.SheetCanvasToolbarState
+import com.tabletalk.app.model.SheetInkPage
 import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
@@ -72,6 +74,7 @@ import com.tabletalk.app.ui.screens.AmplifierSection
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.screens.EqualizerSection
 import com.tabletalk.app.ui.screens.SharedTableSection
 import com.tabletalk.app.ui.screens.SheetScannerActions
@@ -168,6 +171,9 @@ fun TableToneApp(
     sheetScannerProcessing: Boolean = false,
     sheetScannerActions: SheetScannerActions = SheetScannerActions(),
     loadSheetPageBitmap: (String, CharacterSheetPage) -> ImageBitmap? = { _, _ -> null },
+    activeSheetInkPage: SheetInkPage = SheetInkPage(""),
+    sheetToolbarState: SheetCanvasToolbarState = SheetCanvasToolbarState(),
+    sheetCanvasActions: SheetCanvasActions = SheetCanvasActions(),
     appVersionName: String = "0.2.0",
     appVersionCode: Int = 12,
     audioInspectorTitle: String = "Native Oboe Audio & Bluetooth",
@@ -399,6 +405,9 @@ fun TableToneApp(
                                     actions = sheetScannerActions,
                                     frameToImageBitmap = frameToImageBitmap,
                                     loadPageImageBitmap = loadSheetPageBitmap,
+                                    activeInkPage = activeSheetInkPage,
+                                    sheetToolbarState = sheetToolbarState,
+                                    sheetCanvasActions = sheetCanvasActions,
                                 )
                             }
                         }
@@ -626,6 +635,9 @@ fun TableToneApp(
                                     actions = sheetScannerActions,
                                     frameToImageBitmap = frameToImageBitmap,
                                     loadPageImageBitmap = loadSheetPageBitmap,
+                                    activeInkPage = activeSheetInkPage,
+                                    sheetToolbarState = sheetToolbarState,
+                                    sheetCanvasActions = sheetCanvasActions,
                                 )
                             }
                         }
@@ -745,6 +757,9 @@ fun TableToneApp(
                                 actions = sheetScannerActions,
                                 frameToImageBitmap = frameToImageBitmap,
                                 loadPageImageBitmap = loadSheetPageBitmap,
+                                activeInkPage = activeSheetInkPage,
+                                sheetToolbarState = sheetToolbarState,
+                                sheetCanvasActions = sheetCanvasActions,
                             )
                             TableToneTab.TABLETOP_BT -> TabletopGuideSection(
                                 settings = settings,

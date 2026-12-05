@@ -5,6 +5,8 @@ import com.tabletalk.app.model.CharacterSheetLibrary
 import com.tabletalk.app.model.CharacterSheetPage
 import com.tabletalk.app.model.MapSnapshotRenderer
 import com.tabletalk.app.model.RenderedMapImage
+import com.tabletalk.app.model.SheetInkEngine
+import com.tabletalk.app.model.SheetInkPage
 import com.tabletalk.app.network.TableJsonArr
 import com.tabletalk.app.network.TableJsonObj
 import com.tabletalk.app.vision.AspectRatioPreset
@@ -96,6 +98,60 @@ class CharacterSheetStore(
         val safeCharId = sanitizeId(characterId)
         val safeFile = File(page.pngFileName).name.ifBlank { "${page.id}.png" }
         return File(File(rootDir, safeCharId), safeFile)
+    }
+
+    fun inkFile(characterId: String, page: CharacterSheetPage): File {
+        val safeCharId = sanitizeId(characterId)
+        val rawName = page.inkFileName?.takeIf { it.isNotBlank() } ?: "${page.id}.ink.json"
+        val safeName = File(rawName).name.ifBlank { "${page.id}.ink.json" }
+        return File(File(rootDir, safeCharId), safeName)
+    }
+
+    @Synchronized
+    fun loadInkPage(characterId: String, page: CharacterSheetPage): SheetInkPage {
+        val file = inkFile(characterId, page)
+        if (!file.exists()) {
+            return SheetInkPage(pageId = page.id)
+        }
+        return runCatching {
+            SheetInkEngine.fromJson(file.readText(Charsets.UTF_8), page.id)
+        }.getOrElse {
+            SheetInkPage(pageId = page.id)
+        }
+    }
+
+    /**
+     * Persists the non-destructive vector ink & stamp layer (`<pageId>.ink.json`) alongside
+     * the flattened sheet page without ever modifying `<pageId>.png`.
+     */
+    @Synchronized
+    fun saveInkPage(
+        characterId: String,
+        page: CharacterSheetPage,
+        ink: SheetInkPage,
+    ): CharacterSheetLibrary {
+        val file = inkFile(characterId, page)
+        writeBytesAtomic(file, SheetInkEngine.toJson(ink).toByteArray(Charsets.UTF_8))
+
+        val current = loadLibrary()
+        if (page.inkFileName == file.name) {
+            return current
+        }
+        val nextChars = current.characters.map { ch ->
+            if (ch.id == characterId) {
+                ch.copy(
+                    pages = ch.pages.map { p ->
+                        if (p.id == page.id) p.copy(inkFileName = file.name) else p
+                    },
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            } else {
+                ch
+            }
+        }
+        val updated = current.copy(characters = nextChars)
+        saveLibraryInternal(updated)
+        return updated
     }
 
     @Synchronized
@@ -320,10 +376,8 @@ class CharacterSheetStore(
 
         val pngFile = pageFile(characterId, removed)
         if (pngFile.exists()) pngFile.delete()
-        removed.inkFileName?.let { inkName ->
-            val inkFile = File(File(rootDir, sanitizeId(characterId)), File(inkName).name)
-            if (inkFile.exists()) inkFile.delete()
-        }
+        val inkFileTarget = inkFile(characterId, removed)
+        if (inkFileTarget.exists()) inkFileTarget.delete()
 
         val remainingPages = target.pages.filterNot { it.id == pageId }
         val nextChars = current.characters.map { ch ->

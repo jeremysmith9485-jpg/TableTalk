@@ -30,6 +30,7 @@ import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.TableToneViewModel
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.screens.SheetScannerActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 
@@ -58,6 +59,8 @@ class MainActivity : ComponentActivity() {
             val sheetDraftPreviewFrame by vm.sheetDraftPreviewFrame.collectAsState()
             val sheetScannerCameraOpen by vm.sheetScannerCameraOpen.collectAsState()
             val sheetScannerProcessing by vm.sheetScannerProcessing.collectAsState()
+            val activeSheetInkPage by vm.activeSheetInkPage.collectAsState()
+            val sheetToolbarState by vm.sheetToolbarState.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             val sheetDocumentLauncher = rememberLauncherForActivityResult(
@@ -338,6 +341,23 @@ class MainActivity : ComponentActivity() {
                             null
                         }
                     },
+                    activeSheetInkPage = activeSheetInkPage,
+                    sheetToolbarState = sheetToolbarState,
+                    sheetCanvasActions = SheetCanvasActions(
+                        onSelectTool = vm::selectSheetTool,
+                        onSelectPenColor = vm::selectSheetPenColor,
+                        onSelectHighlighterColor = vm::selectSheetHighlighterColor,
+                        onToggleStylusOnly = vm::toggleSheetStylusOnly,
+                        onUpdateStampConfig = vm::updateSheetStampConfig,
+                        onCommitStroke = vm::commitSheetInkStroke,
+                        onBeginEraseSession = vm::beginSheetEraseSession,
+                        onEraseAt = vm::eraseSheetInkAt,
+                        onEndEraseSession = vm::endSheetEraseSession,
+                        onPlaceStamp = vm::placeSheetStamp,
+                        onUndo = vm::undoSheetInk,
+                        onRedo = vm::redoSheetInk,
+                        onClearInk = vm::clearSheetInk,
+                    ),
                     appVersionName = BuildConfig.VERSION_NAME,
                     appVersionCode = BuildConfig.VERSION_CODE,
                     onShareInvite = { roomCode, inviteUrl ->

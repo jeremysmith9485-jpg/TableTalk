@@ -37,8 +37,15 @@ import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.RoomPermissions
 import com.tabletalk.app.model.ScannerQueueItem
 import com.tabletalk.app.model.SharedTableUiState
+import com.tabletalk.app.model.SheetCanvasToolbarState
+import com.tabletalk.app.model.SheetInkEngine
+import com.tabletalk.app.model.SheetInkHistory
+import com.tabletalk.app.model.SheetInkPage
+import com.tabletalk.app.model.SheetInkStroke
+import com.tabletalk.app.model.SheetInkTool
 import com.tabletalk.app.model.SheetQuadDefaults
 import com.tabletalk.app.model.SheetScannerDraft
+import com.tabletalk.app.model.SheetTextStamp
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
@@ -121,7 +128,22 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _sheetScannerProcessing = MutableStateFlow(false)
     val sheetScannerProcessing: StateFlow<Boolean> = _sheetScannerProcessing.asStateFlow()
 
+    private val sheetInkHistory = SheetInkHistory()
+    private val _activeSheetInkPage = MutableStateFlow(
+        run {
+            val ch = _sheetLibrary.value.activeCharacter
+            val pg = _sheetLibrary.value.activePage
+            if (ch != null && pg != null) characterSheetStore.loadInkPage(ch.id, pg) else SheetInkPage("")
+        },
+    )
+    val activeSheetInkPage: StateFlow<SheetInkPage> = _activeSheetInkPage.asStateFlow()
+
+    private val _sheetToolbarState = MutableStateFlow(SheetCanvasToolbarState())
+    val sheetToolbarState: StateFlow<SheetCanvasToolbarState> = _sheetToolbarState.asStateFlow()
+
     private var sheetPreviewJob: Job? = null
+    private var sheetEraseSnapshot: SheetInkPage? = null
+    private var sheetEraseMutated: Boolean = false
 
     private var boundService: TableToneAudioService? = null
     private var isBound = false
@@ -792,7 +814,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun createCharacter(name: String, subtitle: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
-            _sheetLibrary.value = characterSheetStore.createCharacter(name, subtitle)
+            val lib = characterSheetStore.createCharacter(name, subtitle)
+            applySheetLibraryAndReloadInk(lib)
         }
     }
 
@@ -804,19 +827,22 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteCharacter(characterId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _sheetLibrary.value = characterSheetStore.deleteCharacter(characterId)
+            val lib = characterSheetStore.deleteCharacter(characterId)
+            applySheetLibraryAndReloadInk(lib)
         }
     }
 
     fun selectCharacter(characterId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _sheetLibrary.value = characterSheetStore.selectCharacter(characterId)
+            val lib = characterSheetStore.selectCharacter(characterId)
+            applySheetLibraryAndReloadInk(lib)
         }
     }
 
     fun selectSheetPage(characterId: String, pageId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _sheetLibrary.value = characterSheetStore.selectPage(characterId, pageId)
+            val lib = characterSheetStore.selectPage(characterId, pageId)
+            applySheetLibraryAndReloadInk(lib)
         }
     }
 
@@ -827,8 +853,10 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteSheetPage(characterId: String, pageId: String) {
+        sheetInkHistory.clearPage(pageId)
         viewModelScope.launch(Dispatchers.IO) {
-            _sheetLibrary.value = characterSheetStore.deletePage(characterId, pageId)
+            val lib = characterSheetStore.deletePage(characterId, pageId)
+            applySheetLibraryAndReloadInk(lib)
         }
     }
 
@@ -940,7 +968,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }
-            _sheetLibrary.value = nextLib
+            applySheetLibraryAndReloadInk(nextLib)
             _sheetScannerProcessing.value = false
             advanceScannerQueue(draft)
         }
@@ -978,5 +1006,152 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             batchIndex = draft.batchIndex + 1,
         )
         _sheetScannerDraft.value = nextDraft
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 4.2 — Non-Destructive Drawing-App Markup Layer for Character Sheets
+    // -------------------------------------------------------------------------
+
+    private suspend fun applySheetLibraryAndReloadInk(lib: CharacterSheetLibrary) {
+        val ch = lib.activeCharacter
+        val pg = lib.activePage
+        val loadedInk = if (ch != null && pg != null) {
+            withContext(Dispatchers.IO) { characterSheetStore.loadInkPage(ch.id, pg) }
+        } else {
+            SheetInkPage("")
+        }
+        withContext(Dispatchers.Main.immediate) {
+            _sheetLibrary.value = lib
+            _activeSheetInkPage.value = loadedInk
+            refreshSheetToolbarHistoryFlags()
+        }
+    }
+
+    private fun refreshSheetToolbarHistoryFlags() {
+        val pgId = _activeSheetInkPage.value.pageId
+        _sheetToolbarState.value = _sheetToolbarState.value.copy(
+            canUndo = sheetInkHistory.canUndo(pgId),
+            canRedo = sheetInkHistory.canRedo(pgId),
+        )
+    }
+
+    private fun persistCurrentInk(charId: String, page: CharacterSheetPage, nextInk: SheetInkPage) {
+        viewModelScope.launch(Dispatchers.IO) {
+            characterSheetStore.saveInkPage(charId, page, nextInk)
+        }
+    }
+
+    fun selectSheetTool(tool: SheetInkTool) {
+        _sheetToolbarState.value = _sheetToolbarState.value.copy(activeTool = tool)
+    }
+
+    fun selectSheetPenColor(argb: Long) {
+        _sheetToolbarState.value = _sheetToolbarState.value.copy(penColorArgb = argb)
+    }
+
+    fun selectSheetHighlighterColor(argb: Long) {
+        _sheetToolbarState.value = _sheetToolbarState.value.copy(highlighterColorArgb = argb)
+    }
+
+    fun toggleSheetStylusOnly(enabled: Boolean) {
+        _sheetToolbarState.value = _sheetToolbarState.value.copy(stylusOnlyDraw = enabled)
+    }
+
+    fun updateSheetStampConfig(preset: String, text: String) {
+        _sheetToolbarState.value = _sheetToolbarState.value.copy(
+            stampPreset = preset,
+            stampText = text,
+        )
+    }
+
+    fun commitSheetInkStroke(stroke: SheetInkStroke) {
+        val ch = _sheetLibrary.value.activeCharacter ?: return
+        val pg = _sheetLibrary.value.activePage ?: return
+        val before = _activeSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        sheetInkHistory.pushUndo(before)
+        val after = before.copy(
+            strokes = before.strokes + stroke,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        _activeSheetInkPage.value = after
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, after)
+    }
+
+    fun beginSheetEraseSession() {
+        val pg = _sheetLibrary.value.activePage ?: return
+        val current = _activeSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        sheetEraseSnapshot = current
+        sheetEraseMutated = false
+    }
+
+    fun eraseSheetInkAt(pt: NormalizedPoint, radiusNorm: Float, pageAspect: Float) {
+        val pg = _sheetLibrary.value.activePage ?: return
+        val current = _activeSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        val next = SheetInkEngine.eraseAt(current, pt, radiusNorm, pageAspect)
+        if (next !== current) {
+            if (!sheetEraseMutated) {
+                sheetEraseSnapshot?.let(sheetInkHistory::pushUndo)
+                sheetEraseMutated = true
+            }
+            _activeSheetInkPage.value = next
+            refreshSheetToolbarHistoryFlags()
+        }
+    }
+
+    fun endSheetEraseSession() {
+        val ch = _sheetLibrary.value.activeCharacter
+        val pg = _sheetLibrary.value.activePage
+        if (sheetEraseMutated && ch != null && pg != null && _activeSheetInkPage.value.pageId == pg.id) {
+            persistCurrentInk(ch.id, pg, _activeSheetInkPage.value)
+        }
+        sheetEraseSnapshot = null
+        sheetEraseMutated = false
+    }
+
+    fun placeSheetStamp(stamp: SheetTextStamp) {
+        val ch = _sheetLibrary.value.activeCharacter ?: return
+        val pg = _sheetLibrary.value.activePage ?: return
+        val before = _activeSheetInkPage.value.let { if (it.pageId == pg.id) it else SheetInkPage(pg.id) }
+        sheetInkHistory.pushUndo(before)
+        val after = before.copy(
+            stamps = before.stamps + stamp,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        _activeSheetInkPage.value = after
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, after)
+    }
+
+    fun undoSheetInk() {
+        val ch = _sheetLibrary.value.activeCharacter ?: return
+        val pg = _sheetLibrary.value.activePage ?: return
+        val current = _activeSheetInkPage.value
+        val prev = sheetInkHistory.undo(current) ?: return
+        _activeSheetInkPage.value = prev
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, prev)
+    }
+
+    fun redoSheetInk() {
+        val ch = _sheetLibrary.value.activeCharacter ?: return
+        val pg = _sheetLibrary.value.activePage ?: return
+        val current = _activeSheetInkPage.value
+        val next = sheetInkHistory.redo(current) ?: return
+        _activeSheetInkPage.value = next
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, next)
+    }
+
+    fun clearSheetInk() {
+        val ch = _sheetLibrary.value.activeCharacter ?: return
+        val pg = _sheetLibrary.value.activePage ?: return
+        val current = _activeSheetInkPage.value
+        if (current.strokes.isEmpty() && current.stamps.isEmpty()) return
+        sheetInkHistory.pushUndo(current)
+        val cleared = SheetInkPage(pageId = pg.id, updatedAtMs = System.currentTimeMillis())
+        _activeSheetInkPage.value = cleared
+        refreshSheetToolbarHistoryFlags()
+        persistCurrentInk(ch.id, pg, cleared)
     }
 }

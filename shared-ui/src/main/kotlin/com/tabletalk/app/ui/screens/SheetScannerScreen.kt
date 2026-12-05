@@ -24,8 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -77,10 +75,14 @@ import androidx.compose.ui.unit.sp
 import com.tabletalk.app.model.CharacterSheetDoc
 import com.tabletalk.app.model.CharacterSheetLibrary
 import com.tabletalk.app.model.CharacterSheetPage
+import com.tabletalk.app.model.SheetCanvasToolbarState
+import com.tabletalk.app.model.SheetInkPage
 import com.tabletalk.app.model.SheetQuadDefaults
 import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.components.SegmentedSelector
+import com.tabletalk.app.ui.components.SheetCanvasActions
+import com.tabletalk.app.ui.components.SheetCanvasView
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
 import com.tabletalk.app.vision.AspectRatioPreset
 import com.tabletalk.app.vision.DocumentEnhanceMode
@@ -128,6 +130,9 @@ fun SheetScannerSection(
     actions: SheetScannerActions,
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap?,
     loadPageImageBitmap: (characterId: String, page: CharacterSheetPage) -> ImageBitmap?,
+    activeInkPage: SheetInkPage = SheetInkPage(""),
+    sheetToolbarState: SheetCanvasToolbarState = SheetCanvasToolbarState(),
+    sheetCanvasActions: SheetCanvasActions = SheetCanvasActions(),
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -175,10 +180,15 @@ fun SheetScannerSection(
             CharacterPagesCard(
                 activeCharacter = library.activeCharacter,
                 activePage = library.activePage,
+                activeInkPage = activeInkPage,
+                toolbarState = sheetToolbarState,
+                canvasActions = sheetCanvasActions,
                 loadPageImageBitmap = loadPageImageBitmap,
                 onSelectPage = actions.onSelectPage,
                 onReorderPage = actions.onReorderPage,
                 onDeletePage = actions.onDeletePage,
+                onAddPageCamera = { actions.onSetLiveCameraOpen(true) },
+                onAddPageImport = actions.onRequestImportPhotoOrPdf,
             )
         }
     }
@@ -971,10 +981,15 @@ private fun ScannerKeystoneEditorCard(
 private fun CharacterPagesCard(
     activeCharacter: CharacterSheetDoc?,
     activePage: CharacterSheetPage?,
+    activeInkPage: SheetInkPage,
+    toolbarState: SheetCanvasToolbarState,
+    canvasActions: SheetCanvasActions,
     loadPageImageBitmap: (characterId: String, page: CharacterSheetPage) -> ImageBitmap?,
     onSelectPage: (characterId: String, pageId: String) -> Unit,
     onReorderPage: (characterId: String, fromIndex: Int, toIndex: Int) -> Unit,
     onDeletePage: (characterId: String, pageId: String) -> Unit,
+    onAddPageCamera: () -> Unit,
+    onAddPageImport: () -> Unit,
 ) {
     val palette = LocalTableTonePalette.current
 
@@ -1003,119 +1018,47 @@ private fun CharacterPagesCard(
                 return@Column
             }
 
-            // Page switcher strip
+            val page = activePage ?: activeCharacter.pages.first()
+            val activeIdx = activeCharacter.pages.indexOfFirst { it.id == page.id }.coerceAtLeast(0)
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                activeCharacter.pages.forEachIndexed { idx, page ->
-                    FilterChip(
-                        selected = page.id == activePage?.id,
-                        onClick = { onSelectPage(activeCharacter.id, page.id) },
-                        label = {
-                            Text(
-                                text = "P${idx + 1} · ${page.title}",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
+                Text(
+                    text = "${page.title} (${activeIdx + 1}/${activeCharacter.pages.size})",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${page.width}×${page.height} · ${page.enhanceMode.label}",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = palette.textSecondary,
+                )
             }
 
-            if (activePage != null) {
-                val activeIdx = activeCharacter.pages.indexOfFirst { it.id == activePage.id }.coerceAtLeast(0)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${activePage.title} (${activeIdx + 1}/${activeCharacter.pages.size})",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                        )
-                        Text(
-                            text = "${activePage.width}×${activePage.height} · ${activePage.enhanceMode.label} · ${activePage.aspectPreset.label}",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = palette.textSecondary,
-                        )
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { onReorderPage(activeCharacter.id, activeIdx, activeIdx - 1) },
-                            enabled = activeIdx > 0,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowBack,
-                                contentDescription = "Move page earlier",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = { onReorderPage(activeCharacter.id, activeIdx, activeIdx + 1) },
-                            enabled = activeIdx < activeCharacter.pages.lastIndex,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowForward,
-                                contentDescription = "Move page later",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = { onDeletePage(activeCharacter.id, activePage.id) },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete page",
-                                tint = palette.rosePrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                val pageBitmap = remember(activeCharacter.id, activePage.id, activePage.pngFileName) {
-                    loadPageImageBitmap(activeCharacter.id, activePage)
-                }
-                val pageAspect = if (activePage.width > 0 && activePage.height > 0) {
-                    (activePage.width.toFloat() / activePage.height.toFloat()).coerceIn(0.55f, 1.85f)
-                } else {
-                    8.5f / 11f
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 560.dp)
-                        .aspectRatio(pageAspect)
-                        .background(Color(0xFF0F172A), RoundedCornerShape(12.dp)),
-                ) {
-                    if (pageBitmap != null) {
-                        Image(
-                            bitmap = pageBitmap,
-                            contentDescription = activePage.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Text(
-                            text = "Unable to load saved PNG (${activePage.pngFileName})",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                    }
-                }
+            val pageBitmap = remember(activeCharacter.id, page.id, page.pngFileName) {
+                loadPageImageBitmap(activeCharacter.id, page)
             }
+
+            SheetCanvasView(
+                page = page,
+                pages = activeCharacter.pages,
+                pageBitmap = pageBitmap,
+                inkPage = activeInkPage,
+                toolbarState = toolbarState,
+                actions = canvasActions,
+                onSelectPage = { pageId -> onSelectPage(activeCharacter.id, pageId) },
+                onReorderPage = { fromIdx, toIdx -> onReorderPage(activeCharacter.id, fromIdx, toIdx) },
+                onDeletePage = { pageId -> onDeletePage(activeCharacter.id, pageId) },
+                onAddPageCamera = onAddPageCamera,
+                onAddPageImport = onAddPageImport,
+            )
         }
     }
 }

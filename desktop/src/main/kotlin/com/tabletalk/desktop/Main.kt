@@ -26,6 +26,7 @@ import androidx.compose.ui.window.rememberWindowState
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.components.MapCanvasActions
+import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.screens.SheetScannerActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 import com.tabletalk.desktop.audio.DesktopNativeBridge
@@ -119,6 +120,8 @@ fun main() {
             val sheetDraftPreviewFrame by vm.sheetDraftPreviewFrame.collectAsState()
             val sheetScannerCameraOpen by vm.sheetScannerCameraOpen.collectAsState()
             val sheetScannerProcessing by vm.sheetScannerProcessing.collectAsState()
+            val activeSheetInkPage by vm.activeSheetInkPage.collectAsState()
+            val sheetToolbarState by vm.sheetToolbarState.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
@@ -322,6 +325,23 @@ fun main() {
                                     null
                                 }
                             },
+                            activeSheetInkPage = activeSheetInkPage,
+                            sheetToolbarState = sheetToolbarState,
+                            sheetCanvasActions = SheetCanvasActions(
+                                onSelectTool = vm::selectSheetTool,
+                                onSelectPenColor = vm::selectSheetPenColor,
+                                onSelectHighlighterColor = vm::selectSheetHighlighterColor,
+                                onToggleStylusOnly = vm::toggleSheetStylusOnly,
+                                onUpdateStampConfig = vm::updateSheetStampConfig,
+                                onCommitStroke = vm::commitSheetInkStroke,
+                                onBeginEraseSession = vm::beginSheetEraseSession,
+                                onEraseAt = vm::eraseSheetInkAt,
+                                onEndEraseSession = vm::endSheetEraseSession,
+                                onPlaceStamp = vm::placeSheetStamp,
+                                onUndo = vm::undoSheetInk,
+                                onRedo = vm::redoSheetInk,
+                                onClearInk = vm::clearSheetInk,
+                            ),
                             appVersionName = "0.2.0",
                             appVersionCode = 12,
                             audioInspectorTitle = "Desktop Native Audio Engine",

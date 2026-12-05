@@ -108,6 +108,55 @@ final class CharacterSheetStore {
         return rootDir.appendingPathComponent(safeChar, isDirectory: true).appendingPathComponent(fileName)
     }
 
+    func inkURL(characterId: String, page: CharacterSheetPage) -> URL {
+        let safeChar = sanitizeId(characterId)
+        let rawName = page.inkFileName?.isEmpty == false ? (page.inkFileName ?? "\(page.id).ink.json") : "\(page.id).ink.json"
+        let fileName = URL(fileURLWithPath: rawName).lastPathComponent
+        return rootDir.appendingPathComponent(safeChar, isDirectory: true).appendingPathComponent(fileName)
+    }
+
+    func loadInkPage(characterId: String, page: CharacterSheetPage) -> SheetInkPage {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = inkURL(characterId: characterId, page: page)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(SheetInkPage.self, from: data) else {
+            return SheetInkPage(pageId: page.id)
+        }
+        return decoded
+    }
+
+    /// Persists the non-destructive vector ink layer (`<pageId>.ink.json`) without altering `<pageId>.png`.
+    func saveInkPage(characterId: String, page: CharacterSheetPage, ink: SheetInkPage) -> CharacterSheetLibrary {
+        lock.lock()
+        defer { lock.unlock() }
+        let charDir = rootDir.appendingPathComponent(sanitizeId(characterId), isDirectory: true)
+        try? FileManager.default.createDirectory(at: charDir, withIntermediateDirectories: true)
+        let url = inkURL(characterId: characterId, page: page)
+        if let data = try? JSONEncoder().encode(ink) {
+            try? data.write(to: url, options: .atomic)
+        }
+        var lib = loadLibraryUnlocked()
+        if page.inkFileName == url.lastPathComponent {
+            return lib
+        }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        lib.characters = lib.characters.map { ch in
+            guard ch.id == characterId else { return ch }
+            var copy = ch
+            copy.pages = ch.pages.map { p in
+                guard p.id == page.id else { return p }
+                var pCopy = p
+                pCopy.inkFileName = url.lastPathComponent
+                return pCopy
+            }
+            copy.updatedAtMs = now
+            return copy
+        }
+        saveLibraryUnlocked(lib)
+        return lib
+    }
+
     func loadPageCGImage(characterId: String, page: CharacterSheetPage) -> CGImage? {
         let url = pageURL(characterId: characterId, page: page)
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -295,6 +344,8 @@ final class CharacterSheetStore {
         let removed = lib.characters[charIdx].pages.remove(at: pageIdx)
         let pngURL = pageURL(characterId: characterId, page: removed)
         try? FileManager.default.removeItem(at: pngURL)
+        let inkFileURL = inkURL(characterId: characterId, page: removed)
+        try? FileManager.default.removeItem(at: inkFileURL)
         lib.characters[charIdx].updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         if lib.activePageId == pageId {
             let remaining = lib.characters[charIdx].pages
