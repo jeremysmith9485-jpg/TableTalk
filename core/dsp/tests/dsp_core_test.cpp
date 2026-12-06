@@ -432,48 +432,80 @@ int main() {
         }
     }
 
-    // 9. Verify AdaptiveAudioRing bridges asynchronous 480-frame (10 ms) capture bursts into
-    //    128-frame (2.67 ms) WASAPI render callbacks without starvation clicks or discontinuities.
+    // 9. Verify AdaptiveAudioRing bridges asynchronous 480-frame (10 ms) USB webcam capture bursts into
+    //    128-frame (2.67 ms) WASAPI render callbacks with tight low-latency fill and smooth zeroBacklogDrain trims.
     {
         AdaptiveAudioRing<65536> usbRing;
-        usbRing.reset(736u); // Shared WASAPI target fill: 480f cap + 2 * 128f burst
+        usbRing.reset(448u, 688u); // Tight Shared WASAPI USB webcam targets (target=448f, prime=688f)
         std::vector<float> capChunk(480);
         std::vector<float> renChunk(128);
         int64_t totalCap = 0;
-        int64_t totalRen = 0;
+        int64_t usbClock = 480; // Prime first packets cleanly on startup
         double sumSq = 0.0;
+        double sumAvail = 0.0;
+        int availCount = 0;
         float maxStep = 0.0f;
+        float maxTrimStep = 0.0f;
         float prevOut = 0.0f;
         bool havePrev = false;
 
-        for (int iter = 0; iter < 500; ++iter) {
-            while ((totalCap - totalRen) < 736) {
-                for (int i = 0; i < 480; ++i) {
-                    const int64_t idx = totalCap + i;
-                    capChunk[static_cast<size_t>(i)] = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 440.0 * idx / kSr));
-                }
-                usbRing.push(capChunk.data(), 480u);
-                totalCap += 480;
+        auto pushUsbPacket = [&]() {
+            for (int i = 0; i < 480; ++i) {
+                const int64_t idx = totalCap + i;
+                capChunk[static_cast<size_t>(i)] = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 440.0 * idx / kSr));
             }
+            usbRing.push(capChunk.data(), 480u);
+            totalCap += 480;
+        };
+
+        for (int iter = 0; iter < 500; ++iter) {
+            usbClock += 128;
+            while (usbClock >= 480) {
+                pushUsbPacket();
+                usbClock -= 480;
+            }
+            if (iter == 250) {
+                // Simulate a 3-packet (30 ms) USB hub burst arriving at once, trimmed by zeroBacklogDrain
+                pushUsbPacket();
+                pushUsbPacket();
+                const bool trimmed = usbRing.trimExcess(864u, 688u);
+                if (!trimmed || usbRing.available() != 688u) {
+                    std::fprintf(stderr, "AdaptiveAudioRing trimExcess failed (trimmed=%d avail=%u)\n",
+                                 trimmed ? 1 : 0, usbRing.available());
+                    return 18;
+                }
+            }
+            const uint32_t availBefore = usbRing.available();
             usbRing.popAdaptive(renChunk.data(), 128u);
-            totalRen += 128;
-            if (iter >= 40) { // After initial prime
+            const uint32_t availAfter = usbRing.available();
+            if (iter >= 80 && iter < 240) {
+                sumAvail += 0.5 * static_cast<double>(availBefore + availAfter);
+                ++availCount;
+            }
+            if (iter >= 40) {
                 for (int i = 0; i < 128; ++i) {
                     const float y = renChunk[static_cast<size_t>(i)];
-                    sumSq += static_cast<double>(y) * y;
                     if (havePrev) {
                         const float diff = std::abs(y - prevOut);
-                        if (diff > maxStep) maxStep = diff;
+                        if (iter >= 250 && iter <= 252) {
+                            if (diff > maxTrimStep) maxTrimStep = diff;
+                        } else if (diff > maxStep) {
+                            maxStep = diff;
+                        }
+                    }
+                    if (iter < 240 || iter > 260) {
+                        sumSq += static_cast<double>(y) * y;
                     }
                     prevOut = y;
                     havePrev = true;
                 }
             }
         }
-        const double ringRms = std::sqrt(sumSq / ((500 - 40) * 128.0));
-        if (ringRms < 0.25 || maxStep > 0.08f) {
-            std::fprintf(stderr, "AdaptiveAudioRing async USB-to-WASAPI bridge continuity failed (rms=%.3f maxStep=%.4f)\n",
-                         ringRms, maxStep);
+        const double avgAvail = sumAvail / static_cast<double>(availCount > 0 ? availCount : 1);
+        const double ringRms = std::sqrt(sumSq / ((500 - 40 - 21) * 128.0));
+        if (ringRms < 0.30 || maxStep > 0.08f || maxTrimStep > 0.14f || avgAvail > 520.0) {
+            std::fprintf(stderr, "AdaptiveAudioRing USB-to-WASAPI check failed (rms=%.3f maxStep=%.4f maxTrimStep=%.4f avgAvail=%.1f)\n",
+                         ringRms, maxStep, maxTrimStep, avgAvail);
             return 18;
         }
     }

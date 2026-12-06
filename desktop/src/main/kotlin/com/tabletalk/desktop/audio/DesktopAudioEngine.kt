@@ -390,6 +390,24 @@ class DesktopAudioEngine(
                         }
                         CaptureSource.PHONE_MIC -> {
                             if (openedIn != null) {
+                                if (s.zeroBacklogDrain) {
+                                    val queued = openedIn.available()
+                                    if (queued > inBytes.size * 3) {
+                                        val skipTarget = queued - inBytes.size
+                                        val frameAlign = 2
+                                        val toSkip = (skipTarget / frameAlign) * frameAlign
+                                        if (toSkip > 0) {
+                                            val discard = ByteArray(min(toSkip, 8192))
+                                            var remaining = toSkip
+                                            while (remaining > 0 && jvmWorkerRunning) {
+                                                val chunk = min(remaining, discard.size)
+                                                val drained = openedIn.read(discard, 0, chunk)
+                                                if (drained <= 0) break
+                                                remaining -= drained
+                                            }
+                                        }
+                                    }
+                                }
                                 val read = openedIn.read(inBytes, 0, inBytes.size)
                                 val framesRead = max(0, read / 2)
                                 inBb.rewind()

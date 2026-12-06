@@ -51,6 +51,9 @@ struct DspParams {
     bool speakerphoneAecEnabled = false; // Route-aware C++17 AEC active on speakerphone (bypassed on headphones)
     float voipMixGainDb = 0.0f;      // Far-end VoIP playback trim (-12..+12 dB)
     bool voipLocalMonitorEnabled = true; // Mix denoised local voice monitor when wearing headphones during VoIP
+    int32_t bufferProfile = 0;       // 0=ULTRA_1X, 1=FAST_2X, 2=STABLE_4X
+    int32_t manualBufferFrames = 0;  // 0=Auto (scale from hardware burst)
+    bool lockMinimumBuffer = false;  // Force minimum endpoint render & ring cushion
 };
 
 struct DspTelemetrySnapshot {
@@ -133,11 +136,10 @@ class AdaptiveAudioRing {
     static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must be power of two");
 
 public:
-    void reset(uint32_t targetFillSamples) {
+    void reset(uint32_t targetFillSamples, uint32_t primeThresholdSamples = 0) {
         mReadIdx.store(0, std::memory_order_relaxed);
         mWriteIdx.store(0, std::memory_order_release);
-        mTargetFill = (targetFillSamples < 64u) ? 64u
-            : ((targetFillSamples > Capacity / 2u) ? (Capacity / 2u) : targetFillSamples);
+        setTargetFill(targetFillSamples, primeThresholdSamples);
         mPrimed = false;
         mStarved = false;
         mFracPos = 0.0;
@@ -145,6 +147,37 @@ public:
         mLastSample = 0.0f;
         mFadeOldSample = 0.0f;
         mCrossfadeRemaining = 0;
+        mCrossfadeTotal = 64;
+    }
+
+    uint32_t available() const {
+        const uint32_t w = mWriteIdx.load(std::memory_order_acquire);
+        const uint32_t r = mReadIdx.load(std::memory_order_acquire);
+        return w - r;
+    }
+
+    void setTargetFill(uint32_t targetFillSamples, uint32_t primeThresholdSamples = 0) {
+        mTargetFill = (targetFillSamples < 64u) ? 64u
+            : ((targetFillSamples > Capacity / 2u) ? (Capacity / 2u) : targetFillSamples);
+        mPrimeThreshold = (primeThresholdSamples >= mTargetFill)
+            ? ((primeThresholdSamples > Capacity / 2u) ? (Capacity / 2u) : primeThresholdSamples)
+            : mTargetFill;
+    }
+
+    bool trimExcess(uint32_t maxAllowedSamples, uint32_t trimToSamples) {
+        const uint32_t w = mWriteIdx.load(std::memory_order_acquire);
+        const uint32_t r = mReadIdx.load(std::memory_order_relaxed);
+        const uint32_t avail = w - r;
+        if (mPrimed && avail > maxAllowedSamples && trimToSamples >= 64u && trimToSamples < avail) {
+            mFadeOldSample = mLastSample;
+            mCrossfadeTotal = 48;
+            mCrossfadeRemaining = 48;
+            mReadIdx.store(w - trimToSamples, std::memory_order_release);
+            mFracPos = 0.0;
+            mSmoothedFill = static_cast<float>(trimToSamples);
+            return true;
+        }
+        return false;
     }
 
     uint32_t push(const float* src, uint32_t count) {
@@ -167,15 +200,15 @@ public:
         uint32_t avail = w - r;
 
         if (!mPrimed) {
-            if (avail < mTargetFill) {
+            if (avail < mPrimeThreshold) {
                 for (uint32_t i = 0; i < count; ++i) dst[i] = 0.0f;
                 mSmoothedFill = static_cast<float>(avail);
                 return;
             }
-            if (avail > mTargetFill * 3u) {
-                r = w - mTargetFill;
+            if (avail > mPrimeThreshold) {
+                r = w - mPrimeThreshold;
                 mReadIdx.store(r, std::memory_order_release);
-                avail = mTargetFill;
+                avail = mPrimeThreshold;
             }
             mPrimed = true;
             mStarved = false;
@@ -188,6 +221,7 @@ public:
         const uint32_t maxHealthyFill = mTargetFill * 4u + count * 2u;
         if (avail > maxHealthyFill) {
             mFadeOldSample = mLastSample;
+            mCrossfadeTotal = 64;
             mCrossfadeRemaining = 64;
             r = w - mTargetFill;
             mReadIdx.store(r, std::memory_order_release);
@@ -211,6 +245,7 @@ public:
         if (mStarved) {
             mStarved = false;
             mFadeOldSample = mLastSample;
+            mCrossfadeTotal = 48;
             mCrossfadeRemaining = 48;
             mFracPos = 0.0;
         }
@@ -241,7 +276,8 @@ public:
             }
 
             if (mCrossfadeRemaining > 0) {
-                const float alpha = 1.0f - (static_cast<float>(mCrossfadeRemaining) / 64.0f);
+                const float denomFade = static_cast<float>(mCrossfadeTotal > 1 ? mCrossfadeTotal : 64);
+                const float alpha = 1.0f - (static_cast<float>(mCrossfadeRemaining) / denomFade);
                 sample = mFadeOldSample + alpha * (sample - mFadeOldSample);
                 --mCrossfadeRemaining;
             }
@@ -263,6 +299,7 @@ private:
     std::atomic<uint32_t> mReadIdx{0};
 
     uint32_t mTargetFill = 256;
+    uint32_t mPrimeThreshold = 256;
     bool mPrimed = false;
     bool mStarved = false;
     double mFracPos = 0.0;
@@ -270,6 +307,7 @@ private:
     float mLastSample = 0.0f;
     float mFadeOldSample = 0.0f;
     int32_t mCrossfadeRemaining = 0;
+    int32_t mCrossfadeTotal = 64;
 };
 
 class Biquad {

@@ -56,7 +56,10 @@ DspParams buildDspParams(
     jboolean voipActive,
     jboolean speakerphoneAecEnabled,
     jfloat voipMixGainDb,
-    jboolean voipLocalMonitorEnabled
+    jboolean voipLocalMonitorEnabled,
+    jint bufferProfile,
+    jint manualBufferFrames,
+    jboolean lockMinimumBuffer
 ) {
     DspParams p;
     p.captureSource = captureSource;
@@ -88,6 +91,9 @@ DspParams buildDspParams(
     p.speakerphoneAecEnabled = (speakerphoneAecEnabled == JNI_TRUE);
     p.voipMixGainDb = voipMixGainDb;
     p.voipLocalMonitorEnabled = (voipLocalMonitorEnabled == JNI_TRUE);
+    p.bufferProfile = bufferProfile;
+    p.manualBufferFrames = manualBufferFrames;
+    p.lockMinimumBuffer = (lockMinimumBuffer == JNI_TRUE);
 
     if (eqGains) {
         jsize n = env->GetArrayLength(eqGains);
@@ -180,7 +186,10 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeStart(
     jboolean voipActive,
     jboolean speakerphoneAecEnabled,
     jfloat voipMixGainDb,
-    jboolean voipLocalMonitorEnabled
+    jboolean voipLocalMonitorEnabled,
+    jint bufferProfile,
+    jint manualBufferFrames,
+    jboolean lockMinimumBuffer
 ) {
     auto* drv = fromHandle(handle);
     if (!drv) return JNI_FALSE;
@@ -192,7 +201,8 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeStart(
         ancEnabled, ancMode, ancStrengthPercent, ancDelayMs, ancPhaseDeg,
         ancCutoffHz, ancMuteVoice, ancCalibrated, ancSecondaryIr,
         neuralVoiceLock, beamformingEnabled,
-        voipActive, speakerphoneAecEnabled, voipMixGainDb, voipLocalMonitorEnabled
+        voipActive, speakerphoneAecEnabled, voipMixGainDb, voipLocalMonitorEnabled,
+        bufferProfile, manualBufferFrames, lockMinimumBuffer
     );
     const bool ok = drv->start(
         static_cast<DriverBackend>(backendCode),
@@ -245,7 +255,10 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeUpdateParams(
     jboolean voipActive,
     jboolean speakerphoneAecEnabled,
     jfloat voipMixGainDb,
-    jboolean voipLocalMonitorEnabled
+    jboolean voipLocalMonitorEnabled,
+    jint bufferProfile,
+    jint manualBufferFrames,
+    jboolean lockMinimumBuffer
 ) {
     if (auto* drv = fromHandle(handle)) {
         DspParams params = buildDspParams(
@@ -256,7 +269,8 @@ Java_com_tabletalk_desktop_audio_DesktopNativeBridge_nativeUpdateParams(
             ancEnabled, ancMode, ancStrengthPercent, ancDelayMs, ancPhaseDeg,
             ancCutoffHz, ancMuteVoice, ancCalibrated, ancSecondaryIr,
             neuralVoiceLock, beamformingEnabled,
-            voipActive, speakerphoneAecEnabled, voipMixGainDb, voipLocalMonitorEnabled
+            voipActive, speakerphoneAecEnabled, voipMixGainDb, voipLocalMonitorEnabled,
+            bufferProfile, manualBufferFrames, lockMinimumBuffer
         );
         drv->updateParams(params);
     }

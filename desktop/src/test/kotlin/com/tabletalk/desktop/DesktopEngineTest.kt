@@ -1,5 +1,6 @@
 package com.tabletalk.desktop
 
+import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
 import com.tabletalk.app.model.PlatformCapabilities
@@ -33,6 +34,11 @@ class DesktopEngineTest {
             wdrcEnabled = true,
             perEarEqEnabled = true,
             rightEqGains = listOf(1f, 2f, 3f, 4f, -5f, 0f),
+            bufferProfile = BufferProfile.FAST_2X,
+            manualBufferFrames = 256,
+            lockMinimumBuffer = true,
+            btKeepAwakeCarrier = true,
+            zeroBacklogDrain = false,
             ancEnabled = true,
             ancCalibrated = true,
             ancSecondaryIr = ir,
@@ -54,6 +60,11 @@ class DesktopEngineTest {
         assertTrue(loadedSettings.wdrcEnabled)
         assertTrue(loadedSettings.perEarEqEnabled)
         assertEquals(listOf(1f, 2f, 3f, 4f, -5f, 0f), loadedSettings.rightEqGains)
+        assertEquals(BufferProfile.FAST_2X, loadedSettings.bufferProfile)
+        assertEquals(256, loadedSettings.manualBufferFrames)
+        assertTrue(loadedSettings.lockMinimumBuffer)
+        assertTrue(loadedSettings.btKeepAwakeCarrier)
+        assertFalse(loadedSettings.zeroBacklogDrain)
         assertTrue(loadedSettings.ancCalibrated)
         assertEquals(0.15f, loadedSettings.ancSecondaryIr[1], 1e-4f)
         assertEquals(DesktopDriverBackend.WASAPI_SHARED_RAW, loadedCfg.driverBackend)
@@ -164,6 +175,17 @@ class DesktopEngineTest {
         try {
             val endpoints = DesktopNativeBridge.listEndpoints(handle)
             assertTrue("Expected non-null endpoint list from native driver", endpoints.size >= 0)
+            DesktopNativeBridge.updateSettings(
+                handle,
+                DspSettings(
+                    bufferProfile = BufferProfile.ULTRA_1X,
+                    manualBufferFrames = 0,
+                    lockMinimumBuffer = true,
+                    zeroBacklogDrain = true,
+                ),
+            )
+            val snap = DesktopNativeBridge.readTelemetry(handle)
+            assertFalse(snap.running)
         } finally {
             DesktopNativeBridge.destroyDriver(handle)
         }

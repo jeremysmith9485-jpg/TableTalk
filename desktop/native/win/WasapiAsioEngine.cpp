@@ -369,6 +369,10 @@ bool WasapiAsioDriver::start(
         std::lock_guard<std::mutex> lock(mParamMutex);
         mParams = initialParams;
     }
+    mBufferProfile.store(initialParams.bufferProfile, std::memory_order_release);
+    mManualBufferFrames.store(initialParams.manualBufferFrames, std::memory_order_release);
+    mLockMinimumBuffer.store(initialParams.lockMinimumBuffer, std::memory_order_release);
+    mZeroBacklogDrain.store(initialParams.zeroBacklogDrain, std::memory_order_release);
     mDsp.reset();
     mRemoteRing.clear();
     mBroadcastRing.clear();
@@ -393,8 +397,14 @@ void WasapiAsioDriver::stop() {
 }
 
 void WasapiAsioDriver::updateParams(const DspParams& params) {
-    std::lock_guard<std::mutex> lock(mParamMutex);
-    mParams = params;
+    {
+        std::lock_guard<std::mutex> lock(mParamMutex);
+        mParams = params;
+    }
+    mBufferProfile.store(params.bufferProfile, std::memory_order_release);
+    mManualBufferFrames.store(params.manualBufferFrames, std::memory_order_release);
+    mLockMinimumBuffer.store(params.lockMinimumBuffer, std::memory_order_release);
+    mZeroBacklogDrain.store(params.zeroBacklogDrain, std::memory_order_release);
 }
 
 void WasapiAsioDriver::triggerTestChime() {
@@ -611,26 +621,32 @@ bool WasapiAsioDriver::runWasapiDuplex(
         return false;
     }
 
-    auto setRawProps = [](IAudioClient* client) {
+    auto configureLowLatencyClientProps = [](IAudioClient* client, bool isCapture) {
         IAudioClient2* c2 = nullptr;
         if (SUCCEEDED(client->QueryInterface(__uuidof(IAudioClient2), reinterpret_cast<void**>(&c2))) && c2) {
             AudioClientProperties props{};
             props.cbSize = sizeof(AudioClientProperties);
             props.bIsOffload = FALSE;
-            props.eCategory = AudioCategory_Communications;
-            // 0x1 = AUDCLNT_STREAMOPTIONS_RAW (keep mix float format while bypassing APO effects)
+            // Avoid AudioCategory_Communications on USB webcam capture so Windows 11 does not
+            // attach high-latency Voice Clarity / system AEC APO lookahead stages.
+            props.eCategory = isCapture ? AudioCategory_Other : AudioCategory_Media;
+            // 0x1 = AUDCLNT_STREAMOPTIONS_RAW (bypass APO effects while preserving shared format)
             props.Options = static_cast<AUDCLNT_STREAMOPTIONS>(0x1);
             if (FAILED(c2->SetClientProperties(&props))) {
-                props.Options = AUDCLNT_STREAMOPTIONS_NONE;
-                c2->SetClientProperties(&props);
+                props.eCategory = isCapture ? AudioCategory_Media : AudioCategory_Other;
+                if (FAILED(c2->SetClientProperties(&props))) {
+                    props.eCategory = AudioCategory_Other;
+                    props.Options = AUDCLNT_STREAMOPTIONS_NONE;
+                    c2->SetClientProperties(&props);
+                }
             }
             safeRelease(c2);
         }
     };
 
     if (!exclusivePreferred) {
-        setRawProps(renClient);
-        setRawProps(capClient);
+        configureLowLatencyClientProps(renClient, false);
+        configureLowLatencyClientProps(capClient, true);
     }
 
     WAVEFORMATEX* renFmt = nullptr;
@@ -649,15 +665,21 @@ bool WasapiAsioDriver::runWasapiDuplex(
     const int32_t capSampleRate = static_cast<int32_t>(capFmt->nSamplesPerSec);
     mSampleRate.store(sampleRate, std::memory_order_release);
 
+    REFERENCE_TIME renDefHns = 0, renMinHns = 0;
+    REFERENCE_TIME capDefHns = 0, capMinHns = 0;
+    renClient->GetDevicePeriod(&renDefHns, &renMinHns);
+    capClient->GetDevicePeriod(&capDefHns, &capMinHns);
+
     HANDLE renEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE capEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     bool isExclusive = false;
+    bool usedLowLatency3 = false;
+    bool capLowLatency3 = false;
     UINT32 renBufFrames = 0;
     UINT32 capBufFrames = 0;
-    UINT32 renMinPeriod = 0;
-    UINT32 capMinPeriod = 0;
-    bool capLowLatency3 = false;
+    UINT32 renActualPeriod = 0;
+    UINT32 capActualPeriod = 0;
 
     HRESULT hrRen = E_FAIL;
     HRESULT hrCap = E_FAIL;
@@ -695,46 +717,82 @@ bool WasapiAsioDriver::runWasapiDuplex(
     }
 
     if (!isExclusive) {
-        bool usedLowLatency3 = false;
         if (renClient3) {
             UINT32 defP = 0, fundP = 0, minP = 0, maxP = 0;
-            if (SUCCEEDED(renClient3->GetSharedModeEnginePeriod(renFmt, &defP, &fundP, &minP, &maxP)) && minP > 0) {
-                renMinPeriod = minP;
-                hrRen = renClient3->InitializeSharedAudioStream(
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    minP,
-                    renFmt,
-                    nullptr
-                );
-                usedLowLatency3 = SUCCEEDED(hrRen);
+            if (SUCCEEDED(renClient3->GetSharedModeEnginePeriod(renFmt, &defP, &fundP, &minP, &maxP))) {
+                if (minP > 0) {
+                    hrRen = renClient3->InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        minP,
+                        renFmt,
+                        nullptr
+                    );
+                    if (SUCCEEDED(hrRen)) {
+                        usedLowLatency3 = true;
+                        renActualPeriod = minP;
+                    }
+                }
+                if (!usedLowLatency3 && defP > 0 && defP != minP) {
+                    hrRen = renClient3->InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        defP,
+                        renFmt,
+                        nullptr
+                    );
+                    if (SUCCEEDED(hrRen)) {
+                        usedLowLatency3 = true;
+                        renActualPeriod = defP;
+                    }
+                }
             }
         }
         if (!usedLowLatency3) {
+            const REFERENCE_TIME renDur = (renMinHns > 0) ? renMinHns : 0;
             hrRen = renClient->Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                0, 0, renFmt, nullptr
+                renDur, 0, renFmt, nullptr
             );
+            renActualPeriod = (renDefHns > 0 && sampleRate > 0)
+                ? static_cast<UINT32>((renDefHns * static_cast<REFERENCE_TIME>(sampleRate)) / 10000000LL)
+                : 480u;
         }
 
         if (capClient3) {
             UINT32 defP = 0, fundP = 0, minP = 0, maxP = 0;
-            if (SUCCEEDED(capClient3->GetSharedModeEnginePeriod(capFmt, &defP, &fundP, &minP, &maxP)) && minP > 0) {
-                capMinPeriod = minP;
-                hrCap = capClient3->InitializeSharedAudioStream(
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    minP,
-                    capFmt,
-                    nullptr
-                );
-                capLowLatency3 = SUCCEEDED(hrCap);
+            if (SUCCEEDED(capClient3->GetSharedModeEnginePeriod(capFmt, &defP, &fundP, &minP, &maxP))) {
+                if (minP > 0) {
+                    hrCap = capClient3->InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        minP,
+                        capFmt,
+                        nullptr
+                    );
+                    if (SUCCEEDED(hrCap)) {
+                        capLowLatency3 = true;
+                        capActualPeriod = minP;
+                    }
+                }
+                if (!capLowLatency3 && defP > 0 && defP != minP) {
+                    hrCap = capClient3->InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        defP,
+                        capFmt,
+                        nullptr
+                    );
+                    if (SUCCEEDED(hrCap)) {
+                        capLowLatency3 = true;
+                        capActualPeriod = defP;
+                    }
+                }
             }
         }
         if (!capLowLatency3) {
+            const REFERENCE_TIME capDur = (capMinHns > 0) ? capMinHns : 100000;
             hrCap = capClient->Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                0, 0, capFmt, nullptr
+                capDur, 0, capFmt, nullptr
             );
         }
     }
@@ -771,48 +829,97 @@ bool WasapiAsioDriver::runWasapiDuplex(
         return false;
     }
 
-    const uint32_t burst = (renMinPeriod > 0) ? renMinPeriod : std::max<uint32_t>(64u, renBufFrames / 2u);
+    const uint32_t burst = isExclusive
+        ? std::max<uint32_t>(64u, renBufFrames)
+        : std::max<uint32_t>(64u, (renActualPeriod > 0) ? renActualPeriod : std::max<uint32_t>(64u, renBufFrames / 2u));
     mHardwareBurstFrames.store(static_cast<int32_t>(burst), std::memory_order_release);
-    mBufferFrames.store(static_cast<int32_t>(renBufFrames), std::memory_order_release);
 
-    REFERENCE_TIME capDefHns = 0, capMinHns = 0;
-    capClient->GetDevicePeriod(&capDefHns, &capMinHns);
+    auto computeMaxRenderTarget = [&](uint32_t curBurst, uint32_t maxEndpointFrames, int32_t bufProf, int32_t manualFrames, bool lockMin) -> UINT32 {
+        if (isExclusive) return maxEndpointFrames;
+        UINT32 desired = curBurst * 2u;
+        if (!lockMin && manualFrames > 0) {
+            desired = std::max<UINT32>(curBurst + 64u, static_cast<UINT32>(manualFrames));
+        } else if (lockMin || bufProf <= 0) {
+            desired = (curBurst <= 256u)
+                ? (curBurst * 2u)
+                : (curBurst + std::max<UINT32>(128u, curBurst / 2u));
+        } else if (bufProf == 1) {
+            desired = (curBurst <= 256u) ? (curBurst * 3u) : (curBurst * 2u);
+        } else {
+            desired = (curBurst <= 256u) ? (curBurst * 4u) : (curBurst * 3u);
+        }
+        return std::min<UINT32>(maxEndpointFrames, std::max<UINT32>(curBurst, desired));
+    };
+
+    struct RingTargetPlan {
+        uint32_t targetFill;
+        uint32_t primeFill;
+        uint32_t maxPostPush;
+    };
+    auto computeRingTargets = [&](uint32_t capPkt, uint32_t curBurst, int32_t bufProf, bool lockMin) -> RingTargetPlan {
+        if (isExclusive) {
+            const uint32_t exclTarget = std::max<uint32_t>(curBurst * 2u, 192u);
+            return RingTargetPlan{exclTarget, exclTarget, exclTarget * 2u + curBurst};
+        }
+        const uint32_t extra = (lockMin || bufProf <= 0)
+            ? 80u
+            : ((bufProf == 1) ? (curBurst + 128u) : (curBurst * 2u + 256u));
+        const uint32_t targetFill = capPkt / 2u + curBurst + extra;
+        const uint32_t primeFill = capPkt + curBurst + extra;
+        const uint32_t maxPostPush = capPkt + curBurst * 2u + extra + 96u;
+        return RingTargetPlan{targetFill, primeFill, maxPostPush};
+    };
+
     uint32_t capPeriodFrames = burst;
     if (!isExclusive) {
-        if (capLowLatency3 && capMinPeriod > 0 && capSampleRate > 0) {
+        if (capLowLatency3 && capActualPeriod > 0 && capSampleRate > 0) {
             capPeriodFrames = static_cast<uint32_t>(
-                (static_cast<uint64_t>(capMinPeriod) * static_cast<uint64_t>(sampleRate) +
+                (static_cast<uint64_t>(capActualPeriod) * static_cast<uint64_t>(sampleRate) +
                  static_cast<uint64_t>(capSampleRate) - 1ull) /
                 static_cast<uint64_t>(capSampleRate)
             );
+        } else if (capDefHns > 0 && sampleRate > 0) {
+            capPeriodFrames = std::max<uint32_t>(
+                64u,
+                static_cast<uint32_t>((capDefHns * static_cast<REFERENCE_TIME>(sampleRate)) / 10000000LL)
+            );
         } else {
-            const uint32_t defCap = (capDefHns > 0)
-                ? static_cast<uint32_t>((capDefHns * static_cast<REFERENCE_TIME>(sampleRate)) / 10000000LL)
-                : 480u;
-            capPeriodFrames = std::max<uint32_t>(480u, defCap);
+            capPeriodFrames = 480u;
         }
     }
-    const uint32_t targetRingFill = isExclusive
-        ? std::max<uint32_t>(burst * 2u, 256u)
-        : std::max<uint32_t>(512u, std::max<uint32_t>(burst * 3u, capPeriodFrames + burst * 2u));
-    mCaptureRing.reset(targetRingFill);
+
+    const int32_t initBufProf = mBufferProfile.load(std::memory_order_acquire);
+    const int32_t initManualFrames = mManualBufferFrames.load(std::memory_order_acquire);
+    const bool initLockMin = mLockMinimumBuffer.load(std::memory_order_acquire);
+    UINT32 maxRenderTargetFrames = computeMaxRenderTarget(burst, renBufFrames, initBufProf, initManualFrames, initLockMin);
+    mBufferFrames.store(static_cast<int32_t>(maxRenderTargetFrames), std::memory_order_release);
+
+    const RingTargetPlan initRingPlan = computeRingTargets(capPeriodFrames, burst, initBufProf, initLockMin);
+    mCaptureRing.reset(initRingPlan.targetFill, initRingPlan.primeFill);
 
     REFERENCE_TIME renLatHns = 0, capLatHns = 0;
     renClient->GetStreamLatency(&renLatHns);
     capClient->GetStreamLatency(&capLatHns);
-    const float hwMs = static_cast<float>(renLatHns + capLatHns) / 10000.0f +
-        (static_cast<float>(burst) * 1000.0f / static_cast<float>(sampleRate));
-    mMeasuredHwLatencyMs.store(hwMs, std::memory_order_release);
+    const float driverStreamLatencyMs = static_cast<float>(renLatHns + capLatHns) / 10000.0f;
+    float smoothedLatencyMs = driverStreamLatencyMs +
+        (static_cast<float>(initRingPlan.targetFill + maxRenderTargetFrames) * 1000.0f / static_cast<float>(sampleRate));
+    mMeasuredHwLatencyMs.store(smoothedLatencyMs, std::memory_order_release);
 
     {
         std::lock_guard<std::mutex> lock(mMetaMutex);
-        mBackendLabel = isExclusive ? "WASAPI Exclusive RT" : "WASAPI Shared Low-Latency Raw";
+        if (isExclusive) {
+            mBackendLabel = "WASAPI Exclusive RT (" + std::to_string(burst) + "f)";
+        } else if (usedLowLatency3) {
+            mBackendLabel = "WASAPI Shared Raw (" + std::to_string(burst) + "f)";
+        } else {
+            mBackendLabel = "WASAPI Shared (" + std::to_string(burst) + "f)";
+        }
     }
 
-    // Prime initial silence on render before Start()
+    // Prime only minimal silence frames on render before Start() to avoid full-ring queue delay
     const UINT32 primeFrames = isExclusive
         ? renBufFrames
-        : std::min<UINT32>(renBufFrames, burst * 2u);
+        : std::min<UINT32>(renBufFrames, burst);
     BYTE* initData = nullptr;
     if (primeFrames > 0 && SUCCEEDED(renderSvc->GetBuffer(primeFrames, &initData)) && initData) {
         std::memset(initData, 0, static_cast<size_t>(primeFrames) * renFmt->nBlockAlign);
@@ -834,6 +941,9 @@ bool WasapiAsioDriver::runWasapiDuplex(
         ? (static_cast<double>(capSampleRate) / static_cast<double>(sampleRate))
         : 1.0;
     const UINT32 minRenderWrite = std::max<UINT32>(64u, burst / 2u);
+    uint32_t observedCapPacketFrames = capPeriodFrames;
+    uint32_t capPacketCount = 0;
+    uint32_t smallerPacketStreak = 0;
 
     HANDLE handles[2] = {capEvent, renEvent};
     while (!mStopRequested.load(std::memory_order_acquire)) {
@@ -853,8 +963,9 @@ bool WasapiAsioDriver::runWasapiDuplex(
             } else {
                 convertToMono(capBytes, numCap, capFmt, capTempMono.data());
             }
+            uint32_t pushedFrames = 0;
             if (capSampleRate == sampleRate || capToRenStep <= 0.0) {
-                mCaptureRing.push(capTempMono.data(), numCap);
+                pushedFrames = mCaptureRing.push(capTempMono.data(), numCap);
             } else if (numCap > 0) {
                 if (!hasPrevCapSample) {
                     prevCapMonoSample = capTempMono[0];
@@ -876,10 +987,42 @@ bool WasapiAsioDriver::runWasapiDuplex(
                 capResamplePos -= static_cast<double>(numCap);
                 prevCapMonoSample = capTempMono[numCap - 1u];
                 if (!resampledCapMono.empty()) {
-                    mCaptureRing.push(resampledCapMono.data(), static_cast<uint32_t>(resampledCapMono.size()));
+                    pushedFrames = mCaptureRing.push(resampledCapMono.data(), static_cast<uint32_t>(resampledCapMono.size()));
                 }
             }
             captureSvc->ReleaseBuffer(numCap);
+
+            if (pushedFrames >= 64u && pushedFrames <= 1024u) {
+                ++capPacketCount;
+                if (capPacketCount >= 4u) {
+                    if (pushedFrames > observedCapPacketFrames) {
+                        observedCapPacketFrames = pushedFrames;
+                        smallerPacketStreak = 0;
+                    } else if (pushedFrames + 32u < observedCapPacketFrames) {
+                        ++smallerPacketStreak;
+                        if (smallerPacketStreak >= 32u) {
+                            observedCapPacketFrames = std::max<uint32_t>(64u, pushedFrames);
+                            smallerPacketStreak = 0;
+                        }
+                    } else {
+                        smallerPacketStreak = 0;
+                    }
+                }
+            }
+        }
+
+        const int32_t curBufProf = mBufferProfile.load(std::memory_order_acquire);
+        const int32_t curManualFrames = mManualBufferFrames.load(std::memory_order_acquire);
+        const bool curLockMin = mLockMinimumBuffer.load(std::memory_order_acquire);
+        const bool curZeroBacklog = mZeroBacklogDrain.load(std::memory_order_acquire);
+
+        maxRenderTargetFrames = computeMaxRenderTarget(burst, renBufFrames, curBufProf, curManualFrames, curLockMin);
+        mBufferFrames.store(static_cast<int32_t>(maxRenderTargetFrames), std::memory_order_relaxed);
+
+        const RingTargetPlan livePlan = computeRingTargets(observedCapPacketFrames, burst, curBufProf, curLockMin);
+        mCaptureRing.setTargetFill(livePlan.targetFill, livePlan.primeFill);
+        if (!isExclusive && curZeroBacklog) {
+            mCaptureRing.trimExcess(livePlan.maxPostPush, livePlan.primeFill);
         }
 
         const bool shouldRender = isExclusive ? (waitRes == WAIT_OBJECT_0 + 1) : true;
@@ -888,11 +1031,12 @@ bool WasapiAsioDriver::runWasapiDuplex(
             UINT32 availWrite = 0;
             if (isExclusive) {
                 availWrite = renBufFrames;
+                padding = renBufFrames;
             } else if (SUCCEEDED(renClient->GetCurrentPadding(&padding))) {
                 if (padding == 0 && !mStopRequested.load(std::memory_order_acquire)) {
                     mUnderruns.fetch_add(1, std::memory_order_relaxed);
                 }
-                availWrite = (renBufFrames > padding) ? (renBufFrames - padding) : 0u;
+                availWrite = (maxRenderTargetFrames > padding) ? (maxRenderTargetFrames - padding) : 0u;
             }
             if ((isExclusive && availWrite > 0) || (!isExclusive && availWrite >= minRenderWrite)) {
                 BYTE* renBytes = nullptr;
@@ -912,6 +1056,10 @@ bool WasapiAsioDriver::runWasapiDuplex(
                     renderSvc->ReleaseBuffer(availWrite, 0);
                 }
             }
+            const float instLatencyMs = driverStreamLatencyMs +
+                (static_cast<float>(mCaptureRing.available() + padding) * 1000.0f / static_cast<float>(sampleRate));
+            smoothedLatencyMs += 0.08f * (instLatencyMs - smoothedLatencyMs);
+            mMeasuredHwLatencyMs.store(smoothedLatencyMs, std::memory_order_relaxed);
         }
     }
 

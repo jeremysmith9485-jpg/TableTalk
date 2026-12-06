@@ -74,6 +74,10 @@ private:
     std::atomic<int32_t> mHardwareBurstFrames{128};
     std::atomic<float> mMeasuredHwLatencyMs{0.0f};
     std::atomic<uint32_t> mUnderruns{0};
+    std::atomic<int32_t> mBufferProfile{0};
+    std::atomic<int32_t> mManualBufferFrames{0};
+    std::atomic<bool> mLockMinimumBuffer{false};
+    std::atomic<bool> mZeroBacklogDrain{true};
 
     std::atomic<float> mSnapInputDb{-85.0f};
     std::atomic<float> mSnapOutputDb{-85.0f};

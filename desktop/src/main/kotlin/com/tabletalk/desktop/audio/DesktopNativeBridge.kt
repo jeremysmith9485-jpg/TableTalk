@@ -184,6 +184,9 @@ object DesktopNativeBridge {
             speakerphoneAecEnabled = speakerphoneAec,
             voipMixGainDb = settings.voipMixGainDb,
             voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled,
+            bufferProfile = settings.bufferProfile.ordinal,
+            manualBufferFrames = settings.manualBufferFrames,
+            lockMinimumBuffer = settings.lockMinimumBuffer,
         )
     }
 
@@ -236,6 +239,9 @@ object DesktopNativeBridge {
             speakerphoneAecEnabled = speakerphoneAec,
             voipMixGainDb = settings.voipMixGainDb,
             voipLocalMonitorEnabled = settings.voipLocalMonitorEnabled,
+            bufferProfile = settings.bufferProfile.ordinal,
+            manualBufferFrames = settings.manualBufferFrames,
+            lockMinimumBuffer = settings.lockMinimumBuffer,
         )
     }
 
@@ -336,6 +342,9 @@ object DesktopNativeBridge {
         speakerphoneAecEnabled: Boolean,
         voipMixGainDb: Float,
         voipLocalMonitorEnabled: Boolean,
+        bufferProfile: Int,
+        manualBufferFrames: Int,
+        lockMinimumBuffer: Boolean,
     ): Boolean
 
     private external fun nativeStop(handle: Long)
@@ -373,6 +382,9 @@ object DesktopNativeBridge {
         speakerphoneAecEnabled: Boolean,
         voipMixGainDb: Float,
         voipLocalMonitorEnabled: Boolean,
+        bufferProfile: Int,
+        manualBufferFrames: Int,
+        lockMinimumBuffer: Boolean,
     )
 
     private external fun nativePlayChime(handle: Long)

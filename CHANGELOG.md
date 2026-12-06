@@ -2,6 +2,13 @@
 
 Version numbers are tracked here with `gradle.properties` (`tabletalkVersion` / `tabletalkBuildNumber`) as the single source of truth across all 5 OS targets and `server/signaling`.
 
+## v1.3.3 (Build 17)
+- **Ultra-Low-Latency Windows USB Webcam Mic Capture & Tight WASAPI Render Pacing**:
+  - Updated `configureLowLatencyClientProps` in [WasapiAsioEngine.cpp](desktop/native/win/WasapiAsioEngine.cpp) to request `AudioCategory_Other` / `AudioCategory_Media` with `AUDCLNT_STREAMOPTIONS_RAW` instead of `AudioCategory_Communications`, preventing Windows 11 from inserting high-latency (`25–45 ms`) Voice Clarity / System AEC lookahead APOs onto USB webcam microphones.
+  - Replaced full-endpoint WASAPI Shared render stuffing (`renBufFrames - padding`) with a tight buffer-profile-aware `maxRenderTargetFrames` cap (`2×` burst in `1× Burst` mode) and minimal `burst`-frame pre-start priming, eliminating `15–40 ms` of dead OS render queue latency.
+  - Added `IAudioClient3` `defP` retry + `capMinHns` `IAudioClient::Initialize` fallback, self-calibrating USB webcam packet tracking (`observedCapPacketFrames`), tight `AdaptiveAudioRing` `targetFill`/`primeFill` separation, and smooth crossfaded `trimExcess` (`zeroBacklogDrain`) in [TableTalkDsp.h](core/dsp/TableTalkDsp.h) and [WasapiAsioEngine.cpp](desktop/native/win/WasapiAsioEngine.cpp), cutting USB webcam ring buffering down to `~9 ms` with zero clicks.
+  - Wired `bufferProfile`, `manualBufferFrames`, and `lockMinimumBuffer` across [DesktopNativeBridge.kt](desktop/src/main/kotlin/com/tabletalk/desktop/audio/DesktopNativeBridge.kt), [desktop_jni.cpp](desktop/native/desktop_jni.cpp), and [DesktopPreferences.kt](desktop/src/main/kotlin/com/tabletalk/desktop/data/DesktopPreferences.kt), added stale-buffer drain in `startJvmJavaSound`, and added C++ / Kotlin regression coverage in [dsp_core_test.cpp](core/dsp/tests/dsp_core_test.cpp) and [DesktopEngineTest.kt](desktop/src/test/kotlin/com/tabletalk/desktop/DesktopEngineTest.kt).
+
 ## v1.3.2 (Build 16)
 - **Windows Native WASAPI/ASIO Audio Fix & Zero-Click Buffering**:
   - Fixed [desktop/build.gradle.kts](desktop/build.gradle.kts) CMake Ninja generator + compiler configuration and added static `/MT` MSVC runtime linkage in [desktop/native/CMakeLists.txt](desktop/native/CMakeLists.txt) so CI-built Windows MSIs always bundle `tabletalk_desktop_audio.dll` (and fail CI if missing).

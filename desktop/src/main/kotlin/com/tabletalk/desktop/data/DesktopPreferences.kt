@@ -60,6 +60,10 @@ class DesktopPreferences(
                 ?: defaults.streamCodec,
             bufferProfile = BufferProfile.entries.firstOrNull { it.name == prefs.get("bufferProfile", null) }
                 ?: defaults.bufferProfile,
+            manualBufferFrames = prefs.getInt("manualBufferFrames", defaults.manualBufferFrames).coerceIn(0, 2048),
+            lockMinimumBuffer = prefs.getBoolean("lockMinimumBuffer", defaults.lockMinimumBuffer),
+            btKeepAwakeCarrier = prefs.getBoolean("btKeepAwakeCarrier", defaults.btKeepAwakeCarrier),
+            zeroBacklogDrain = prefs.getBoolean("zeroBacklogDrain", defaults.zeroBacklogDrain),
             micCaptureProfile = MicCaptureProfile.entries.firstOrNull { it.name == prefs.get("micCaptureProfile", null) }
                 ?: defaults.micCaptureProfile,
             feedbackGuardOverride = prefs.getBoolean("feedbackGuardOverride", defaults.feedbackGuardOverride),
@@ -101,6 +105,10 @@ class DesktopPreferences(
         prefs.put("rightEqGains", s.rightEqGains.joinToString(","))
         prefs.put("streamCodec", s.streamCodec.name)
         prefs.put("bufferProfile", s.bufferProfile.name)
+        prefs.putInt("manualBufferFrames", s.manualBufferFrames)
+        prefs.putBoolean("lockMinimumBuffer", s.lockMinimumBuffer)
+        prefs.putBoolean("btKeepAwakeCarrier", s.btKeepAwakeCarrier)
+        prefs.putBoolean("zeroBacklogDrain", s.zeroBacklogDrain)
         prefs.put("micCaptureProfile", s.micCaptureProfile.name)
         prefs.putBoolean("feedbackGuardOverride", s.feedbackGuardOverride)
         prefs.putBoolean("ancEnabled", s.ancEnabled)
