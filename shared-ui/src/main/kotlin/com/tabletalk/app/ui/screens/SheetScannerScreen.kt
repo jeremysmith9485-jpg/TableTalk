@@ -4,7 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +100,7 @@ import com.tabletalk.app.vision.HomographySolver
 import com.tabletalk.app.vision.Point2f
 import com.tabletalk.app.vision.QuadCorners
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -682,6 +685,9 @@ private fun ScannerKeystoneEditorCard(
     val clampedQuad = remember(draft.corners) {
         HomographySolver.orderAndClampConvex(draft.corners, minMargin = 0.005f)
     }
+    val latestDraft by rememberUpdatedState(draft)
+    val latestQuad by rememberUpdatedState(clampedQuad)
+    val latestOnUpdateDraft by rememberUpdatedState(actions.onUpdateDraft)
 
     val canvasAspect = remember(activeSnap) {
         if (activeSnap.height > 0) {
@@ -775,50 +781,61 @@ private fun ScannerKeystoneEditorCard(
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(clampedQuad, draft) {
-                                detectDragGestures(
-                                    onDragStart = { startPos ->
-                                        val w = size.width.toFloat().coerceAtLeast(1f)
-                                        val h = size.height.toFloat().coerceAtLeast(1f)
-                                        val pts = clampedQuad.asList().map { Offset(it.x * w, it.y * h) }
-                                        var bestIdx = -1
-                                        var bestDist = 48.dp.toPx()
-                                        for (idx in pts.indices) {
-                                            val d = hypot(
-                                                (pts[idx].x - startPos.x).toDouble(),
-                                                (pts[idx].y - startPos.y).toDouble(),
-                                            ).toFloat()
-                                            if (d < bestDist) {
-                                                bestDist = d
-                                                bestIdx = idx
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val pts = latestQuad.asList().map { Offset(it.x * w, it.y * h) }
+                                    val hitRadiusPx = max(44.dp.toPx(), 48f)
+                                    var bestIdx = -1
+                                    var bestDist = hitRadiusPx
+                                    for (idx in pts.indices) {
+                                        val d = hypot(
+                                            (pts[idx].x - down.position.x).toDouble(),
+                                            (pts[idx].y - down.position.y).toDouble(),
+                                        ).toFloat()
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestIdx = idx
+                                        }
+                                    }
+                                    if (bestIdx !in 0..3) return@awaitEachGesture
+
+                                    down.consume()
+                                    activeCornerIdx = bestIdx
+                                    val grabOffset = pts[bestIdx] - down.position
+                                    val pointerId = down.id
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (!change.pressed) {
+                                                change.consume()
+                                                break
+                                            }
+                                            if (change.position != change.previousPosition) {
+                                                val cw = size.width.toFloat().coerceAtLeast(1f)
+                                                val ch = size.height.toFloat().coerceAtLeast(1f)
+                                                val desiredPx = change.position + grabOffset
+                                                val targetPt = Point2f(
+                                                    x = (desiredPx.x / cw).coerceIn(0.005f, 0.995f),
+                                                    y = (desiredPx.y / ch).coerceIn(0.005f, 0.995f),
+                                                )
+                                                val nextQuad = HomographySolver.moveCornerKeepingConvex(
+                                                    quad = latestQuad,
+                                                    cornerIndex = bestIdx,
+                                                    target = targetPt,
+                                                    minMargin = 0.005f,
+                                                )
+                                                latestOnUpdateDraft(latestDraft.copy(corners = nextQuad))
+                                                change.consume()
                                             }
                                         }
-                                        activeCornerIdx = bestIdx
-                                    },
-                                    onDragEnd = { activeCornerIdx = -1 },
-                                    onDragCancel = { activeCornerIdx = -1 },
-                                    onDrag = { change, dragAmount ->
-                                        if (activeCornerIdx in 0..3) {
-                                            change.consume()
-                                            val w = size.width.toFloat().coerceAtLeast(1f)
-                                            val h = size.height.toFloat().coerceAtLeast(1f)
-                                            val pts = clampedQuad.asList().toMutableList()
-                                            val prev = pts[activeCornerIdx]
-                                            pts[activeCornerIdx] = Point2f(
-                                                x = (prev.x + dragAmount.x / w).coerceIn(0.005f, 0.995f),
-                                                y = (prev.y + dragAmount.y / h).coerceIn(0.005f, 0.995f),
-                                            )
-                                            actions.onUpdateDraft(
-                                                draft.copy(
-                                                    corners = HomographySolver.orderAndClampConvex(
-                                                        QuadCorners(pts[0], pts[1], pts[2], pts[3]),
-                                                        minMargin = 0.005f,
-                                                    ),
-                                                ),
-                                            )
-                                        }
-                                    },
-                                )
+                                    } finally {
+                                        activeCornerIdx = -1
+                                    }
+                                }
                             },
                     ) {
                         val ptsPx = clampedQuad.asList().map { Offset(it.x * size.width, it.y * size.height) }

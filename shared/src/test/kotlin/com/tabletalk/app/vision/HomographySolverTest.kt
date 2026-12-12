@@ -121,4 +121,47 @@ class HomographySolverTest {
         assertTrue("Expected x ~ 799, got ${mappedTl.x}", abs(mappedTl.x - 799f) < 0.5f)
         assertTrue("Expected y ~ 0, got ${mappedTl.y}", abs(mappedTl.y) < 0.5f)
     }
+
+    @Test
+    fun moveCornerKeepingConvexPreservesCornerIndicesAndClampsSmoothlyAcrossDiagonal() {
+        val initial = QuadCorners() // (0.08,0.08), (0.92,0.08), (0.92,0.92), (0.08,0.92)
+        // Tilt topLeft past (topLeft.x + topLeft.y > topRight.x + topRight.y) if topRight is closer to (0,0)
+        val tilted = moveAndAssertSingleCorner(
+            quad = initial,
+            cornerIndex = 1,
+            target = Point2f(0.45f, 0.04f),
+        )
+        // Even with tilted topRight at (0.45, 0.04), orderAndClampConvex must keep exact indices
+        val preserved = HomographySolver.orderAndClampConvex(tilted, minMargin = 0.01f)
+        assertEquals(tilted.topLeft, preserved.topLeft)
+        assertEquals(tilted.topRight, preserved.topRight)
+        assertEquals(tilted.bottomRight, preserved.bottomRight)
+        assertEquals(tilted.bottomLeft, preserved.bottomLeft)
+
+        // Move topLeft deep toward opposite bottomRight diagonal: other 3 corners stay fixed & CW convexity holds
+        val clampedDrag = HomographySolver.moveCornerKeepingConvex(
+            quad = initial,
+            cornerIndex = 0,
+            target = Point2f(0.85f, 0.85f),
+            minMargin = 0.01f,
+        )
+        assertTrue("Dragged quad must stay strictly CW convex", HomographySolver.isStrictlyClockwiseConvex(clampedDrag))
+        assertEquals(initial.topRight, clampedDrag.topRight)
+        assertEquals(initial.bottomRight, clampedDrag.bottomRight)
+        assertEquals(initial.bottomLeft, clampedDrag.bottomLeft)
+        assertTrue("Expected topLeft clamped shy of diagonal (~<=0.52), got ${clampedDrag.topLeft}", clampedDrag.topLeft.x < 0.55f)
+    }
+
+    private fun moveAndAssertSingleCorner(quad: QuadCorners, cornerIndex: Int, target: Point2f): QuadCorners {
+        val next = HomographySolver.moveCornerKeepingConvex(quad, cornerIndex, target, minMargin = 0.01f)
+        assertTrue(HomographySolver.isStrictlyClockwiseConvex(next))
+        val origPts = quad.asList()
+        val nextPts = next.asList()
+        for (i in 0 until 4) {
+            if (i != cornerIndex) {
+                assertEquals(origPts[i], nextPts[i])
+            }
+        }
+        return next
+    }
 }

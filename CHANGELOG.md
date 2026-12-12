@@ -2,6 +2,12 @@
 
 Version numbers are tracked here with `gradle.properties` (`tabletalkVersion` / `tabletalkBuildNumber`) as the single source of truth across all 5 OS targets and `server/signaling`.
 
+## v1.3.5 (Build 19)
+- **Fixed Draggable Keystone Corners Across Map Cam & Character Sheet Scanner**:
+  - Replaced stateful `.pointerInput(clampedQuad, ...)` + `detectDragGestures` in [MapCamCalibrationOverlay.kt](shared-ui/src/main/kotlin/com/tabletalk/app/ui/components/MapCamCalibrationOverlay.kt) and [SheetScannerScreen.kt](shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/SheetScannerScreen.kt) with `.pointerInput(Unit)`, `rememberUpdatedState`, `awaitEachGesture`, grab-offset compensation, and corner-hit pointer consumption so dragging any handle never cancels across recomposition or yields to parent vertical scroll, and added visible touch-target rings.
+  - Added index-preserving clockwise convexity handling (`isStrictlyClockwiseConvex` + `moveCornerKeepingConvex`) in [HomographySolver.kt](shared/src/main/kotlin/com/tabletalk/app/vision/HomographySolver.kt) and [HomographySolver.swift](ios/TableTalk/Vision/HomographySolver.swift) and upgraded [MapCamCalibrationView.swift](ios/TableTalk/Views/MapCamCalibrationView.swift) / [SheetScannerView.swift](ios/TableTalk/Views/SheetScannerView.swift) so tilted corner drags never swap corner indices mid-drag or snap back to the default box.
+  - Added automated geometry and Compose multi-step pointer-drag regression coverage in [HomographySolverTest.kt](shared/src/test/kotlin/com/tabletalk/app/vision/HomographySolverTest.kt) and [AdaptiveLayoutRenderTest.kt](desktop/src/test/kotlin/com/tabletalk/desktop/AdaptiveLayoutRenderTest.kt).
+
 ## v1.3.4 (Build 18)
 - **1-Click Direct Map Camera Launch & Smart Camera Detection**:
   - Exposed **Launch Map Camera** / **Share Map Cam** directly on [BattlemapWorkspacePane](shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/SharedTableSection.kt), [CallControlsPane](shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/SharedTableSection.kt), and [CallAndMapWorkspaceView](ios/TableTalk/Views/SharedTableView.swift) so overhead Map Camera capture and offline keystone calibration work immediately without creating a Quick Map or joining a room first, plus direct launch overlays inside [UnifiedMapCanvas](shared-ui/src/main/kotlin/com/tabletalk/app/ui/components/UnifiedMapCanvas.kt) and [UnifiedMapCanvasView](ios/TableTalk/Views/UnifiedMapCanvasView.swift).

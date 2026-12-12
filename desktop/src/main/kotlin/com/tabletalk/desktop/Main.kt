@@ -205,7 +205,7 @@ fun main() {
                         }
                     },
                     state = windowState,
-                    title = "TableTalk v1.3.4 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
+                    title = "TableTalk v1.3.5 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
                     icon = TableTalkTrayIcon,
                     onPreviewKeyEvent = { event ->
                         val primaryMod = event.isCtrlPressed || event.isMetaPressed
@@ -472,8 +472,8 @@ fun main() {
                             restoredZoomCrop = restoredZoomCrop,
                             restoredZoomCropSeq = restoredZoomCropSeq,
                             platformCapabilities = platformCaps,
-                            appVersionName = "1.3.4",
-                            appVersionCode = 18,
+                            appVersionName = "1.3.5",
+                            appVersionCode = 19,
                             audioInspectorTitle = platformCaps.audioInspectorTitle,
                             audioInspectorSubtitle = platformCaps.audioInspectorSubtitle,
                             platformHardwareCard = {

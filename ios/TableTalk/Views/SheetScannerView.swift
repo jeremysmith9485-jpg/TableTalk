@@ -15,6 +15,7 @@ struct SheetScannerView: View {
     @State private var showRenameCharacter = false
     @State private var renameInput = ""
     @State private var activeCornerIdx: Int? = nil
+    @State private var dragGrabOffset: CGSize = .zero
     @State private var compactPaneMode: SheetNotesPaneMode = .sheet
 
     #if os(iOS)
@@ -436,21 +437,24 @@ struct SheetScannerView: View {
                                         bestIdx = idx
                                     }
                                 }
-                                activeCornerIdx = bestIdx
+                                if let hitIdx = bestIdx {
+                                    activeCornerIdx = hitIdx
+                                    dragGrabOffset = CGSize(
+                                        width: CGFloat(pts[hitIdx].x) * w - sx,
+                                        height: CGFloat(pts[hitIdx].y) * h - sy
+                                    )
+                                }
                             }
                             if let idx = activeCornerIdx, (0..<4).contains(idx) {
-                                var updatedPts = pts
-                                let nx = max(0.005, min(0.995, Float(value.location.x / w)))
-                                let ny = max(0.005, min(0.995, Float(value.location.y / h)))
-                                updatedPts[idx] = Point2f(x: nx, y: ny)
+                                let targetX = value.location.x + dragGrabOffset.width
+                                let targetY = value.location.y + dragGrabOffset.height
+                                let nx = max(0.005, min(0.995, Float(targetX / w)))
+                                let ny = max(0.005, min(0.995, Float(targetY / h)))
                                 var nextDraft = draft
-                                nextDraft.corners = HomographySolver.orderAndClampConvex(
-                                    QuadCorners(
-                                        topLeft: updatedPts[0],
-                                        topRight: updatedPts[1],
-                                        bottomRight: updatedPts[2],
-                                        bottomLeft: updatedPts[3]
-                                    ),
+                                nextDraft.corners = HomographySolver.moveCornerKeepingConvex(
+                                    clampedQuad,
+                                    cornerIndex: idx,
+                                    target: Point2f(x: nx, y: ny),
                                     minMargin: 0.005
                                 )
                                 viewModel.updateSheetDraft(nextDraft)
@@ -458,6 +462,7 @@ struct SheetScannerView: View {
                         }
                         .onEnded { _ in
                             activeCornerIdx = nil
+                            dragGrabOffset = .zero
                         }
                 )
             }

@@ -1,8 +1,15 @@
 package com.tabletalk.desktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerButtons
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.Density
 import com.tabletalk.app.model.AudioFidelityMode
 import com.tabletalk.app.model.AudioTelemetry
@@ -28,7 +35,10 @@ import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.ui.TableToneApp
+import com.tabletalk.app.ui.components.MapCamCalibrationOverlay
 import com.tabletalk.app.ui.theme.TableTalkTheme
+import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.ui.DesktopHardwareCard
 import org.jetbrains.skia.Bitmap
@@ -355,6 +365,88 @@ class AdaptiveLayoutRenderTest {
                     scene.close()
                 }
             }
+        }
+    }
+
+    @Test
+    fun mapCamCalibrationOverlay_draggingCornerTracksContinuouslyAcrossRecomposition() {
+        var configState by mutableStateOf(MapCamCalibrationConfig())
+        var previewBounds: RectBounds? = null
+
+        val scene = ImageComposeScene(
+            width = 720,
+            height = 760,
+            density = Density(1f),
+        ) {
+            TableTalkTheme(darkTheme = false) {
+                MapCamCalibrationOverlay(
+                    config = configState,
+                    availableCameras = listOf(CameraDeviceOption(id = "usb-1", label = "USB Cam", isExternal = true)),
+                    savedPresetKeys = emptySet(),
+                    rawSnapshot = null,
+                    deskewedSnapshot = null,
+                    frameToImageBitmap = { null },
+                    onUpdateConfig = { configState = it },
+                    onSelectCamera = {},
+                    onSavePreset = {},
+                    onDone = {},
+                    onRefreshCameras = {},
+                    onPreviewBounds = { l, t, r, b -> previewBounds = RectBounds(l, t, r, b) },
+                )
+            }
+        }
+
+        try {
+            scene.render(0L).close()
+            val bounds = previewBounds
+            assertNotNull("Expected preview box bounds to be reported", bounds)
+            val b = bounds!!
+            val startX = b.left + configState.corners.topLeft.x * b.width
+            val startY = b.top + configState.corners.topLeft.y * b.height
+            val targetDeltaX = b.width * 0.22f
+            val targetDeltaY = b.height * 0.18f
+
+            scene.sendPointerEvent(
+                eventType = PointerEventType.Press,
+                position = Offset(startX, startY),
+                timeMillis = 16L,
+                type = PointerType.Mouse,
+                buttons = PointerButtons(isPrimaryPressed = true),
+            )
+            scene.render(16_000_000L).close()
+
+            val steps = 8
+            for (step in 1..steps) {
+                val frac = step.toFloat() / steps.toFloat()
+                scene.sendPointerEvent(
+                    eventType = PointerEventType.Move,
+                    position = Offset(startX + targetDeltaX * frac, startY + targetDeltaY * frac),
+                    timeMillis = 16L * (step + 1),
+                    type = PointerType.Mouse,
+                    buttons = PointerButtons(isPrimaryPressed = true),
+                )
+                scene.render(16_000_000L * (step + 1)).close()
+            }
+
+            scene.sendPointerEvent(
+                eventType = PointerEventType.Release,
+                position = Offset(startX + targetDeltaX, startY + targetDeltaY),
+                timeMillis = 16L * (steps + 2),
+                type = PointerType.Mouse,
+                buttons = PointerButtons(isPrimaryPressed = false),
+            )
+            scene.render(16_000_000L * (steps + 2)).close()
+
+            val movedTl = configState.corners.topLeft
+            assertTrue(
+                "Expected topLeft to drag continuously across recompositions (got x=${movedTl.x}, y=${movedTl.y})",
+                movedTl.x > 0.25f && movedTl.y > 0.22f,
+            )
+            assertTrue("Expected topRight untouched", kotlin.math.abs(configState.corners.topRight.x - 0.92f) < 1e-3f)
+            assertTrue("Expected bottomRight untouched", kotlin.math.abs(configState.corners.bottomRight.y - 0.92f) < 1e-3f)
+            assertTrue("Expected bottomLeft untouched", kotlin.math.abs(configState.corners.bottomLeft.x - 0.08f) < 1e-3f)
+        } finally {
+            scene.close()
         }
     }
 }

@@ -203,6 +203,18 @@ enum HomographySolver {
         return true
     }
 
+    static func isStrictlyClockwiseConvex(_ quad: QuadCorners, minCrossEps: Float = 1e-5) -> Bool {
+        let pts = quad.asArray
+        for i in 0..<4 {
+            let p0 = pts[i]
+            let p1 = pts[(i + 1) % 4]
+            let p2 = pts[(i + 2) % 4]
+            let cross = (p1.x - p0.x) * (p2.y - p1.y) - (p1.y - p0.y) * (p2.x - p1.x)
+            guard cross.isFinite, cross > minCrossEps else { return false }
+        }
+        return true
+    }
+
     static func orderAndClampConvex(_ quad: QuadCorners, minMargin: Float = 0.0) -> QuadCorners {
         let lo = max(0.0, min(0.25, minMargin))
         let hi: Float = 1.0 - lo
@@ -213,6 +225,18 @@ enum HomographySolver {
         }
 
         let clamped = quad.asArray.map(clampPt)
+        let clampedQuad = QuadCorners(topLeft: clamped[0], topRight: clamped[1], bottomRight: clamped[2], bottomLeft: clamped[3])
+        let leftMidX = (clamped[0].x + clamped[3].x) * 0.5
+        let rightMidX = (clamped[1].x + clamped[2].x) * 0.5
+        let topMidY = (clamped[0].y + clamped[1].y) * 0.5
+        let botMidY = (clamped[3].y + clamped[2].y) * 0.5
+        if leftMidX < rightMidX &&
+            topMidY < botMidY &&
+            isStrictlyClockwiseConvex(clampedQuad, minCrossEps: 1e-4) &&
+            polygonArea(clamped) >= 1e-4 {
+            return clampedQuad
+        }
+
         let cx = clamped.reduce(0.0) { $0 + $1.x } / 4.0
         let cy = clamped.reduce(0.0) { $0 + $1.y } / 4.0
 
@@ -262,6 +286,91 @@ enum HomographySolver {
             )
         }
         return ordered
+    }
+
+    static func moveCornerKeepingConvex(
+        _ quad: QuadCorners,
+        cornerIndex: Int,
+        target: Point2f,
+        minMargin: Float = 0.01
+    ) -> QuadCorners {
+        let lo = max(0.0, min(0.25, minMargin))
+        let hi: Float = 1.0 - lo
+        func clampPt(_ p: Point2f) -> Point2f {
+            let fx = p.x.isFinite ? min(hi, max(lo, p.x)) : 0.5
+            let fy = p.y.isFinite ? min(hi, max(lo, p.y)) : 0.5
+            return Point2f(x: fx, y: fy)
+        }
+        func withCorner(_ pts: [Point2f], idx: Int, pt: Point2f) -> QuadCorners {
+            var copy = pts
+            copy[idx] = pt
+            return QuadCorners(topLeft: copy[0], topRight: copy[1], bottomRight: copy[2], bottomLeft: copy[3])
+        }
+
+        let base = orderAndClampConvex(quad, minMargin: lo)
+        guard (0..<4).contains(cornerIndex) else { return base }
+
+        let basePts = base.asArray
+        let desired = clampPt(target)
+        let direct = withCorner(basePts, idx: cornerIndex, pt: desired)
+        if isStrictlyClockwiseConvex(direct, minCrossEps: 1e-4) && polygonArea(direct.asArray) >= 2e-4 {
+            return direct
+        }
+
+        let prev = basePts[(cornerIndex + 3) % 4]
+        let next = basePts[(cornerIndex + 1) % 4]
+        let opp = basePts[(cornerIndex + 2) % 4]
+        let planeMargin: Float = 0.015
+
+        func projectHalfPlane(_ p: Point2f, _ a: Point2f, _ b: Point2f) -> Point2f {
+            let vx = b.x - a.x
+            let vy = b.y - a.y
+            let len = hypot(vx, vy)
+            if len < 1e-6 { return p }
+            let cross = (p.x - a.x) * vy - (p.y - a.y) * vx
+            let req = planeMargin * len
+            if cross >= req { return p }
+            let push = (req - cross) / (len * len)
+            return Point2f(x: p.x + vy * push, y: p.y - vx * push)
+        }
+
+        var proj = desired
+        for _ in 0..<4 {
+            proj = projectHalfPlane(proj, prev, next)
+            proj = projectHalfPlane(proj, prev, opp)
+            proj = projectHalfPlane(proj, opp, next)
+            proj = clampPt(proj)
+        }
+        let projectedQuad = withCorner(basePts, idx: cornerIndex, pt: proj)
+        if isStrictlyClockwiseConvex(projectedQuad, minCrossEps: 1e-4) && polygonArea(projectedQuad.asArray) >= 2e-4 {
+            return projectedQuad
+        }
+
+        let origin = basePts[cornerIndex]
+        var goodT: Float = 0.0
+        var badT: Float = 1.0
+        for _ in 0..<16 {
+            let midT = 0.5 * (goodT + badT)
+            let candidatePt = clampPt(
+                Point2f(
+                    x: origin.x + (desired.x - origin.x) * midT,
+                    y: origin.y + (desired.y - origin.y) * midT
+                )
+            )
+            let candQuad = withCorner(basePts, idx: cornerIndex, pt: candidatePt)
+            if isStrictlyClockwiseConvex(candQuad, minCrossEps: 1e-4) && polygonArea(candQuad.asArray) >= 2e-4 {
+                goodT = midT
+            } else {
+                badT = midT
+            }
+        }
+        let safePt = clampPt(
+            Point2f(
+                x: origin.x + (desired.x - origin.x) * goodT,
+                y: origin.y + (desired.y - origin.y) * goodT
+            )
+        )
+        return withCorner(basePts, idx: cornerIndex, pt: safePt)
     }
 
     static func solve(src: [Point2f], dst: [Point2f]) -> HomographyMatrix? {

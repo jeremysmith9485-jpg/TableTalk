@@ -206,6 +206,18 @@ object HomographySolver {
         return true
     }
 
+    fun isStrictlyClockwiseConvex(quad: QuadCorners, minCrossEps: Float = 1e-5f): Boolean {
+        val pts = quad.asList()
+        for (i in 0 until 4) {
+            val p0 = pts[i]
+            val p1 = pts[(i + 1) % 4]
+            val p2 = pts[(i + 2) % 4]
+            val cross = (p1.x - p0.x) * (p2.y - p1.y) - (p1.y - p0.y) * (p2.x - p1.x)
+            if (!cross.isFinite() || cross <= minCrossEps) return false
+        }
+        return true
+    }
+
     fun orderAndClampConvex(quad: QuadCorners, minMargin: Float = 0.0f): QuadCorners {
         val lo = minMargin.coerceIn(0f, 0.25f)
         val hi = 1f - lo
@@ -215,6 +227,20 @@ object HomographySolver {
         )
 
         val clamped = quad.asList().map(::clampPt)
+        val clampedQuad = QuadCorners(clamped[0], clamped[1], clamped[2], clamped[3])
+        // Preserve caller's corner index identities when already a valid upright CW convex quad.
+        val leftMidX = (clamped[0].x + clamped[3].x) * 0.5f
+        val rightMidX = (clamped[1].x + clamped[2].x) * 0.5f
+        val topMidY = (clamped[0].y + clamped[1].y) * 0.5f
+        val botMidY = (clamped[3].y + clamped[2].y) * 0.5f
+        if (leftMidX < rightMidX &&
+            topMidY < botMidY &&
+            isStrictlyClockwiseConvex(clampedQuad, minCrossEps = 1e-4f) &&
+            polygonArea(clamped) >= 1e-4f
+        ) {
+            return clampedQuad
+        }
+
         val cx = clamped.sumOf { it.x.toDouble() }.toFloat() / 4f
         val cy = clamped.sumOf { it.y.toDouble() }.toFloat() / 4f
 
@@ -265,6 +291,94 @@ object HomographySolver {
             )
         }
         return ordered
+    }
+
+    /**
+     * Moves a single corner index `[0..3]` toward [target] while keeping the other 3 corners
+     * fixed and preserving strict clockwise convexity without rotating corner indices.
+     */
+    fun moveCornerKeepingConvex(
+        quad: QuadCorners,
+        cornerIndex: Int,
+        target: Point2f,
+        minMargin: Float = 0.01f,
+    ): QuadCorners {
+        val lo = minMargin.coerceIn(0f, 0.25f)
+        val hi = 1f - lo
+        fun clampPt(p: Point2f) = Point2f(
+            x = (if (p.x.isFinite()) p.x else 0.5f).coerceIn(lo, hi),
+            y = (if (p.y.isFinite()) p.y else 0.5f).coerceIn(lo, hi),
+        )
+        fun withCorner(pts: List<Point2f>, idx: Int, pt: Point2f): QuadCorners {
+            val m = pts.toMutableList()
+            m[idx] = pt
+            return QuadCorners(m[0], m[1], m[2], m[3])
+        }
+
+        val base = orderAndClampConvex(quad, minMargin = lo)
+        if (cornerIndex !in 0..3) return base
+
+        val basePts = base.asList()
+        val desired = clampPt(target)
+        val direct = withCorner(basePts, cornerIndex, desired)
+        if (isStrictlyClockwiseConvex(direct, minCrossEps = 1e-4f) && polygonArea(direct.asList()) >= 2e-4f) {
+            return direct
+        }
+
+        val prev = basePts[(cornerIndex + 3) % 4]
+        val next = basePts[(cornerIndex + 1) % 4]
+        val opp = basePts[(cornerIndex + 2) % 4]
+        val planeMargin = 0.015f
+
+        fun projectHalfPlane(p: Point2f, a: Point2f, b: Point2f): Point2f {
+            val vx = b.x - a.x
+            val vy = b.y - a.y
+            val len = hypot(vx.toDouble(), vy.toDouble()).toFloat()
+            if (len < 1e-6f) return p
+            val cross = (p.x - a.x) * vy - (p.y - a.y) * vx
+            val req = planeMargin * len
+            if (cross >= req) return p
+            val push = (req - cross) / (len * len)
+            return Point2f(p.x + vy * push, p.y - vx * push)
+        }
+
+        var proj = desired
+        for (pass in 0 until 4) {
+            proj = projectHalfPlane(proj, prev, next)
+            proj = projectHalfPlane(proj, prev, opp)
+            proj = projectHalfPlane(proj, opp, next)
+            proj = clampPt(proj)
+        }
+        val projectedQuad = withCorner(basePts, cornerIndex, proj)
+        if (isStrictlyClockwiseConvex(projectedQuad, minCrossEps = 1e-4f) && polygonArea(projectedQuad.asList()) >= 2e-4f) {
+            return projectedQuad
+        }
+
+        val origin = basePts[cornerIndex]
+        var goodT = 0f
+        var badT = 1f
+        for (step in 0 until 16) {
+            val midT = 0.5f * (goodT + badT)
+            val candidatePt = clampPt(
+                Point2f(
+                    x = origin.x + (desired.x - origin.x) * midT,
+                    y = origin.y + (desired.y - origin.y) * midT,
+                ),
+            )
+            val candQuad = withCorner(basePts, cornerIndex, candidatePt)
+            if (isStrictlyClockwiseConvex(candQuad, minCrossEps = 1e-4f) && polygonArea(candQuad.asList()) >= 2e-4f) {
+                goodT = midT
+            } else {
+                badT = midT
+            }
+        }
+        val safePt = clampPt(
+            Point2f(
+                x = origin.x + (desired.x - origin.x) * goodT,
+                y = origin.y + (desired.y - origin.y) * goodT,
+            ),
+        )
+        return withCorner(basePts, cornerIndex, safePt)
     }
 
     fun solve(src: List<Point2f>, dst: List<Point2f>): HomographyMatrix? {

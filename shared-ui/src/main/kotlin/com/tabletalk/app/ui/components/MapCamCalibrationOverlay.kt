@@ -4,7 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +58,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +78,7 @@ import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.app.vision.Point2f
 import com.tabletalk.app.vision.QuadCorners
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
@@ -94,6 +99,7 @@ fun MapCamCalibrationOverlay(
     onSavePreset: () -> Unit,
     onDone: () -> Unit,
     onRefreshCameras: () -> Unit = {},
+    onPreviewBounds: ((Float, Float, Float, Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -107,6 +113,9 @@ fun MapCamCalibrationOverlay(
     val clampedQuad = remember(config.corners) {
         HomographySolver.orderAndClampConvex(config.corners, minMargin = 0.01f)
     }
+    val latestConfig by rememberUpdatedState(config)
+    val latestQuad by rememberUpdatedState(clampedQuad)
+    val latestOnUpdateConfig by rememberUpdatedState(onUpdateConfig)
 
     val aspectOptions = remember {
         listOf(
@@ -228,6 +237,10 @@ fun MapCamCalibrationOverlay(
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .background(Color(0xFF0B1220), RoundedCornerShape(12.dp))
+                    .onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        onPreviewBounds?.invoke(b.left, b.top, b.right, b.bottom)
+                    }
                     .onSizeChanged { canvasSizePx = it },
             ) {
                 if (activeBitmap != null) {
@@ -277,51 +290,62 @@ fun MapCamCalibrationOverlay(
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(clampedQuad, config) {
-                                detectDragGestures(
-                                    onDragStart = { startPos ->
-                                        val w = size.width.toFloat().coerceAtLeast(1f)
-                                        val h = size.height.toFloat().coerceAtLeast(1f)
-                                        val pts = clampedQuad.asList().map { Offset(it.x * w, it.y * h) }
-                                        var bestIdx = -1
-                                        var bestDist = 48.dp.toPx()
-                                        for (idx in pts.indices) {
-                                            val d = hypot(
-                                                (pts[idx].x - startPos.x).toDouble(),
-                                                (pts[idx].y - startPos.y).toDouble(),
-                                            ).toFloat()
-                                            if (d < bestDist) {
-                                                bestDist = d
-                                                bestIdx = idx
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val pts = latestQuad.asList().map { Offset(it.x * w, it.y * h) }
+                                    val hitRadiusPx = max(44.dp.toPx(), 48f)
+                                    var bestIdx = -1
+                                    var bestDist = hitRadiusPx
+                                    for (idx in pts.indices) {
+                                        val d = hypot(
+                                            (pts[idx].x - down.position.x).toDouble(),
+                                            (pts[idx].y - down.position.y).toDouble(),
+                                        ).toFloat()
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestIdx = idx
+                                        }
+                                    }
+                                    if (bestIdx !in 0..3) return@awaitEachGesture
+
+                                    down.consume()
+                                    activeCornerIdx = bestIdx
+                                    val grabOffset = pts[bestIdx] - down.position
+                                    val pointerId = down.id
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (!change.pressed) {
+                                                change.consume()
+                                                break
+                                            }
+                                            if (change.position != change.previousPosition) {
+                                                val cw = size.width.toFloat().coerceAtLeast(1f)
+                                                val ch = size.height.toFloat().coerceAtLeast(1f)
+                                                val desiredPx = change.position + grabOffset
+                                                val targetPt = Point2f(
+                                                    x = (desiredPx.x / cw).coerceIn(0.01f, 0.99f),
+                                                    y = (desiredPx.y / ch).coerceIn(0.01f, 0.99f),
+                                                )
+                                                val nextQuad = HomographySolver.moveCornerKeepingConvex(
+                                                    quad = latestQuad,
+                                                    cornerIndex = bestIdx,
+                                                    target = targetPt,
+                                                    minMargin = 0.01f,
+                                                )
+                                                justSaved = false
+                                                latestOnUpdateConfig(latestConfig.copy(corners = nextQuad))
+                                                change.consume()
                                             }
                                         }
-                                        activeCornerIdx = bestIdx
-                                    },
-                                    onDragEnd = { activeCornerIdx = -1 },
-                                    onDragCancel = { activeCornerIdx = -1 },
-                                    onDrag = { change, dragAmount ->
-                                        if (activeCornerIdx in 0..3) {
-                                            change.consume()
-                                            val w = size.width.toFloat().coerceAtLeast(1f)
-                                            val h = size.height.toFloat().coerceAtLeast(1f)
-                                            val pts = clampedQuad.asList().toMutableList()
-                                            val prev = pts[activeCornerIdx]
-                                            pts[activeCornerIdx] = Point2f(
-                                                x = (prev.x + dragAmount.x / w).coerceIn(0.01f, 0.99f),
-                                                y = (prev.y + dragAmount.y / h).coerceIn(0.01f, 0.99f),
-                                            )
-                                            justSaved = false
-                                            onUpdateConfig(
-                                                config.copy(
-                                                    corners = HomographySolver.orderAndClampConvex(
-                                                        QuadCorners(pts[0], pts[1], pts[2], pts[3]),
-                                                        minMargin = 0.01f,
-                                                    ),
-                                                ),
-                                            )
-                                        }
-                                    },
-                                )
+                                    } finally {
+                                        activeCornerIdx = -1
+                                    }
+                                }
                             },
                     ) {
                         val ptsPx = clampedQuad.asList().map { Offset(it.x * size.width, it.y * size.height) }
@@ -367,10 +391,19 @@ fun MapCamCalibrationOverlay(
                             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
                         )
 
-                        // Corner handles
+                        // Corner handles with translucent touch-target ring
                         for (idx in ptsPx.indices) {
                             val isSelected = idx == activeCornerIdx
                             val radius = if (isSelected) 13.dp.toPx() else 10.dp.toPx()
+                            drawCircle(
+                                color = if (isSelected) {
+                                    Color(0xFFF59E0B).copy(alpha = 0.28f)
+                                } else {
+                                    Color(0xFF14B8A6).copy(alpha = 0.22f)
+                                },
+                                radius = 22.dp.toPx(),
+                                center = ptsPx[idx],
+                            )
                             drawCircle(
                                 color = if (isSelected) Color(0xFFF59E0B) else Color(0xFF14B8A6),
                                 radius = radius,

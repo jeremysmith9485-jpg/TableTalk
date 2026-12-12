@@ -5,6 +5,7 @@ struct MapCamCalibrationView: View {
     @ObservedObject var viewModel: TableTalkViewModel
     @State private var previewDeskewed = false
     @State private var activeCornerIdx: Int? = nil
+    @State private var dragGrabOffset: CGSize = .zero
     @State private var justSaved = false
 
     private let aspectOptions: [AspectRatioPreset] = [.free, .widescreen16_9, .table4_3, .square1_1]
@@ -171,20 +172,23 @@ struct MapCamCalibrationView: View {
                                         bestIdx = idx
                                     }
                                 }
-                                activeCornerIdx = bestIdx
+                                if let hitIdx = bestIdx {
+                                    activeCornerIdx = hitIdx
+                                    dragGrabOffset = CGSize(
+                                        width: CGFloat(pts[hitIdx].x) * w - sx,
+                                        height: CGFloat(pts[hitIdx].y) * h - sy
+                                    )
+                                }
                             }
                             if let idx = activeCornerIdx, (0..<4).contains(idx) {
-                                var updatedPts = pts
-                                let nx = max(0.01, min(0.99, Float(value.location.x / w)))
-                                let ny = max(0.01, min(0.99, Float(value.location.y / h)))
-                                updatedPts[idx] = Point2f(x: nx, y: ny)
-                                let nextQuad = HomographySolver.orderAndClampConvex(
-                                    QuadCorners(
-                                        topLeft: updatedPts[0],
-                                        topRight: updatedPts[1],
-                                        bottomRight: updatedPts[2],
-                                        bottomLeft: updatedPts[3]
-                                    ),
+                                let targetX = value.location.x + dragGrabOffset.width
+                                let targetY = value.location.y + dragGrabOffset.height
+                                let nx = max(0.01, min(0.99, Float(targetX / w)))
+                                let ny = max(0.01, min(0.99, Float(targetY / h)))
+                                let nextQuad = HomographySolver.moveCornerKeepingConvex(
+                                    clampedQuad,
+                                    cornerIndex: idx,
+                                    target: Point2f(x: nx, y: ny),
                                     minMargin: 0.01
                                 )
                                 var nextCfg = cfg
@@ -195,6 +199,7 @@ struct MapCamCalibrationView: View {
                         }
                         .onEnded { _ in
                             activeCornerIdx = nil
+                            dragGrabOffset = .zero
                         }
                 )
             }
