@@ -7,7 +7,122 @@ data class CameraDeviceOption(
     val id: String,
     val label: String,
     val isBackFacing: Boolean = false,
+    val isExternal: Boolean = false,
+    val isVirtual: Boolean = false,
+    val capabilityCount: Int = 0,
 )
+
+/**
+ * Ranks enumerated video capture devices so real physical USB / back cameras beat
+ * virtual/privacy stub cameras when auto-selecting a default Map Camera.
+ */
+object CameraDeviceRanker {
+    private val VIRTUAL_TOKENS = listOf(
+        "privacy view",
+        "virtual camera",
+        "virtual cam",
+        "obs virtual",
+        "obs-camera",
+        "snap camera",
+        "manycam",
+        "xsplit",
+        "vcam",
+        "vcamdevapi",
+        "droidcam",
+        "iriun",
+        "epoccam",
+        "v4l2loopback",
+        "dummy",
+        "ndi",
+        "youcam",
+        "splitcam",
+    )
+
+    private val STUB_TOKENS = listOf(
+        "privacy view",
+        "dummy",
+        "blank",
+        "placeholder",
+    )
+
+    private val EXTERNAL_USB_TOKENS = listOf(
+        "\\\\?\\usb#",
+        "usb",
+        "uvc",
+        "webcam",
+        "logitech",
+        "brio",
+        "nexigo",
+        "elgato",
+        "razer",
+        "anker",
+        "c920",
+        "c922",
+        "external",
+    )
+
+    fun isLikelyVirtualCamera(label: String, id: String = ""): Boolean {
+        val hay = "${label.lowercase()} ${id.lowercase()}"
+        return VIRTUAL_TOKENS.any { hay.contains(it) }
+    }
+
+    fun isLikelyStubCamera(label: String): Boolean {
+        val lower = label.lowercase()
+        return STUB_TOKENS.any { lower.contains(it) }
+    }
+
+    fun isLikelyUsbOrExternal(label: String, id: String = ""): Boolean {
+        if (isLikelyVirtualCamera(label, id)) return false
+        val hay = "${label.lowercase()} ${id.lowercase()}"
+        return EXTERNAL_USB_TOKENS.any { hay.contains(it) }
+    }
+
+    fun rankForMapCam(
+        cameras: List<CameraDeviceOption>,
+        preferBackFacing: Boolean = false,
+    ): List<CameraDeviceOption> = cameras
+        .mapIndexed { idx, cam ->
+            val virtual = cam.isVirtual || isLikelyVirtualCamera(cam.label, cam.id)
+            val stub = isLikelyStubCamera(cam.label)
+            val external = cam.isExternal || (!virtual && isLikelyUsbOrExternal(cam.label, cam.id))
+            val normalized = cam.copy(isVirtual = virtual, isExternal = external)
+            val tier = when {
+                virtual && stub -> 4
+                virtual -> 3
+                preferBackFacing -> when {
+                    normalized.isBackFacing -> 0
+                    normalized.isExternal -> 1
+                    else -> 2
+                }
+                else -> when {
+                    normalized.isExternal -> 0
+                    else -> 1
+                }
+            }
+            Triple(normalized, tier, idx)
+        }
+        .sortedWith(
+            compareBy<Triple<CameraDeviceOption, Int, Int>> { it.second }
+                .thenByDescending { it.first.capabilityCount }
+                .thenBy { it.third },
+        )
+        .map { it.first }
+
+    fun pickPreferredCameraId(
+        cameras: List<CameraDeviceOption>,
+        currentCameraId: String,
+        preferBackFacing: Boolean = false,
+    ): String? {
+        if (cameras.isEmpty()) return null
+        if (currentCameraId.isNotBlank() &&
+            currentCameraId != "default" &&
+            cameras.any { it.id == currentCameraId }
+        ) {
+            return currentCameraId
+        }
+        return rankForMapCam(cameras, preferBackFacing = preferBackFacing).firstOrNull()?.id
+    }
+}
 
 /**
  * Per-camera crop/keystone calibration & stream configuration for top-down Battlemap capture.

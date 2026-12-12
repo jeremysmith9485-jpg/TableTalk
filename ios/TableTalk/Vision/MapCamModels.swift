@@ -4,6 +4,118 @@ struct CameraDeviceOption: Identifiable, Equatable, Codable {
     let id: String
     let label: String
     var isBackFacing: Bool = false
+    var isExternal: Bool = false
+    var isVirtual: Bool = false
+    var capabilityCount: Int = 0
+}
+
+enum CameraDeviceRanker {
+    private static let virtualTokens = [
+        "privacy view",
+        "virtual camera",
+        "virtual cam",
+        "obs virtual",
+        "obs-camera",
+        "snap camera",
+        "manycam",
+        "xsplit",
+        "vcam",
+        "vcamdevapi",
+        "droidcam",
+        "iriun",
+        "epoccam",
+        "v4l2loopback",
+        "dummy",
+        "ndi",
+        "youcam",
+        "splitcam"
+    ]
+
+    private static let stubTokens = [
+        "privacy view",
+        "dummy",
+        "blank",
+        "placeholder"
+    ]
+
+    private static let externalUsbTokens = [
+        "usb",
+        "uvc",
+        "webcam",
+        "logitech",
+        "brio",
+        "nexigo",
+        "elgato",
+        "razer",
+        "anker",
+        "c920",
+        "c922",
+        "external",
+        "continuity"
+    ]
+
+    static func isLikelyVirtualCamera(label: String, id: String = "") -> Bool {
+        let hay = "\(label.lowercased()) \(id.lowercased())"
+        return virtualTokens.contains { hay.contains($0) }
+    }
+
+    static func isLikelyStubCamera(label: String) -> Bool {
+        let lower = label.lowercased()
+        return stubTokens.contains { lower.contains($0) }
+    }
+
+    static func isLikelyUsbOrExternal(label: String, id: String = "") -> Bool {
+        if isLikelyVirtualCamera(label: label, id: id) { return false }
+        let hay = "\(label.lowercased()) \(id.lowercased())"
+        return externalUsbTokens.contains { hay.contains($0) }
+    }
+
+    static func rankForMapCam(_ cameras: [CameraDeviceOption], preferBackFacing: Bool = false) -> [CameraDeviceOption] {
+        return cameras.enumerated().map { (idx, cam) -> (CameraDeviceOption, Int, Int) in
+            let isVirt = cam.isVirtual || isLikelyVirtualCamera(label: cam.label, id: cam.id)
+            let isStub = isLikelyStubCamera(label: cam.label)
+            let isExt = cam.isExternal || (!isVirt && isLikelyUsbOrExternal(label: cam.label, id: cam.id))
+            var normalized = cam
+            normalized.isVirtual = isVirt
+            normalized.isExternal = isExt
+            let tier: Int
+            if isVirt && isStub {
+                tier = 4
+            } else if isVirt {
+                tier = 3
+            } else if preferBackFacing {
+                if normalized.isBackFacing {
+                    tier = 0
+                } else if normalized.isExternal {
+                    tier = 1
+                } else {
+                    tier = 2
+                }
+            } else {
+                tier = normalized.isExternal ? 0 : 1
+            }
+            return (normalized, tier, idx)
+        }
+        .sorted { a, b in
+            if a.1 != b.1 { return a.1 < b.1 }
+            if a.0.capabilityCount != b.0.capabilityCount { return a.0.capabilityCount > b.0.capabilityCount }
+            return a.2 < b.2
+        }
+        .map { $0.0 }
+    }
+
+    static func pickPreferredCameraId(
+        _ cameras: [CameraDeviceOption],
+        currentCameraId: String,
+        preferBackFacing: Bool = false
+    ) -> String? {
+        guard !cameras.isEmpty else { return nil }
+        let trimmed = currentCameraId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != "default" && cameras.contains(where: { $0.id == trimmed }) {
+            return trimmed
+        }
+        return rankForMapCam(cameras, preferBackFacing: preferBackFacing).first?.id
+    }
 }
 
 struct MapCamCalibrationConfig: Equatable, Codable {

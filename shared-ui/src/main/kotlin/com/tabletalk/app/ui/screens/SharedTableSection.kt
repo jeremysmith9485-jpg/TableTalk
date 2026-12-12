@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -33,11 +36,14 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -576,6 +582,7 @@ fun CallControlsPane(
     onHostTable: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenQuickMap: () -> Unit,
+    onLaunchMapCamera: () -> Unit = {},
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
@@ -629,19 +636,31 @@ fun CallControlsPane(
                 OutlinedButton(
                     onClick = onHostTable,
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("Host Now", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onLaunchMapCamera,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Map Cam", fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = onOpenQuickMap,
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("Quick Map", fontSize = 11.sp)
                 }
             }
@@ -1072,6 +1091,8 @@ fun BattlemapWorkspacePane(
     voipState: VoipMeshUiState,
     videoFrames: Map<String, VideoFrameSnapshot>,
     availableCameras: List<CameraDeviceOption>,
+    localMapCamActive: Boolean = false,
+    mapCamError: String? = null,
     mapCamConfig: MapCamCalibrationConfig,
     mapCamPresets: Map<String, MapCamCalibrationConfig>,
     calibratingMapCam: Boolean,
@@ -1084,6 +1105,7 @@ fun BattlemapWorkspacePane(
     onUpdateMapCamConfig: (MapCamCalibrationConfig) -> Unit,
     onSaveMapCamPreset: () -> Unit,
     onSelectMapCamera: (String) -> Unit,
+    onRefreshMapCameras: () -> Unit = {},
     onSetShowQuickMapSetup: (Boolean) -> Unit,
     onApplyQuickMap: (GridSpec) -> Unit,
     onSelectMapBackgroundMode: (MapBackgroundMode) -> Unit,
@@ -1096,10 +1118,13 @@ fun BattlemapWorkspacePane(
     val palette = LocalTableTonePalette.current
     val activeRoom = sharedTable.room
     val inRoom = activeRoom != null
-    val showMapSection = voipState.localRole == PeerRole.MAP_CAM ||
+    val mapCamRunning = localMapCamActive ||
         voipState.mapCamStreaming ||
+        voipState.localRole == PeerRole.MAP_CAM
+    val showMapSection = mapCamRunning ||
         activeRoom?.mapCamPeerId != null ||
         videoFrames.containsKey("map") ||
+        videoFrames.containsKey("map_local") ||
         calibratingMapCam
 
     TableToneCard(modifier = modifier) {
@@ -1118,17 +1143,21 @@ fun BattlemapWorkspacePane(
                 canvasState = mapCanvasState,
                 cameraBitmap = cameraBitmap,
                 calibratingKeystone = calibratingMapCam,
-                showKeystoneButton = inRoom && (showMapSection || voipState.localRole != PeerRole.MAP_CAM),
+                showKeystoneButton = mapCamRunning || inRoom,
                 inRoom = inRoom,
                 localPeerId = if (inRoom) sharedTable.myClientId else "local",
                 localRole = if (inRoom) voipState.localRole else PeerRole.GM,
                 allowPlayersToDraw = if (inRoom) voipState.permissions.allowPlayersToDraw else true,
                 spaceHoldToPoint = spaceHoldToPoint,
                 expandedCanvas = expandedCanvas,
+                mapCamRunning = mapCamRunning,
+                mapCamError = mapCamError,
+                onLaunchMapCamera = onToggleMapCamSharing,
+                onRefreshCameras = onRefreshMapCameras,
                 actions = mapCanvasActions.copy(
                     onSelectBackgroundMode = onSelectMapBackgroundMode,
                     onOpenGridSetup = { onSetShowQuickMapSetup(!showQuickMapSetup) },
-                    onToggleKeystone = { if (inRoom) onSetCalibratingMapCam(!calibratingMapCam) },
+                    onToggleKeystone = { onSetCalibratingMapCam(!calibratingMapCam) },
                     onSelectCell = onSelectMapCell,
                 ),
             )
@@ -1140,43 +1169,156 @@ fun BattlemapWorkspacePane(
                 color = palette.textPrimary,
             )
             Text(
-                text = "Launch an instant Square or Hex whiteboard grid offline, or share a live keystoned 1080p Map Cam once in a room.",
+                text = "Launch your live Map Camera directly (no Quick Map or room required), or open a Square / Hex whiteboard grid.",
                 fontSize = 12.sp,
                 color = palette.textSecondary,
             )
         }
 
+        // Primary Launch Controls: Map Camera is 1-tap offline or in-room alongside Quick Map
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (voipState.localRole != PeerRole.MAP_CAM) {
+                Button(
+                    onClick = onToggleMapCamSharing,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (mapCamRunning) palette.rosePrimary else palette.accentBlue,
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1.15f),
+                ) {
+                    Icon(
+                        imageVector = if (mapCamRunning) Icons.Rounded.VideocamOff else Icons.Rounded.Videocam,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            mapCamRunning -> "Stop Map Camera"
+                            inRoom -> "Share Map Cam"
+                            else -> "Launch Map Camera"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
             OutlinedButton(
                 onClick = { onSetShowQuickMapSetup(!showQuickMapSetup) },
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(5.dp))
-                Text(if (mapCanvasState.quickMapInitialized) "Edit Grid" else "Quick Map (Square / Hex)", fontSize = 11.sp)
+                Text(if (mapCanvasState.quickMapInitialized) "Edit Grid" else "Quick Map", fontSize = 11.sp)
             }
-            if (inRoom && voipState.localRole != PeerRole.MAP_CAM) {
-                OutlinedButton(
-                    onClick = onToggleMapCamSharing,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(if (voipState.mapCamStreaming) "Stop Map Cam" else "Share Map Cam", fontSize = 11.sp)
-                }
-            } else if (!inRoom && onOpenSetup != null) {
+
+            if (!inRoom && onOpenSetup != null) {
                 TextButton(
                     onClick = onOpenSetup,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                 ) {
-                    Text("Room Setup", fontSize = 11.sp)
+                    Text("Setup", fontSize = 11.sp)
+                }
+            }
+        }
+
+        // Always-visible Detected Cameras Bar + Refresh button
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.surfaceMuted,
+            border = BorderStroke(1.dp, palette.cardBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cameraswitch,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "Map Cameras (${availableCameras.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshMapCameras,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Refresh", fontSize = 10.sp)
+                    }
+                }
+
+                if (availableCameras.isEmpty()) {
+                    Text(
+                        text = "No cameras detected — connect a webcam and tap Refresh.",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (cam in availableCameras) {
+                            FilterChip(
+                                selected = cam.id == mapCamConfig.cameraId,
+                                onClick = { onSelectMapCamera(cam.id) },
+                                label = {
+                                    val virtualSuffix = if (cam.isVirtual) " · Virtual" else ""
+                                    val presetSuffix = if (mapCamPresets.containsKey(cam.id)) " ★" else ""
+                                    Text(
+                                        text = "${cam.label}$virtualSuffix$presetSuffix",
+                                        fontSize = 11.sp,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (!mapCamError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.roseBg,
+                        border = BorderStroke(1.dp, palette.rosePrimary.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = mapCamError,
+                            fontSize = 11.sp,
+                            color = palette.rosePrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1193,6 +1335,7 @@ fun BattlemapWorkspacePane(
                 onSelectCamera = onSelectMapCamera,
                 onSavePreset = onSaveMapCamPreset,
                 onDone = { onSetCalibratingMapCam(false) },
+                onRefreshCameras = onRefreshMapCameras,
             )
         }
     }
@@ -1228,6 +1371,9 @@ fun SharedTableSection(
     videoFrames: Map<String, VideoFrameSnapshot> = emptyMap(),
     onToggleLocalCamera: () -> Unit = {},
     availableCameras: List<CameraDeviceOption> = emptyList(),
+    localMapCamActive: Boolean = false,
+    mapCamError: String? = null,
+    onRefreshMapCameras: () -> Unit = {},
     mapCamConfig: MapCamCalibrationConfig = MapCamCalibrationConfig(),
     mapCamPresets: Map<String, MapCamCalibrationConfig> = emptyMap(),
     calibratingMapCam: Boolean = false,
@@ -1289,6 +1435,7 @@ fun SharedTableSection(
             onHostTable = onHostTable,
             onOpenSetup = {},
             onOpenQuickMap = { onSetShowQuickMapSetup(true) },
+            onLaunchMapCamera = onToggleMapCamSharing,
             frameToImageBitmap = frameToImageBitmap,
         )
         BattlemapWorkspacePane(
@@ -1296,6 +1443,8 @@ fun SharedTableSection(
             voipState = voipState,
             videoFrames = videoFrames,
             availableCameras = availableCameras,
+            localMapCamActive = localMapCamActive,
+            mapCamError = mapCamError,
             mapCamConfig = mapCamConfig,
             mapCamPresets = mapCamPresets,
             calibratingMapCam = calibratingMapCam,
@@ -1306,6 +1455,7 @@ fun SharedTableSection(
             onUpdateMapCamConfig = onUpdateMapCamConfig,
             onSaveMapCamPreset = onSaveMapCamPreset,
             onSelectMapCamera = onSelectMapCamera,
+            onRefreshMapCameras = onRefreshMapCameras,
             onSetShowQuickMapSetup = onSetShowQuickMapSetup,
             onApplyQuickMap = onApplyQuickMap,
             onSelectMapBackgroundMode = onSelectMapBackgroundMode,

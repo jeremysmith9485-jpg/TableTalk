@@ -286,11 +286,33 @@ struct UnifiedMapCanvasView: View {
                     }
 
                     if canvas.backgroundMode == .cameraFeed && cameraCg == nil {
-                        Text("Waiting for overhead map feed — or switch to Quick Map to draw on a Square/Hex grid")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.75))
-                            .multilineTextAlignment(.center)
-                            .padding()
+                        let mapCamRunning = viewModel.localMapCamActive ||
+                            viewModel.voipState.mapCamStreaming ||
+                            viewModel.voipState.localRole == .mapCam
+                        VStack(spacing: 8) {
+                            Text(viewModel.mapCamError ?? (mapCamRunning ? "Starting overhead Map Camera…" : "Map Camera Feed Off"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(viewModel.mapCamError != nil ? Color.red.opacity(0.95) : Color.white)
+                                .multilineTextAlignment(.center)
+                            Text(mapCamRunning ? "Waiting for first video frame — check camera selection or tap Refresh." : "Start your Map Camera to view your tabletop and calibrate keystone corners.")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.75))
+                                .multilineTextAlignment(.center)
+                            Button {
+                                if mapCamRunning {
+                                    viewModel.refreshMapCamDevices()
+                                } else {
+                                    viewModel.toggleMapCamSharing()
+                                }
+                            } label: {
+                                Label(mapCamRunning ? "Refresh Cameras" : "Launch Map Camera",
+                                      systemImage: mapCamRunning ? "arrow.clockwise" : "video.fill")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.teal)
+                        }
+                        .padding()
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))

@@ -3,6 +3,8 @@ package com.tabletalk.app.network
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import com.tabletalk.app.audio.VoipPeerAudioMixer
@@ -12,6 +14,7 @@ import com.tabletalk.app.model.PeerConnectionState
 import com.tabletalk.app.model.SdpType
 import com.tabletalk.app.model.SessionDescription
 import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.CameraDeviceRanker
 import com.tabletalk.app.vision.KeystoneI420Warper
 import com.tabletalk.app.vision.MapCamCalibrationConfig
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +23,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.AudioTrackSink
+import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraEnumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.CapturerObserver
 import org.webrtc.DataChannel
@@ -88,6 +93,12 @@ class AndroidWebRtcEngine(
 
     private val _videoFrames = MutableStateFlow<Map<String, VideoFrameSnapshot>>(emptyMap())
     val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = _videoFrames.asStateFlow()
+
+    private val _mapCameraRunning = MutableStateFlow(false)
+    val mapCameraRunning: StateFlow<Boolean> = _mapCameraRunning.asStateFlow()
+
+    private val _cameraError = MutableStateFlow<String?>(null)
+    val cameraError: StateFlow<String?> = _cameraError.asStateFlow()
 
     private val mixer = VoipPeerAudioMixer(outputSampleRate = SAMPLE_RATE) { peerId, rmsDb ->
         onPeerAudioLevel?.invoke(peerId, rmsDb)
@@ -162,23 +173,52 @@ class AndroidWebRtcEngine(
         }
     }
 
+    private fun createCameraEnumerator(): CameraEnumerator {
+        val appCtx = context.applicationContext
+        if (Camera2Enumerator.isSupported(appCtx)) {
+            val cam2 = runCatching { Camera2Enumerator(appCtx) }.getOrNull()
+            if (cam2 != null && runCatching { cam2.deviceNames.isNotEmpty() }.getOrDefault(false)) {
+                return cam2
+            }
+        }
+        return Camera1Enumerator(true)
+    }
+
     fun availableCameras(): List<CameraDeviceOption> = runCatching {
-        val enumerator = Camera2Enumerator(context.applicationContext)
-        enumerator.deviceNames.mapIndexed { idx, name ->
+        val appCtx = context.applicationContext
+        val enumerator = createCameraEnumerator()
+        val manager = runCatching {
+            appCtx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        }.getOrNull()
+        val raw = enumerator.deviceNames.mapIndexed { idx, name ->
             val back = runCatching { enumerator.isBackFacing(name) }.getOrDefault(false)
             val front = runCatching { enumerator.isFrontFacing(name) }.getOrDefault(false)
+            val lensFacing = runCatching {
+                manager?.getCameraCharacteristics(name)?.get(CameraCharacteristics.LENS_FACING)
+            }.getOrNull()
+            val isExt = (lensFacing == CameraCharacteristics.LENS_FACING_EXTERNAL) ||
+                (!back && !front) ||
+                CameraDeviceRanker.isLikelyUsbOrExternal(name)
             val roleLabel = when {
+                lensFacing == CameraCharacteristics.LENS_FACING_EXTERNAL || (!back && !front) -> "USB / External Camera"
                 back -> "Back Camera"
                 front -> "Front Camera"
-                else -> "External Camera"
+                else -> "Camera"
             }
             CameraDeviceOption(
                 id = name,
                 label = "$roleLabel (#${idx + 1})",
                 isBackFacing = back,
+                isExternal = isExt,
+                isVirtual = CameraDeviceRanker.isLikelyVirtualCamera(name),
             )
         }
-    }.getOrDefault(emptyList())
+        _cameraError.value = null
+        CameraDeviceRanker.rankForMapCam(raw, preferBackFacing = true)
+    }.getOrElse { err ->
+        _cameraError.value = err.message ?: "Camera scan failed"
+        emptyList()
+    }
 
     fun updateMapCamConfig(config: MapCamCalibrationConfig) {
         val clamped = config.clamped()
@@ -238,7 +278,12 @@ class AndroidWebRtcEngine(
                     context.applicationContext,
                     Manifest.permission.CAMERA,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (!hasCamera) return
+                if (!hasCamera) {
+                    _cameraError.value = "Camera permission required to launch Map Camera."
+                    _mapCameraRunning.value = false
+                    return
+                }
+                _cameraError.value = null
                 if (cameraRunning) {
                     runCatching { cameraCapturer?.stopCapture() }
                     cameraRunning = false
@@ -247,13 +292,36 @@ class AndroidWebRtcEngine(
                 }
                 ensureFactoryInitialized()
                 ensureMapCameraInitializedLocked()
-                val cap = mapCapturer ?: return
+                val cap = mapCapturer ?: run {
+                    _cameraError.value = "No selectable camera detected. Plug in a camera and tap Refresh."
+                    _mapCameraRunning.value = false
+                    return
+                }
                 if (!mapRunning) {
-                    val ok = runCatching {
-                        cap.startCapture(1920, 1080, mapConfig.targetFps)
-                        true
-                    }.getOrDefault(false)
-                    mapRunning = ok
+                    val fps = mapConfig.targetFps
+                    val resolutions = listOf(1920 to 1080, 1280 to 720, 640 to 480)
+                    var started = false
+                    var lastErr: Throwable? = null
+                    for ((w, h) in resolutions) {
+                        val attempt = try {
+                            cap.startCapture(w, h, fps)
+                            true
+                        } catch (err: Throwable) {
+                            lastErr = err
+                            false
+                        }
+                        if (attempt) {
+                            started = true
+                            break
+                        }
+                    }
+                    if (!started) {
+                        _cameraError.value = "Could not start camera capture (${lastErr?.message ?: "unsupported format"})."
+                    }
+                    mapRunning = started
+                    _mapCameraRunning.value = started
+                } else {
+                    _mapCameraRunning.value = true
                 }
             } else {
                 stopMapCameraLocked()
@@ -266,6 +334,7 @@ class AndroidWebRtcEngine(
             runCatching { mapCapturer?.stopCapture() }
             mapRunning = false
         }
+        _mapCameraRunning.value = false
         removeVideoFrame("map_raw")
         removeVideoFrame("map_local")
     }
@@ -360,13 +429,18 @@ class AndroidWebRtcEngine(
         val wantedId = mapConfig.cameraId
 
         runCatching {
-            val enumerator = Camera2Enumerator(context.applicationContext)
+            val enumerator = createCameraEnumerator()
             val names = enumerator.deviceNames
-            val chosen = if (wantedId.isNotBlank() && wantedId != "default" && names.contains(wantedId)) {
-                wantedId
-            } else {
-                names.firstOrNull { enumerator.isBackFacing(it) } ?: names.firstOrNull()
-            } ?: return
+            val ranked = availableCameras()
+            val preferred = CameraDeviceRanker.pickPreferredCameraId(
+                cameras = ranked,
+                currentCameraId = wantedId,
+                preferBackFacing = true,
+            )
+            val chosen = preferred?.takeIf { names.contains(it) }
+                ?: names.firstOrNull { enumerator.isBackFacing(it) }
+                ?: names.firstOrNull()
+                ?: return
 
             if (mapCapturer != null && mapInitializedCameraId == chosen) return
 

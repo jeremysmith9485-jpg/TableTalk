@@ -29,24 +29,47 @@ struct MapCamCalibrationView: View {
                 .frame(width: 190)
             }
 
-            if viewModel.availableCameras.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(viewModel.availableCameras) { cam in
-                            let selected = cam.id == cfg.cameraId
-                            let hasPreset = viewModel.mapCamPresets[cam.id] != nil
-                            Button {
-                                justSaved = false
-                                viewModel.selectMapCamera(cam.id)
-                            } label: {
-                                Text(hasPreset ? "\(cam.label) ★" : cam.label)
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .background(selected ? Color.teal.opacity(0.22) : Color.secondary.opacity(0.14))
-                                    .clipShape(Capsule())
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Detected Cameras (\(viewModel.availableCameras.count))", systemImage: "camera.rotate")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        justSaved = false
+                        viewModel.refreshMapCamDevices()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                if viewModel.availableCameras.isEmpty {
+                    Text("No cameras detected — connect a camera and tap Refresh.")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(viewModel.availableCameras) { cam in
+                                let selected = cam.id == cfg.cameraId
+                                let hasPreset = viewModel.mapCamPresets[cam.id] != nil
+                                let virtSuffix = cam.isVirtual ? " · Virtual" : ""
+                                let presetSuffix = hasPreset ? " ★" : ""
+                                Button {
+                                    justSaved = false
+                                    viewModel.selectMapCamera(cam.id)
+                                } label: {
+                                    Text("\(cam.label)\(virtSuffix)\(presetSuffix)")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? Color.teal.opacity(0.22) : Color.secondary.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }

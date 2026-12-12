@@ -93,6 +93,7 @@ fun MapCamCalibrationOverlay(
     onSelectCamera: (String) -> Unit,
     onSavePreset: () -> Unit,
     onDone: () -> Unit,
+    onRefreshCameras: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -156,32 +157,68 @@ fun MapCamCalibrationOverlay(
                 )
             }
 
-            if (availableCameras.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Cameraswitch,
-                        contentDescription = null,
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    for (cam in availableCameras) {
-                        FilterChip(
-                            selected = cam.id == config.cameraId,
-                            onClick = { onSelectCamera(cam.id) },
-                            label = {
-                                val hasPreset = savedPresetKeys.contains(cam.id)
-                                Text(
-                                    text = if (hasPreset) "${cam.label} ★" else cam.label,
-                                    fontSize = 11.sp,
-                                )
-                            },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cameraswitch,
+                            contentDescription = null,
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
                         )
+                        Text(
+                            text = "Detected Cameras (${availableCameras.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRefreshCameras,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Refresh", fontSize = 10.sp)
+                    }
+                }
+                if (availableCameras.isEmpty()) {
+                    Text(
+                        text = "No cameras detected — connect a webcam and tap Refresh.",
+                        fontSize = 11.sp,
+                        color = palette.rosePrimary,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (cam in availableCameras) {
+                            FilterChip(
+                                selected = cam.id == config.cameraId,
+                                onClick = { onSelectCamera(cam.id) },
+                                label = {
+                                    val hasPreset = savedPresetKeys.contains(cam.id)
+                                    val virtualSuffix = if (cam.isVirtual) " · Virtual" else ""
+                                    val presetSuffix = if (hasPreset) " ★" else ""
+                                    Text(
+                                        text = "${cam.label}$virtualSuffix$presetSuffix",
+                                        fontSize = 11.sp,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }

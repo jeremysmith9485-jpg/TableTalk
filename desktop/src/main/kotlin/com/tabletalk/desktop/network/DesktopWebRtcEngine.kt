@@ -15,6 +15,7 @@ import com.tabletalk.app.network.VideoQualityTier
 import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.app.network.i420ToSnapshot
 import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.CameraDeviceRanker
 import com.tabletalk.app.vision.KeystoneI420Warper
 import com.tabletalk.app.vision.MapCamCalibrationConfig
 import dev.onvoid.webrtc.CreateSessionDescriptionObserver
@@ -100,6 +101,12 @@ class DesktopWebRtcEngine(
     private val _videoFrames = MutableStateFlow<Map<String, VideoFrameSnapshot>>(emptyMap())
     val videoFrames: StateFlow<Map<String, VideoFrameSnapshot>> = _videoFrames.asStateFlow()
 
+    private val _mapCameraRunning = MutableStateFlow(false)
+    val mapCameraRunning: StateFlow<Boolean> = _mapCameraRunning.asStateFlow()
+
+    private val _cameraError = MutableStateFlow<String?>(null)
+    val cameraError: StateFlow<String?> = _cameraError.asStateFlow()
+
     private val mixer = VoipPeerAudioMixer(outputSampleRate = SAMPLE_RATE) { peerId, rmsDb ->
         onPeerAudioLevel?.invoke(peerId, rmsDb)
     }
@@ -164,15 +171,28 @@ class DesktopWebRtcEngine(
     }
 
     fun availableCameras(): List<CameraDeviceOption> = runCatching {
-        MediaDevices.getVideoCaptureDevices().mapIndexed { idx, dev ->
+        val devs = MediaDevices.getVideoCaptureDevices()
+        val raw = devs.mapIndexed { idx, dev ->
             val id = dev.descriptor.takeIf { it.isNotBlank() } ?: "cam-$idx:${dev.name}"
+            val label = dev.name.ifBlank { "Camera ${idx + 1}" }
+            val capCount = runCatching { MediaDevices.getVideoCaptureCapabilities(dev).size }.getOrDefault(0)
+            val virtual = CameraDeviceRanker.isLikelyVirtualCamera(label, id)
+            val external = !virtual && CameraDeviceRanker.isLikelyUsbOrExternal(label, id)
             CameraDeviceOption(
                 id = id,
-                label = dev.name.ifBlank { "Camera ${idx + 1}" },
+                label = label,
                 isBackFacing = false,
+                isExternal = external,
+                isVirtual = virtual,
+                capabilityCount = capCount,
             )
         }
-    }.getOrDefault(emptyList())
+        _cameraError.value = null
+        CameraDeviceRanker.rankForMapCam(raw, preferBackFacing = false)
+    }.getOrElse { err ->
+        _cameraError.value = err.message ?: "Camera enumeration unavailable"
+        emptyList()
+    }
 
     fun updateMapCamConfig(config: MapCamCalibrationConfig) {
         val clamped = config.clamped()
@@ -226,42 +246,93 @@ class DesktopWebRtcEngine(
     fun setMapCameraRunning(enabled: Boolean) {
         synchronized(initLock) {
             if (enabled) {
-                ensureFactoryInitialized()
-                val devices = runCatching { MediaDevices.getVideoCaptureDevices() }.getOrDefault(emptyList())
+                runCatching { ensureFactoryInitialized() }
+                _cameraError.value = null
+                val devices = runCatching { MediaDevices.getVideoCaptureDevices() }.getOrElse { err ->
+                    _cameraError.value = "Camera scan failed: ${err.message ?: "unknown error"}"
+                    _mapCameraRunning.value = false
+                    return
+                }
+                if (devices.isEmpty()) {
+                    _cameraError.value = "No cameras detected. Plug in a webcam and tap Refresh."
+                    _mapCameraRunning.value = false
+                    return
+                }
                 if (cameraRunning && devices.size <= 1) {
                     runCatching { videoSource?.stop() }
                     cameraRunning = false
                     localPreviewTrack?.let { tr -> runCatching { tr.setEnabled(false) } }
                     removeVideoFrame("local")
                 }
-                if (mapRunning) return
-                val selected = pickVideoDevice(devices, mapConfig.cameraId) ?: return
+                if (mapRunning) {
+                    _mapCameraRunning.value = true
+                    return
+                }
+                val selected = pickVideoDevice(devices, mapConfig.cameraId) ?: run {
+                    _cameraError.value = "No selectable camera found."
+                    _mapCameraRunning.value = false
+                    return
+                }
+                if (cameraRunning && devices.firstOrNull()?.descriptor == selected.descriptor) {
+                    runCatching { videoSource?.stop() }
+                    cameraRunning = false
+                    localPreviewTrack?.let { tr -> runCatching { tr.setEnabled(false) } }
+                    removeVideoFrame("local")
+                }
                 val capList = runCatching { MediaDevices.getVideoCaptureCapabilities(selected) }
                     .getOrDefault(emptyList())
-                val bestCap = capList
+                val best1080 = capList
                     .filter { it.width <= 1920 && it.height <= 1080 && it.frameRate in 10..30 }
                     .maxByOrNull {
                         val fpsDiff = kotlin.math.abs(it.frameRate - mapConfig.targetFps)
                         it.width * it.height - fpsDiff * 5000
                     }
-                    ?: capList.firstOrNull()
+                val best720 = capList
+                    .filter { it.width <= 1280 && it.height <= 720 && it.frameRate in 10..30 }
+                    .maxByOrNull {
+                        val fpsDiff = kotlin.math.abs(it.frameRate - mapConfig.targetFps)
+                        it.width * it.height - fpsDiff * 5000
+                    }
+                val best480 = capList
+                    .filter { it.width <= 640 && it.height <= 480 && it.frameRate in 10..30 }
+                    .maxByOrNull { it.width * it.height }
+                val candidates = listOf(best1080, best720, best480, capList.firstOrNull(), null)
+                    .distinctBy { cap -> cap?.let { "${it.width}x${it.height}@${it.frameRate}" } ?: "default" }
 
-                val started = runCatching {
-                    val cap = VideoCapture()
-                    cap.setVideoCaptureDevice(selected)
-                    if (bestCap != null) {
-                        cap.setVideoCaptureCapability(bestCap)
+                var started = false
+                var lastErr: Throwable? = null
+                for (candidate in candidates) {
+                    var attemptCap: VideoCapture? = null
+                    val ok = try {
+                        attemptCap = VideoCapture().apply {
+                            setVideoCaptureDevice(selected)
+                            if (candidate != null) {
+                                setVideoCaptureCapability(candidate)
+                            }
+                            setVideoSink { frame ->
+                                handleRawMapCaptureFrame(frame)
+                            }
+                            start()
+                        }
+                        mapCapturer = attemptCap
+                        mapActiveDeviceId = selected.descriptor.takeIf { it.isNotBlank() } ?: selected.name
+                        mapActiveFps = mapConfig.targetFps
+                        true
+                    } catch (err: Throwable) {
+                        lastErr = err
+                        runCatching { attemptCap?.dispose() }
+                        false
                     }
-                    cap.setVideoSink { frame ->
-                        handleRawMapCaptureFrame(frame)
+                    if (ok) {
+                        started = true
+                        break
                     }
-                    cap.start()
-                    mapCapturer = cap
-                    mapActiveDeviceId = selected.descriptor
-                    mapActiveFps = mapConfig.targetFps
-                    true
-                }.getOrDefault(false)
+                }
+                if (!started) {
+                    _cameraError.value = "Could not open ${selected.name} (${lastErr?.message ?: "camera may be busy in another app"})."
+                }
                 mapRunning = started
+                _mapCameraRunning.value = started
             } else {
                 stopMapCameraLocked()
             }
@@ -273,6 +344,7 @@ class DesktopWebRtcEngine(
             runCatching { mapCapturer?.stop() }
             mapRunning = false
         }
+        _mapCameraRunning.value = false
         runCatching { mapCapturer?.dispose() }
         mapCapturer = null
         removeVideoFrame("map_raw")
@@ -282,16 +354,39 @@ class DesktopWebRtcEngine(
     private fun pickVideoDevice(devices: List<VideoDevice>, wantedId: String): VideoDevice? {
         if (devices.isEmpty()) return null
         if (wantedId.isNotBlank() && wantedId != "default") {
-            devices.firstOrNull { dev ->
-                dev.descriptor == wantedId || "cam-0:${dev.name}" == wantedId || dev.name == wantedId
-            }?.let { return it }
+            devices.forEachIndexed { idx, dev ->
+                val synthId = "cam-$idx:${dev.name}"
+                if (dev.descriptor == wantedId || synthId == wantedId || dev.name == wantedId) {
+                    return dev
+                }
+            }
+        }
+        val rankedOptions = devices.mapIndexed { idx, dev ->
+            val id = dev.descriptor.takeIf { it.isNotBlank() } ?: "cam-$idx:${dev.name}"
+            val label = dev.name.ifBlank { "Camera ${idx + 1}" }
+            val capCount = runCatching { MediaDevices.getVideoCaptureCapabilities(dev).size }.getOrDefault(0)
+            CameraDeviceOption(
+                id = id,
+                label = label,
+                isBackFacing = false,
+                isExternal = CameraDeviceRanker.isLikelyUsbOrExternal(label, id),
+                isVirtual = CameraDeviceRanker.isLikelyVirtualCamera(label, id),
+                capabilityCount = capCount,
+            )
+        }
+        val bestId = CameraDeviceRanker.rankForMapCam(rankedOptions, preferBackFacing = false).firstOrNull()?.id
+        if (bestId != null) {
+            devices.forEachIndexed { idx, dev ->
+                val id = dev.descriptor.takeIf { it.isNotBlank() } ?: "cam-$idx:${dev.name}"
+                if (id == bestId) return dev
+            }
         }
         return devices.firstOrNull()
     }
 
     private fun handleRawMapCaptureFrame(frame: VideoFrame) {
         val cfg = synchronized(initLock) { mapConfig }
-        val mapSrc = synchronized(initLock) { mapVideoSource } ?: return
+        val mapSrc = synchronized(initLock) { mapVideoSource }
         val i420 = runCatching { frame.buffer.toI420() }.getOrNull() ?: return
         try {
             val now = System.currentTimeMillis()
@@ -361,7 +456,7 @@ class DesktopWebRtcEngine(
 
             val outFrame = VideoFrame(dstBuf, 0, frame.timestampNs)
             try {
-                mapSrc.pushFrame(outFrame)
+                mapSrc?.pushFrame(outFrame)
             } finally {
                 runCatching { outFrame.release() }
             }
@@ -427,7 +522,7 @@ class DesktopWebRtcEngine(
                 var camSrc: VideoDeviceSource? = null
                 runCatching {
                     val devices = MediaDevices.getVideoCaptureDevices()
-                    val selected = devices.firstOrNull()
+                    val selected = pickVideoDevice(devices, "")
                     if (selected != null) {
                         val caps = MediaDevices.getVideoCaptureCapabilities(selected)
                         val bestCap = caps

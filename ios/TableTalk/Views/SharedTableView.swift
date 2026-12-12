@@ -313,6 +313,14 @@ struct CallAndMapWorkspaceView: View {
                         .buttonStyle(.bordered)
 
                         Button {
+                            viewModel.toggleMapCamSharing()
+                        } label: {
+                            Label("Map Cam", systemImage: "video.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
                             viewModel.showQuickMapSetup = true
                         } label: {
                             Label("Quick Map", systemImage: "square.grid.3x3")
@@ -332,10 +340,13 @@ struct CallAndMapWorkspaceView: View {
     @ViewBuilder
     private func battlemapColumn(expanded: Bool) -> some View {
         let room = ui.room
-        let showMapSection = viewModel.voipState.localRole == .mapCam ||
+        let mapCamRunning = viewModel.localMapCamActive ||
             viewModel.voipState.mapCamStreaming ||
+            viewModel.voipState.localRole == .mapCam
+        let showMapSection = mapCamRunning ||
             room?.mapCamPeerId != nil ||
             viewModel.videoFrames["map"] != nil ||
+            viewModel.videoFrames["map_local"] != nil ||
             viewModel.calibratingMapCam
 
         VStack(alignment: .leading, spacing: 12) {
@@ -350,39 +361,94 @@ struct CallAndMapWorkspaceView: View {
             if showMapSection || viewModel.mapCanvasState.quickMapInitialized {
                 UnifiedMapCanvasView(
                     viewModel: viewModel,
-                    showKeystoneButton: room != nil && (showMapSection || viewModel.voipState.localRole != .mapCam),
+                    showKeystoneButton: mapCamRunning || room != nil,
                     expandedCanvas: expanded
                 )
             } else if !viewModel.showQuickMapSetup {
                 Text("Unified Tactical Battlemap")
                     .font(.headline)
-                Text("Launch a Square or Hex whiteboard grid offline, or share a keystoned 1080p Map Cam when in a room.")
+                Text("Launch your live Map Camera directly (no Quick Map or room required), or open a Square / Hex whiteboard grid.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 10) {
+                if viewModel.voipState.localRole != .mapCam {
+                    Button {
+                        viewModel.toggleMapCamSharing()
+                    } label: {
+                        let title = mapCamRunning
+                            ? "Stop Map Camera"
+                            : (room != nil ? "Share Map Cam" : "Launch Map Camera")
+                        Label(title, systemImage: mapCamRunning ? "video.slash.fill" : "video.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(mapCamRunning ? .red : .teal)
+                }
+
                 Button {
                     viewModel.showQuickMapSetup.toggle()
                 } label: {
-                    Label(viewModel.mapCanvasState.quickMapInitialized ? "Edit Grid" : "Quick Map (Square / Hex)",
+                    Label(viewModel.mapCanvasState.quickMapInitialized ? "Edit Grid" : "Quick Map",
                           systemImage: "square.grid.3x3")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-
-                if room != nil && viewModel.voipState.localRole != .mapCam {
-                    Button {
-                        viewModel.toggleMapCamSharing()
-                    } label: {
-                        Text(viewModel.voipState.mapCamStreaming ? "Stop Map Cam" : "Share Map Cam")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(viewModel.voipState.mapCamStreaming ? .teal : .secondary)
-                }
             }
             .font(.caption.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Map Cameras (\(viewModel.availableCameras.count))", systemImage: "camera.rotate")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button {
+                        viewModel.refreshMapCamDevices()
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                if viewModel.availableCameras.isEmpty {
+                    Text("No cameras detected — connect a camera and tap Refresh.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(viewModel.availableCameras) { cam in
+                                let selected = cam.id == viewModel.mapCamConfig.cameraId
+                                let hasPreset = viewModel.mapCamPresets[cam.id] != nil
+                                let virtSuffix = cam.isVirtual ? " · Virtual" : ""
+                                let presetSuffix = hasPreset ? " ★" : ""
+                                Button {
+                                    viewModel.selectMapCamera(cam.id)
+                                } label: {
+                                    Text("\(cam.label)\(virtSuffix)\(presetSuffix)")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? Color.teal.opacity(0.24) : Color.secondary.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                if let camErr = viewModel.mapCamError, !camErr.isEmpty {
+                    Text(camErr)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(10)
+            .background(Color.secondary.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
 
             if viewModel.calibratingMapCam {
                 MapCamCalibrationView(viewModel: viewModel)

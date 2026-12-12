@@ -36,6 +36,8 @@ final class TableTalkViewModel: ObservableObject {
     @Published private(set) var voipState = VoipMeshUiState()
     @Published private(set) var videoFrames: [String: CGImage] = [:]
     @Published private(set) var availableCameras: [CameraDeviceOption] = []
+    @Published private(set) var localMapCamActive: Bool = false
+    @Published var mapCamError: String? = nil
     @Published private(set) var mapCamPresets: [String: MapCamCalibrationConfig] = MapCamPresetStore.loadPresets()
     @Published var mapCamConfig: MapCamCalibrationConfig = MapCamPresetStore.loadPresets().values.first ?? MapCamCalibrationConfig()
     @Published var calibratingMapCam: Bool = false
@@ -152,6 +154,17 @@ final class TableTalkViewModel: ObservableObject {
                 rtcEngine?.setLocalCameraRunning(false)
             }
         }
+        rtcEngine.onMapCameraStateChanged = { [weak self] active, errMsg in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.localMapCamActive = active
+                if let errMsg, !errMsg.isEmpty {
+                    self.mapCamError = errMsg
+                } else if active {
+                    self.mapCamError = nil
+                }
+            }
+        }
 
         coordinator.$state
             .receive(on: DispatchQueue.main)
@@ -173,6 +186,12 @@ final class TableTalkViewModel: ObservableObject {
                 guard let self else { return }
                 self.voipCoordinator.setMapSyncActive(tableState.room != nil)
                 self.syncMapRoomContext()
+                if tableState.room != nil &&
+                    self.localMapCamActive &&
+                    self.voipState.localRole != .mapCam &&
+                    !self.voipState.mapCamStreaming {
+                    self.voipCoordinator.setMapCamSharing(true, targetFps: self.mapCamConfig.targetFps)
+                }
                 self.objectWillChange.send()
             }
             .store(in: &cancellables)
@@ -206,7 +225,13 @@ final class TableTalkViewModel: ObservableObject {
         refreshMacDevices()
         #endif
         startTelemetryTimer()
-        refreshMapCamDevices()
+        let rtcForScan = self.appleWebRtcEngine
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let cams = rtcForScan.availableCameras()
+            Task { @MainActor [weak self] in
+                self?.applyScannedMapCameras(cams)
+            }
+        }
     }
 
     #if os(macOS)
@@ -524,21 +549,25 @@ final class TableTalkViewModel: ObservableObject {
             toggleMapCamRole()
             return
         }
-        let next = !voipState.mapCamStreaming
-        if next {
+        let currentlyActive = localMapCamActive || voipState.mapCamStreaming
+        if !currentlyActive {
             withCameraPermission { [weak self] in
                 guard let self else { return }
                 self.refreshMapCamDevices()
                 self.appleWebRtcEngine.updateMapCamConfig(self.mapCamConfig)
                 self.appleWebRtcEngine.setMapCameraRunning(true)
-                self.voipCoordinator.setMapCamSharing(true, targetFps: self.mapCamConfig.targetFps)
-                self.mapCanvasState.backgroundMode = .cameraFeed
+                self.mapSyncChannel.setBackgroundMode(.cameraFeed)
+                self.showQuickMapSetup = false
+                if self.sharedTableClient.uiState.room != nil {
+                    self.voipCoordinator.setMapCamSharing(true, targetFps: self.mapCamConfig.targetFps)
+                }
             }
         } else {
-            voipCoordinator.setMapCamSharing(false, targetFps: mapCamConfig.targetFps)
-            if !calibratingMapCam {
-                appleWebRtcEngine.setMapCameraRunning(false)
+            if sharedTableClient.uiState.room != nil {
+                voipCoordinator.setMapCamSharing(false, targetFps: mapCamConfig.targetFps)
             }
+            calibratingMapCam = false
+            appleWebRtcEngine.setMapCameraRunning(false)
         }
     }
 
@@ -561,6 +590,13 @@ final class TableTalkViewModel: ObservableObject {
 
     func setMapBackgroundMode(_ mode: MapBackgroundMode) {
         mapSyncChannel.setBackgroundMode(mode)
+        if mode == .cameraFeed &&
+            !localMapCamActive &&
+            !voipState.mapCamStreaming &&
+            voipState.localRole != .mapCam &&
+            videoFrames["map"] == nil {
+            toggleMapCamSharing()
+        }
     }
 
     func updateGridSpec(_ spec: GridSpec) {
@@ -780,14 +816,27 @@ final class TableTalkViewModel: ObservableObject {
         return CGColor(colorSpace: space, components: [r, g, b, a]) ?? CGColor(gray: 0, alpha: a)
     }
 
-    private func refreshMapCamDevices() {
+    func refreshMapCamDevices() {
         let cams = appleWebRtcEngine.availableCameras()
+        applyScannedMapCameras(cams)
+    }
+
+    private func applyScannedMapCameras(_ cams: [CameraDeviceOption]) {
         availableCameras = cams
-        let validCurrent = cams.contains { $0.id == mapCamConfig.cameraId }
-        if !validCurrent, let preferred = cams.first(where: { $0.isBackFacing }) ?? cams.first {
-            let resolved = mapCamPresets[preferred.id] ?? {
+        let preferBack: Bool
+        #if os(iOS)
+        preferBack = true
+        #else
+        preferBack = false
+        #endif
+        if let pickedId = CameraDeviceRanker.pickPreferredCameraId(
+            cams,
+            currentCameraId: mapCamConfig.cameraId,
+            preferBackFacing: preferBack
+        ), pickedId != mapCamConfig.cameraId {
+            let resolved = mapCamPresets[pickedId] ?? {
                 var c = mapCamConfig
-                c.cameraId = preferred.id
+                c.cameraId = pickedId
                 return c
             }()
             mapCamConfig = resolved

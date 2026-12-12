@@ -117,6 +117,8 @@ fun main() {
             val voipState by vm.voipState.collectAsState()
             val videoFrames by vm.videoFrames.collectAsState()
             val availableCameras by vm.availableCameras.collectAsState()
+            val localMapCamActive by vm.localMapCamActive.collectAsState()
+            val mapCamError by vm.mapCamError.collectAsState()
             val mapCamConfig by vm.mapCamConfig.collectAsState()
             val mapCamPresets by vm.mapCamPresets.collectAsState()
             val calibratingMapCam by vm.calibratingMapCam.collectAsState()
@@ -203,7 +205,7 @@ fun main() {
                         }
                     },
                     state = windowState,
-                    title = "TableTalk v1.3.3 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
+                    title = "TableTalk v1.3.4 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
                     icon = TableTalkTrayIcon,
                     onPreviewKeyEvent = { event ->
                         val primaryMod = event.isCtrlPressed || event.isMetaPressed
@@ -322,6 +324,9 @@ fun main() {
                             videoFrames = videoFrames,
                             onToggleLocalCamera = vm::toggleLocalCamera,
                             availableCameras = availableCameras,
+                            localMapCamActive = localMapCamActive,
+                            mapCamError = mapCamError,
+                            onRefreshMapCameras = vm::refreshMapCamDevices,
                             mapCamConfig = mapCamConfig,
                             mapCamPresets = mapCamPresets,
                             calibratingMapCam = calibratingMapCam,
@@ -467,8 +472,8 @@ fun main() {
                             restoredZoomCrop = restoredZoomCrop,
                             restoredZoomCropSeq = restoredZoomCropSeq,
                             platformCapabilities = platformCaps,
-                            appVersionName = "1.3.3",
-                            appVersionCode = 17,
+                            appVersionName = "1.3.4",
+                            appVersionCode = 18,
                             audioInspectorTitle = platformCaps.audioInspectorTitle,
                             audioInspectorSubtitle = platformCaps.audioInspectorSubtitle,
                             platformHardwareCard = {

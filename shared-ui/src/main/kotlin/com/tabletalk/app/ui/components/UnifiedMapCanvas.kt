@@ -41,11 +41,15 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -156,6 +160,10 @@ fun UnifiedMapCanvas(
     allowPlayersToDraw: Boolean = false,
     spaceHoldToPoint: Boolean = false,
     expandedCanvas: Boolean = false,
+    mapCamRunning: Boolean = false,
+    mapCamError: String? = null,
+    onLaunchMapCamera: () -> Unit = {},
+    onRefreshCameras: () -> Unit = {},
     actions: MapCanvasActions = MapCanvasActions(),
     modifier: Modifier = Modifier,
 ) {
@@ -1140,14 +1148,54 @@ fun UnifiedMapCanvas(
                 }
 
                 if (canvasState.backgroundMode == MapBackgroundMode.CAMERA_FEED && cameraBitmap == null) {
-                    Text(
-                        text = "Waiting for overhead map feed — or switch to Quick Map to draw on a Square/Hex grid",
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 11.sp,
+                    Column(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(20.dp),
-                    )
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = mapCamError ?: if (mapCamRunning) {
+                                "Starting overhead Map Camera…"
+                            } else {
+                                "Map Camera Feed Off"
+                            },
+                            color = if (mapCamError != null) Color(0xFFFCA5A5) else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (mapCamRunning) {
+                                "Waiting for first video frame — pick a different camera or tap Refresh."
+                            } else {
+                                "Start your Map Camera to view your tabletop and calibrate keystone corners."
+                            },
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                        )
+                        Button(
+                            onClick = if (mapCamRunning) onRefreshCameras else onLaunchMapCamera,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentBlue,
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (mapCamRunning) Icons.Rounded.Refresh else Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (mapCamRunning) "Refresh Cameras" else "Launch Map Camera",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
 
                 if (spaceHoldToPoint) {

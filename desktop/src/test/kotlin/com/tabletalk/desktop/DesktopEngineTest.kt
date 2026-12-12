@@ -3,6 +3,7 @@ package com.tabletalk.desktop
 import com.tabletalk.app.model.BufferProfile
 import com.tabletalk.app.model.CaptureSource
 import com.tabletalk.app.model.DspSettings
+import com.tabletalk.app.model.MapBackgroundMode
 import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.PlatformTarget
 import com.tabletalk.app.model.ProcessingMode
@@ -188,6 +189,29 @@ class DesktopEngineTest {
             assertFalse(snap.running)
         } finally {
             DesktopNativeBridge.destroyDriver(handle)
+        }
+    }
+
+    @Test
+    fun desktopViewModel_offlineMapCameraLaunchSwitchesToCameraFeedWithoutQuickMapOrRoom() {
+        val node = "com/tabletalk/desktop/mapcam_test_${System.nanoTime()}"
+        val vm = DesktopViewModel(prefs = DesktopPreferences(node))
+        try {
+            vm.refreshMapCamDevices()
+            assertEquals(MapBackgroundMode.WHITEBOARD_GRID, vm.mapCanvasState.value.backgroundMode)
+            assertFalse(vm.mapCanvasState.value.quickMapInitialized)
+
+            vm.toggleMapCamSharing()
+            assertEquals(
+                "Offline toggleMapCamSharing must switch battlemap to CAMERA_FEED immediately",
+                MapBackgroundMode.CAMERA_FEED,
+                vm.mapCanvasState.value.backgroundMode,
+            )
+
+            vm.toggleMapCamSharing()
+            assertFalse(vm.localMapCamActive.value)
+        } finally {
+            vm.dispose()
         }
     }
 }

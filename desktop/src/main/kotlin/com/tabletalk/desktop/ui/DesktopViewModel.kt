@@ -45,6 +45,7 @@ import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.app.vision.ArgbDocumentWarper
 import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.CameraDeviceRanker
 import com.tabletalk.app.vision.DocumentEnhanceMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.desktop.audio.AudioEndpointEntry
@@ -162,6 +163,9 @@ class DesktopViewModel(
     private val _availableCameras = MutableStateFlow<List<CameraDeviceOption>>(emptyList())
     val availableCameras: StateFlow<List<CameraDeviceOption>> = _availableCameras.asStateFlow()
 
+    val localMapCamActive: StateFlow<Boolean> = desktopWebRtcEngine.mapCameraRunning
+    val mapCamError: StateFlow<String?> = desktopWebRtcEngine.cameraError
+
     private val _mapCamPresets = MutableStateFlow(prefs.loadMapCamPresets())
     val mapCamPresets: StateFlow<Map<String, MapCamCalibrationConfig>> = _mapCamPresets.asStateFlow()
 
@@ -229,7 +233,17 @@ class DesktopViewModel(
                     allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
                 )
                 voipCoordinator.setMapSyncActive(tableState.room != null)
+                if (tableState.room != null &&
+                    localMapCamActive.value &&
+                    voip.localRole != PeerRole.MAP_CAM &&
+                    !voip.mapCamStreaming
+                ) {
+                    voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+                }
             }
+        }
+        scope.launch(Dispatchers.IO) {
+            refreshMapCamDevices()
         }
         scope.launch {
             voipState.collect { voip ->
@@ -566,18 +580,22 @@ class DesktopViewModel(
             toggleMapCamRole()
             return
         }
-        val next = !voipState.value.mapCamStreaming
-        if (next) {
+        val currentlyActive = localMapCamActive.value || voipState.value.mapCamStreaming
+        if (!currentlyActive) {
             refreshMapCamDevices()
             desktopWebRtcEngine.updateMapCamConfig(_mapCamConfig.value)
             desktopWebRtcEngine.setMapCameraRunning(true)
-            voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
             mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
-        } else {
-            voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
-            if (!_calibratingMapCam.value) {
-                desktopWebRtcEngine.setMapCameraRunning(false)
+            _showQuickMapSetup.value = false
+            if (sharedTable.value.room != null) {
+                voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
             }
+        } else {
+            if (sharedTable.value.room != null) {
+                voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
+            }
+            _calibratingMapCam.value = false
+            desktopWebRtcEngine.setMapCameraRunning(false)
         }
     }
 
@@ -592,6 +610,14 @@ class DesktopViewModel(
 
     fun setMapBackgroundMode(mode: MapBackgroundMode) {
         mapSyncChannel.setBackgroundMode(mode)
+        if (mode == MapBackgroundMode.CAMERA_FEED &&
+            !localMapCamActive.value &&
+            !voipState.value.mapCamStreaming &&
+            voipState.value.localRole != PeerRole.MAP_CAM &&
+            !videoFrames.value.containsKey("map")
+        ) {
+            toggleMapCamSharing()
+        }
     }
 
     fun updateGridSpec(spec: GridSpec) {
@@ -673,15 +699,18 @@ class DesktopViewModel(
         }
     }
 
-    private fun refreshMapCamDevices() {
+    fun refreshMapCamDevices() {
         val cams = desktopWebRtcEngine.availableCameras()
         _availableCameras.value = cams
         val current = _mapCamConfig.value
-        val validCurrent = cams.any { it.id == current.cameraId }
-        if (!validCurrent && cams.isNotEmpty()) {
-            val preferred = cams.first()
-            val saved = _mapCamPresets.value[preferred.id]
-            val resolved = saved ?: current.copy(cameraId = preferred.id)
+        val pickedId = CameraDeviceRanker.pickPreferredCameraId(
+            cameras = cams,
+            currentCameraId = current.cameraId,
+            preferBackFacing = false,
+        )
+        if (pickedId != null && pickedId != current.cameraId) {
+            val saved = _mapCamPresets.value[pickedId]
+            val resolved = saved ?: current.copy(cameraId = pickedId)
             _mapCamConfig.value = resolved
             desktopWebRtcEngine.updateMapCamConfig(resolved)
         } else {

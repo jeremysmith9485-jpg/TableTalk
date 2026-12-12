@@ -21,6 +21,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
     var onPeerAudioLevel: ((String, Float) -> Void)?
     var onVideoFrame: ((String, CGImage?) -> Void)?
     var onNetworkQualitySample: ((NetworkQualitySample) -> Void)?
+    var onMapCameraStateChanged: ((Bool, String?) -> Void)?
 
     #if os(iOS)
     private let audioDevice: TableTalkRtcAudioDevice
@@ -131,11 +132,21 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
 
     func availableCameras() -> [CameraDeviceOption] {
         #if os(iOS)
-        let deviceTypes: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .builtInUltraWideCamera]
+        var deviceTypes: [AVCaptureDevice.DeviceType] = [
+            .builtInWideAngleCamera,
+            .builtInUltraWideCamera,
+            .builtInTelephotoCamera
+        ]
+        if #available(iOS 17.0, *) {
+            deviceTypes.append(.external)
+        }
         #else
         var deviceTypes: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
         if #available(macOS 14.0, *) {
             deviceTypes.append(.external)
+            deviceTypes.append(.continuityCamera)
+        } else {
+            deviceTypes.append(.externalUnknown)
         }
         #endif
         let discovery = AVCaptureDevice.DiscoverySession(
@@ -143,10 +154,40 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
             mediaType: .video,
             position: .unspecified
         )
-        return discovery.devices.map { dev in
+        let raw: [CameraDeviceOption] = discovery.devices.map { dev in
             let isBack: Bool = (dev.position == .back)
-            return CameraDeviceOption(id: dev.uniqueID, label: dev.localizedName, isBackFacing: isBack)
+            var isExt: Bool = false
+            #if os(iOS)
+            if #available(iOS 17.0, *), dev.deviceType == .external {
+                isExt = true
+            }
+            #else
+            if #available(macOS 14.0, *) {
+                if dev.deviceType == .external || dev.deviceType == .continuityCamera {
+                    isExt = true
+                }
+            } else if dev.deviceType == .externalUnknown {
+                isExt = true
+            }
+            #endif
+            let isVirt = CameraDeviceRanker.isLikelyVirtualCamera(label: dev.localizedName, id: dev.uniqueID)
+            if !isVirt && !isExt {
+                isExt = CameraDeviceRanker.isLikelyUsbOrExternal(label: dev.localizedName, id: dev.uniqueID)
+            }
+            return CameraDeviceOption(
+                id: dev.uniqueID,
+                label: dev.localizedName,
+                isBackFacing: isBack,
+                isExternal: isExt,
+                isVirtual: isVirt,
+                capabilityCount: dev.formats.count
+            )
         }
+        #if os(iOS)
+        return CameraDeviceRanker.rankForMapCam(raw, preferBackFacing: true)
+        #else
+        return CameraDeviceRanker.rankForMapCam(raw, preferBackFacing: false)
+        #endif
     }
 
     func updateMapCamConfig(_ config: MapCamCalibrationConfig) {
@@ -274,20 +315,36 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         cameraLock.lock()
         if mapCameraRunning {
             cameraLock.unlock()
+            onMapCameraStateChanged?(true, nil)
             return
         }
         let cfg = mapConfig
         cameraLock.unlock()
 
+        let preferredId = CameraDeviceRanker.pickPreferredCameraId(
+            availableCameras(),
+            currentCameraId: cfg.cameraId,
+            preferBackFacing: {
+                #if os(iOS)
+                return true
+                #else
+                return false
+                #endif
+            }()
+        )
+
         #if os(iOS)
-        let device = AVCaptureDevice(uniqueID: cfg.cameraId)
+        let device = (preferredId.flatMap { AVCaptureDevice(uniqueID: $0) })
+            ?? AVCaptureDevice(uniqueID: cfg.cameraId)
             ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
             ?? AVCaptureDevice.default(for: .video)
         #else
-        let device = AVCaptureDevice(uniqueID: cfg.cameraId)
+        let device = (preferredId.flatMap { AVCaptureDevice(uniqueID: $0) })
+            ?? AVCaptureDevice(uniqueID: cfg.cameraId)
             ?? AVCaptureDevice.default(for: .video)
         #endif
         guard let device, let input = try? AVCaptureDeviceInput(device: device) else {
+            onMapCameraStateChanged?(false, "No selectable camera found. Check camera permissions or plug in a webcam.")
             return
         }
 
@@ -302,6 +359,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         }
         guard session.canAddInput(input) else {
             session.commitConfiguration()
+            onMapCameraStateChanged?(false, "Unable to attach camera input (\(device.localizedName)).")
             return
         }
         session.addInput(input)
@@ -314,6 +372,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         output.setSampleBufferDelegate(self, queue: mapCameraQueue)
         guard session.canAddOutput(output) else {
             session.commitConfiguration()
+            onMapCameraStateChanged?(false, "Unable to attach video output for \(device.localizedName).")
             return
         }
         session.addOutput(output)
@@ -329,6 +388,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         cameraLock.unlock()
 
         session.startRunning()
+        onMapCameraStateChanged?(true, nil)
     }
 
     private func stopMapCameraLocked() {
@@ -346,6 +406,7 @@ final class AppleWebRtcEngine: NSObject, RtcPeerEngineFactory, AVCaptureVideoDat
         session?.stopRunning()
         onVideoFrame?("map_raw", nil)
         onVideoFrame?("map_local", nil)
+        onMapCameraStateChanged?(false, nil)
     }
 
     private func applyMapDeviceControlsLocked(_ device: AVCaptureDevice, config: MapCamCalibrationConfig) {

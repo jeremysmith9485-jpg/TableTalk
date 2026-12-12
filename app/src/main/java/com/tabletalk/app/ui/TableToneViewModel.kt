@@ -61,6 +61,7 @@ import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.service.TableToneAudioService
 import com.tabletalk.app.vision.ArgbDocumentWarper
 import com.tabletalk.app.vision.CameraDeviceOption
+import com.tabletalk.app.vision.CameraDeviceRanker
 import com.tabletalk.app.vision.DocumentEnhanceMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +101,12 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _availableCameras = MutableStateFlow<List<CameraDeviceOption>>(emptyList())
     val availableCameras: StateFlow<List<CameraDeviceOption>> = _availableCameras.asStateFlow()
+
+    private val _localMapCamActive = MutableStateFlow(false)
+    val localMapCamActive: StateFlow<Boolean> = _localMapCamActive.asStateFlow()
+
+    private val _mapCamError = MutableStateFlow<String?>(null)
+    val mapCamError: StateFlow<String?> = _mapCamError.asStateFlow()
 
     private val _mapCamPresets = MutableStateFlow(prefs.loadMapCamPresets())
     val mapCamPresets: StateFlow<Map<String, MapCamCalibrationConfig>> = _mapCamPresets.asStateFlow()
@@ -179,6 +186,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private var sharedTableJob: Job? = null
     private var voipJob: Job? = null
     private var videoFramesJob: Job? = null
+    private var mapCamStateJob: Job? = null
+    private var mapCamErrorJob: Job? = null
     private var pendingStartAfterBind = false
     private var pendingJoinVoipAfterBind = false
     private var preKaraokeSnapshot: DspSettings? = null
@@ -211,6 +220,13 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     svc.voipCoordinator.setMapSyncActive(tableState.room != null)
                     val voipOn = _settings.value.voipActive || _voipState.value.inVoiceCall
                     val isMapCam = _voipState.value.localRole == PeerRole.MAP_CAM
+                    if (tableState.room != null &&
+                        _localMapCamActive.value &&
+                        !isMapCam &&
+                        !_voipState.value.mapCamStreaming
+                    ) {
+                        svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+                    }
                     if (tableState.room != null && !tableState.isHost && !voipOn && !isMapCam) {
                         if (_settings.value.captureSource != CaptureSource.REMOTE_TABLE) {
                             updateSettings(_settings.value.copy(captureSource = CaptureSource.REMOTE_TABLE))
@@ -248,6 +264,16 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             videoFramesJob?.cancel()
             videoFramesJob = viewModelScope.launch {
                 svc.webRtcEngine.videoFrames.collect { _videoFrames.value = it }
+            }
+
+            mapCamStateJob?.cancel()
+            mapCamStateJob = viewModelScope.launch {
+                svc.webRtcEngine.mapCameraRunning.collect { _localMapCamActive.value = it }
+            }
+
+            mapCamErrorJob?.cancel()
+            mapCamErrorJob = viewModelScope.launch {
+                svc.webRtcEngine.cameraError.collect { _mapCamError.value = it }
             }
 
             if (pendingStartAfterBind) {
@@ -630,18 +656,22 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             toggleMapCamRole()
             return
         }
-        val next = !_voipState.value.mapCamStreaming
-        if (next) {
+        val currentlyActive = _localMapCamActive.value || _voipState.value.mapCamStreaming
+        if (!currentlyActive) {
             syncCameraListAndPreset(svc)
             svc.webRtcEngine.updateMapCamConfig(_mapCamConfig.value)
             svc.webRtcEngine.setMapCameraRunning(true)
-            svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
             mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
-        } else {
-            svc.voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
-            if (!_calibratingMapCam.value) {
-                svc.webRtcEngine.setMapCameraRunning(false)
+            _showQuickMapSetup.value = false
+            if (_sharedTable.value.room != null) {
+                svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
             }
+        } else {
+            if (_sharedTable.value.room != null) {
+                svc.voipCoordinator.setMapCamSharing(false, _mapCamConfig.value.targetFps)
+            }
+            _calibratingMapCam.value = false
+            svc.webRtcEngine.setMapCameraRunning(false)
         }
     }
 
@@ -656,6 +686,14 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setMapBackgroundMode(mode: MapBackgroundMode) {
         mapSyncChannel.setBackgroundMode(mode)
+        if (mode == MapBackgroundMode.CAMERA_FEED &&
+            !_localMapCamActive.value &&
+            !_voipState.value.mapCamStreaming &&
+            _voipState.value.localRole != PeerRole.MAP_CAM &&
+            !_videoFrames.value.containsKey("map")
+        ) {
+            toggleMapCamSharing()
+        }
     }
 
     fun updateGridSpec(spec: GridSpec) {
@@ -817,15 +855,22 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun refreshMapCamDevices() {
+        boundService?.let { syncCameraListAndPreset(it) }
+    }
+
     private fun syncCameraListAndPreset(svc: TableToneAudioService) {
         val cams = svc.webRtcEngine.availableCameras()
         _availableCameras.value = cams
         val current = _mapCamConfig.value
-        val validCurrent = cams.any { it.id == current.cameraId }
-        if (!validCurrent && cams.isNotEmpty()) {
-            val preferred = cams.firstOrNull { it.isBackFacing } ?: cams.first()
-            val saved = _mapCamPresets.value[preferred.id]
-            val resolved = saved ?: current.copy(cameraId = preferred.id)
+        val pickedId = CameraDeviceRanker.pickPreferredCameraId(
+            cameras = cams,
+            currentCameraId = current.cameraId,
+            preferBackFacing = true,
+        )
+        if (pickedId != null && pickedId != current.cameraId) {
+            val saved = _mapCamPresets.value[pickedId]
+            val resolved = saved ?: current.copy(cameraId = pickedId)
             _mapCamConfig.value = resolved
             svc.webRtcEngine.updateMapCamConfig(resolved)
         } else {

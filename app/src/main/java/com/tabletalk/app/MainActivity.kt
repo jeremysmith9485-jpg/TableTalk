@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
             val voipState by vm.voipState.collectAsState()
             val videoFrames by vm.videoFrames.collectAsState()
             val availableCameras by vm.availableCameras.collectAsState()
+            val localMapCamActive by vm.localMapCamActive.collectAsState()
+            val mapCamError by vm.mapCamError.collectAsState()
             val mapCamConfig by vm.mapCamConfig.collectAsState()
             val mapCamPresets by vm.mapCamPresets.collectAsState()
             val calibratingMapCam by vm.calibratingMapCam.collectAsState()
@@ -262,6 +264,9 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     availableCameras = availableCameras,
+                    localMapCamActive = localMapCamActive,
+                    mapCamError = mapCamError,
+                    onRefreshMapCameras = vm::refreshMapCamDevices,
                     mapCamConfig = mapCamConfig,
                     mapCamPresets = mapCamPresets,
                     calibratingMapCam = calibratingMapCam,
@@ -273,7 +278,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onToggleMapCamSharing = {
-                        if (voipState.mapCamStreaming) {
+                        if (localMapCamActive || voipState.mapCamStreaming) {
                             vm.toggleMapCamSharing()
                         } else {
                             runWithPermissions(needsMic = false, needsCamera = true) { vm.toggleMapCamSharing() }
@@ -286,7 +291,13 @@ class MainActivity : ComponentActivity() {
                     showQuickMapSetup = showQuickMapSetup,
                     onSetShowQuickMapSetup = vm::setShowQuickMapSetup,
                     onApplyQuickMap = vm::applyQuickMap,
-                    onSelectMapBackgroundMode = vm::setMapBackgroundMode,
+                    onSelectMapBackgroundMode = { mode ->
+                        if (mode.name == "CAMERA_FEED" && !localMapCamActive && !voipState.mapCamStreaming && !videoFrames.containsKey("map")) {
+                            runWithPermissions(needsMic = false, needsCamera = true) { vm.setMapBackgroundMode(mode) }
+                        } else {
+                            vm.setMapBackgroundMode(mode)
+                        }
+                    },
                     onSelectMapCell = vm::selectMapCell,
                     mapCanvasActions = MapCanvasActions(
                         onSelectTool = vm::selectMapTool,
