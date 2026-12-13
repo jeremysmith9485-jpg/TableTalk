@@ -210,8 +210,8 @@ fun TableToneApp(
     restoredZoomCrop: SavedZoomCrop? = null,
     restoredZoomCropSeq: Int = 0,
     platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
-    appVersionName: String = "1.3.5",
-    appVersionCode: Int = 19,
+    appVersionName: String = "1.3.6",
+    appVersionCode: Int = 20,
     audioInspectorTitle: String = platformCapabilities.audioInspectorTitle,
     audioInspectorSubtitle: String = platformCapabilities.audioInspectorSubtitle,
     onShareInvite: ((String, String) -> Unit)? = null,
@@ -308,12 +308,20 @@ fun TableToneApp(
                             }
                         },
                         actions = {
-                            if (!spec.compactHeaderActions && voipState.inVoiceCall) {
+                            val activeRoom = sharedTable.room
+                            if (!spec.compactHeaderActions && activeRoom != null) {
                                 Surface(
                                     onClick = { selectWorkspace(TableWorkspace.CALL_AND_MAP) },
                                     shape = RoundedCornerShape(999.dp),
-                                    color = palette.emeraldBg,
-                                    border = BorderStroke(1.dp, palette.emeraldText.copy(alpha = 0.45f)),
+                                    color = if (voipState.inVoiceCall) palette.emeraldBg else palette.accentBlueTint,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (voipState.inVoiceCall) {
+                                            palette.emeraldText.copy(alpha = 0.45f)
+                                        } else {
+                                            palette.accentBlue.copy(alpha = 0.35f)
+                                        },
+                                    ),
                                     modifier = Modifier.padding(end = 4.dp),
                                 ) {
                                     Row(
@@ -325,13 +333,17 @@ fun TableToneApp(
                                             modifier = Modifier
                                                 .size(7.dp)
                                                 .clip(CircleShape)
-                                                .background(palette.emeraldText),
+                                                .background(if (voipState.inVoiceCall) palette.emeraldText else palette.accentBlue),
                                         )
                                         Text(
-                                            text = "In Call",
+                                            text = if (voipState.inVoiceCall) {
+                                                "In Call · ${activeRoom.roomCode}"
+                                            } else {
+                                                "Room ${activeRoom.roomCode}"
+                                            },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = palette.emeraldText,
+                                            color = if (voipState.inVoiceCall) palette.emeraldText else palette.accentBlue,
                                             maxLines = 1,
                                         )
                                     }
@@ -408,10 +420,10 @@ fun TableToneApp(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = when {
-                                        telemetry.isRunning -> "Stop"
-                                        isRemoteListener -> if (spec.compactHeaderActions) "Listen" else "Listen to Table"
+                                        telemetry.isRunning -> if (spec.compactHeaderActions) "Stop" else "Stop Audio"
+                                        isRemoteListener -> "Listen"
                                         spec.compactHeaderActions -> "Start"
-                                        else -> "Start Amplifier"
+                                        else -> "Start Audio"
                                     },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -671,6 +683,10 @@ fun TableToneApp(
                                             onToggleMapCamRole = onToggleMapCamRole,
                                             onToggleLocalCamera = onToggleLocalCamera,
                                             onHostTable = onHostTable,
+                                            onJoinTable = onJoinTable,
+                                            onLeaveTable = onLeaveTable,
+                                            onJoinAsDedicatedMapCam = onJoinAsDedicatedMapCam,
+                                            onShareInvite = onShareInvite,
                                             onOpenSetup = { selectWorkspace(TableWorkspace.SETUP) },
                                             onOpenQuickMap = { onSetShowQuickMapSetup(true) },
                                             onLaunchMapCamera = onToggleMapCamSharing,
@@ -743,6 +759,10 @@ fun TableToneApp(
                                         onToggleMapCamRole = onToggleMapCamRole,
                                         onToggleLocalCamera = onToggleLocalCamera,
                                         onHostTable = onHostTable,
+                                        onJoinTable = onJoinTable,
+                                        onLeaveTable = onLeaveTable,
+                                        onJoinAsDedicatedMapCam = onJoinAsDedicatedMapCam,
+                                        onShareInvite = onShareInvite,
                                         onOpenSetup = { selectWorkspace(TableWorkspace.SETUP) },
                                         onOpenQuickMap = { onSetShowQuickMapSetup(true) },
                                         onLaunchMapCamera = onToggleMapCamSharing,

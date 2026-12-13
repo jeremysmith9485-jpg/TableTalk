@@ -789,11 +789,12 @@ class DesktopWebRtcEngine(
             }
 
             override fun onTrack(transceiver: RTCRtpTransceiver) {
-                attachRemoteTrack(transceiver.receiver?.track)
+                attachRemoteTrack(transceiver.receiver?.track, emptyList())
             }
 
             override fun onAddTrack(receiver: RTCRtpReceiver, mediaStreams: Array<out MediaStream>?) {
-                attachRemoteTrack(receiver.track)
+                val streamIds = mediaStreams?.mapNotNull { it?.id() }.orEmpty()
+                attachRemoteTrack(receiver.track, streamIds)
             }
 
             override fun onDataChannel(dataChannel: RTCDataChannel) {
@@ -946,8 +947,8 @@ class DesktopWebRtcEngine(
                     enc.active = videoOn
                     enc.bitratePriority = 0.5
                     enc.networkPriority = RTCPriorityType.LOW
-                    enc.maxBitrate = if (videoOn) tier.maxBitrateBps else 0
-                    enc.maxFramerate = if (videoOn) tier.maxFps.toDouble() else 0.0
+                    enc.maxBitrate = tier.maxBitrateBps.coerceAtLeast(64_000)
+                    enc.maxFramerate = tier.maxFps.coerceAtLeast(10).toDouble()
                     enc.scaleResolutionDownBy = tier.scaleDownBy
                 }
                 sender.parameters = params
@@ -958,14 +959,15 @@ class DesktopWebRtcEngine(
             if (closed.get()) return
             runCatching { localMapVideoTrack?.setEnabled(active) }
             val sender = mapVideoSender ?: return
+            val clampedFps = maxFps.coerceIn(15, 24)
             runCatching {
                 val params = sender.parameters
                 for (enc in params.encodings) {
                     enc.active = active
                     enc.bitratePriority = 1.5
                     enc.networkPriority = RTCPriorityType.MEDIUM
-                    enc.maxBitrate = if (active) maxBitrateBps else 0
-                    enc.maxFramerate = if (active) maxFps.coerceIn(15, 24).toDouble() else 0.0
+                    enc.maxBitrate = maxBitrateBps.coerceAtLeast(150_000)
+                    enc.maxFramerate = clampedFps.toDouble()
                     enc.scaleResolutionDownBy = 1.0
                 }
                 sender.parameters = params
@@ -1052,10 +1054,7 @@ class DesktopWebRtcEngine(
                 remoteMapVideoTrack = null
                 remoteMapVideoSink = null
             }
-            if (remoteMapVideoTrack == null) {
-                // Handled inside synchronize; remove key outside lock.
-            }
-            removeVideoFrame("map")
+            removeVideoFrame("map:$peerId")
             runCatching { ephemeralChannel?.unregisterObserver(); ephemeralChannel?.close(); ephemeralChannel?.dispose() }
             runCatching { stateChannel?.unregisterObserver(); stateChannel?.close(); stateChannel?.dispose() }
             ephemeralChannel = null
@@ -1131,7 +1130,7 @@ class DesktopWebRtcEngine(
             statsFuture = null
         }
 
-        private fun attachRemoteTrack(track: MediaStreamTrack?) {
+        private fun attachRemoteTrack(track: MediaStreamTrack?, streamIds: List<String> = emptyList()) {
             if (track is AudioTrack) {
                 synchronized(remoteTrackLock) {
                     if (closed.get() || remoteAudioTrack === track) return
@@ -1163,10 +1162,20 @@ class DesktopWebRtcEngine(
                     }
                 }
             } else if (track is VideoTrack) {
-                val isMapTrack = track.id.orEmpty().startsWith("tabletalk-map-")
-                if (isMapTrack) {
-                    synchronized(remoteTrackLock) {
-                        if (closed.get() || remoteMapVideoTrack === track) return
+                synchronized(remoteTrackLock) {
+                    if (closed.get()) return
+                    val trackId = track.id.orEmpty()
+                    val isMapTrack = streamIds.contains("tabletalk-map") ||
+                        trackId.startsWith("tabletalk-map-") ||
+                        (remoteVideoTrack != null && remoteVideoTrack !== track && !streamIds.contains("tabletalk-voip"))
+                    if (isMapTrack) {
+                        if (remoteMapVideoTrack === track) return
+                        if (remoteVideoTrack === track) {
+                            remoteVideoSink?.let { prevSink -> runCatching { track.removeSink(prevSink) } }
+                            remoteVideoTrack = null
+                            remoteVideoSink = null
+                            removeVideoFrame(peerId)
+                        }
                         val prevTrack = remoteMapVideoTrack
                         val prevSink = remoteMapVideoSink
                         if (prevTrack != null && prevSink != null) {
@@ -1178,7 +1187,7 @@ class DesktopWebRtcEngine(
                             val now = System.currentTimeMillis()
                             if (now - lastFrameMs < 42L) return@VideoTrackSink
                             lastFrameMs = now
-                            publishVideoFrame("map", frame, now, maxW = 960, maxH = 540)
+                            publishVideoFrame("map:$peerId", frame, now, maxW = 960, maxH = 540)
                         }
                         remoteMapVideoTrack = track
                         remoteMapVideoSink = sink
@@ -1186,10 +1195,8 @@ class DesktopWebRtcEngine(
                             track.setEnabled(true)
                             track.addSink(sink)
                         }
-                    }
-                } else {
-                    synchronized(remoteTrackLock) {
-                        if (closed.get() || remoteVideoTrack === track) return
+                    } else {
+                        if (remoteVideoTrack === track || remoteMapVideoTrack === track) return
                         val prevTrack = remoteVideoTrack
                         val prevSink = remoteVideoSink
                         if (prevTrack != null && prevSink != null) {

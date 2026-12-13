@@ -314,11 +314,23 @@ export class SignalingRoomManager {
       if (typeof msg.videoEnabled === "boolean") {
         p.videoEnabled = msg.videoEnabled;
       }
+      if (msg.mapCamSharing === true) {
+        room.mapCamPeerId = clientId;
+        p.videoEnabled = true;
+      }
     } else {
       if (typeof msg.isMuted === "boolean") p.isMuted = msg.isMuted;
       if (typeof msg.voipJoined === "boolean") p.voipJoined = msg.voipJoined;
       if (typeof msg.audioMuted === "boolean") p.audioMuted = msg.audioMuted;
       if (typeof msg.videoEnabled === "boolean") p.videoEnabled = msg.videoEnabled;
+      if (msg.mapCamSharing === true) {
+        room.mapCamPeerId = clientId;
+        p.videoEnabled = true;
+      } else if (msg.mapCamSharing === false) {
+        if (room.mapCamPeerId === clientId) {
+          room.mapCamPeerId = this.findRemainingMapCamId(room);
+        }
+      }
     }
 
     this.broadcastRoomState(room);

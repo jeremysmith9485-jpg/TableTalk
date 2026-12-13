@@ -48,6 +48,7 @@ import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.CameraDeviceRanker
 import com.tabletalk.app.vision.DocumentEnhanceMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.app.vision.MapCamFrameResolver
 import com.tabletalk.desktop.audio.AudioEndpointEntry
 import com.tabletalk.desktop.audio.DesktopAudioConfig
 import com.tabletalk.desktop.audio.DesktopAudioEngine
@@ -209,6 +210,7 @@ class DesktopViewModel(
     private var lastNonKaraokeMode: ProcessingMode =
         if (_settings.value.processingMode == ProcessingMode.KARAOKE) ProcessingMode.LOW_LATENCY
         else _settings.value.processingMode
+    private var lastObservedRemoteMapCamPeerId: String? = null
 
     init {
         engine.sharedTableClient.voipSignalingListener = voipCoordinator
@@ -233,13 +235,7 @@ class DesktopViewModel(
                     allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
                 )
                 voipCoordinator.setMapSyncActive(tableState.room != null)
-                if (tableState.room != null &&
-                    localMapCamActive.value &&
-                    voip.localRole != PeerRole.MAP_CAM &&
-                    !voip.mapCamStreaming
-                ) {
-                    voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
-                }
+                syncSharedMapCamState(tableState, voip)
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -256,11 +252,39 @@ class DesktopViewModel(
                     hostPeerId = tableState.room?.hostId,
                     allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
                 )
-                if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
-                    !mapSyncChannel.state.value.quickMapInitialized
-                ) {
-                    mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
-                }
+                syncSharedMapCamState(tableState, voip)
+            }
+        }
+    }
+
+    private fun syncSharedMapCamState(tableState: SharedTableUiState, voip: VoipMeshUiState) {
+        val room = tableState.room
+        val myId = tableState.myClientId
+        val remoteBroadcaster = room?.mapCamPeerId?.takeIf { it.isNotBlank() && it != myId }
+        if (remoteBroadcaster != null) {
+            if (localMapCamActive.value && voip.localRole != PeerRole.MAP_CAM) {
+                _calibratingMapCam.value = false
+                desktopWebRtcEngine.setMapCameraRunning(false)
+            }
+            if (remoteBroadcaster != lastObservedRemoteMapCamPeerId || !mapSyncChannel.state.value.quickMapInitialized) {
+                mapSyncChannel.showSharedCameraFeedLocally()
+            }
+            lastObservedRemoteMapCamPeerId = remoteBroadcaster
+        } else {
+            lastObservedRemoteMapCamPeerId = null
+            if (room != null &&
+                tableState.isHost &&
+                room.mapCamPeerId == null &&
+                localMapCamActive.value &&
+                voip.localRole != PeerRole.MAP_CAM &&
+                !voip.mapCamStreaming
+            ) {
+                voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+            }
+            if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming) &&
+                !mapSyncChannel.state.value.quickMapInitialized
+            ) {
+                mapSyncChannel.showSharedCameraFeedLocally()
             }
         }
     }
@@ -610,14 +634,6 @@ class DesktopViewModel(
 
     fun setMapBackgroundMode(mode: MapBackgroundMode) {
         mapSyncChannel.setBackgroundMode(mode)
-        if (mode == MapBackgroundMode.CAMERA_FEED &&
-            !localMapCamActive.value &&
-            !voipState.value.mapCamStreaming &&
-            voipState.value.localRole != PeerRole.MAP_CAM &&
-            !videoFrames.value.containsKey("map")
-        ) {
-            toggleMapCamSharing()
-        }
     }
 
     fun updateGridSpec(spec: GridSpec) {
@@ -682,7 +698,15 @@ class DesktopViewModel(
 
     fun exportMapSnapshotPng() {
         val snapshotState = mapSyncChannel.state.value
-        val camSnap = videoFrames.value["map_local"] ?: videoFrames.value["map"]
+        val table = sharedTable.value
+        val camSnap = MapCamFrameResolver.resolve(
+            inRoom = table.room != null,
+            localPeerId = table.myClientId,
+            room = table.room,
+            voipState = voipState.value,
+            localMapCamActive = localMapCamActive.value,
+            videoFrames = videoFrames.value,
+        ).activeFrame
         scope.launch {
             val status = withContext(Dispatchers.IO) {
                 runCatching {

@@ -8,7 +8,7 @@ struct ContentView: View {
     @State private var audioSubPane: AudioSubPane = .amplifier
 
     private var versionLabel: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.5"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.6"
         return "v\(ver)"
     }
 
@@ -229,16 +229,16 @@ struct ContentView: View {
 
             Spacer()
 
-            if viewModel.voipState.inVoiceCall {
+            if let room = viewModel.sharedTableClient.uiState.room {
                 Button {
                     viewModel.activeWorkspace = .callAndMap
                 } label: {
-                    Text("In Call")
+                    Text(viewModel.voipState.inVoiceCall ? "In Call · \(room.roomCode)" : "Room \(room.roomCode)")
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Color.green.opacity(0.18))
-                        .foregroundStyle(.green)
+                        .background(viewModel.voipState.inVoiceCall ? Color.green.opacity(0.18) : Color.teal.opacity(0.15))
+                        .foregroundStyle(viewModel.voipState.inVoiceCall ? Color.green : Color.teal)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -262,7 +262,9 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
 
-            Button(viewModel.telemetry.isRunning ? "Stop" : "Start") {
+            Button(viewModel.telemetry.isRunning
+                   ? "Stop Audio"
+                   : ((viewModel.sharedTableClient.uiState.room != nil && !viewModel.sharedTableClient.uiState.isHost) ? "Listen" : "Start Audio")) {
                 viewModel.toggleListening()
             }
             .buttonStyle(.borderedProminent)

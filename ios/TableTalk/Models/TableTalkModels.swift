@@ -642,7 +642,7 @@ struct SharedTableRoomState {
     let maxVoipPeers: Int
     let voipEnabled: Bool
     var permissions: RoomPermissions
-    let mapCamPeerId: String?
+    var mapCamPeerId: String?
 
     init(
         roomCode: String,

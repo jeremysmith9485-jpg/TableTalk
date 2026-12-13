@@ -5,6 +5,8 @@ struct UnifiedMapCanvasView: View {
     @ObservedObject var viewModel: TableTalkViewModel
     let showKeystoneButton: Bool
     var expandedCanvas: Bool = false
+    var isViewingRemoteMapCam: Bool = false
+    var remoteBroadcasterName: String? = nil
 
     @State private var viewportTransform = MapViewportTransform.fit
     @State private var gestureBaseTransform: MapViewportTransform? = nil
@@ -32,7 +34,15 @@ struct UnifiedMapCanvasView: View {
             ? .pointer
             : MapWhiteboardEngine.effectiveTool(canvas.activeTool, canDraw: canDraw)
 
-        let cameraCg = viewModel.videoFrames["map_local"] ?? viewModel.videoFrames["map"]
+        let resolvedMap = MapCamFrameResolver.resolve(
+            inRoom: inRoom,
+            localPeerId: localPeerId,
+            room: viewModel.sharedTableClient.uiState.room,
+            voipState: viewModel.voipState,
+            localMapCamActive: viewModel.localMapCamActive,
+            videoFrames: viewModel.videoFrames
+        )
+        let cameraCg = resolvedMap.activeFrame
         let camAspect: CGFloat = {
             if let cameraCg, cameraCg.height > 0 {
                 return CGFloat(cameraCg.width) / CGFloat(cameraCg.height)
@@ -286,31 +296,40 @@ struct UnifiedMapCanvasView: View {
                     }
 
                     if canvas.backgroundMode == .cameraFeed && cameraCg == nil {
-                        let mapCamRunning = viewModel.localMapCamActive ||
-                            viewModel.voipState.mapCamStreaming ||
-                            viewModel.voipState.localRole == .mapCam
+                        let mapCamRunning = resolvedMap.isLocalBroadcaster ||
+                            (!inRoom && (viewModel.localMapCamActive || viewModel.voipState.mapCamStreaming || viewModel.voipState.localRole == .mapCam))
+                        let viewingRemote = isViewingRemoteMapCam || resolvedMap.isViewingRemoteBroadcaster
+                        let broadcasterTitle = remoteBroadcasterName ?? resolvedMap.broadcasterName ?? "Room"
                         VStack(spacing: 8) {
-                            Text(viewModel.mapCamError ?? (mapCamRunning ? "Starting overhead Map Camera…" : "Map Camera Feed Off"))
+                            Text(viewModel.mapCamError ?? (viewingRemote
+                                ? "Connecting to \(broadcasterTitle)'s Map Cam…"
+                                : (mapCamRunning ? "Starting overhead Map Camera…" : (inRoom ? "No Map Cam Shared Yet" : "Map Camera Off"))))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(viewModel.mapCamError != nil ? Color.red.opacity(0.95) : Color.white)
                                 .multilineTextAlignment(.center)
-                            Text(mapCamRunning ? "Waiting for first video frame — check camera selection or tap Refresh." : "Start your Map Camera to view your tabletop and calibrate keystone corners.")
+                            Text(viewingRemote
+                                 ? "Waiting for live overhead video stream from the broadcaster."
+                                 : (mapCamRunning
+                                    ? "Waiting for first video frame — check camera selection or tap Refresh."
+                                    : (inRoom ? "Share your camera as the room's shared tabletop feed." : "Open your Map Camera to view your tabletop and calibrate keystone corners.")))
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.75))
                                 .multilineTextAlignment(.center)
-                            Button {
-                                if mapCamRunning {
-                                    viewModel.refreshMapCamDevices()
-                                } else {
-                                    viewModel.toggleMapCamSharing()
+                            if !viewingRemote {
+                                Button {
+                                    if mapCamRunning {
+                                        viewModel.refreshMapCamDevices()
+                                    } else {
+                                        viewModel.toggleMapCamSharing()
+                                    }
+                                } label: {
+                                    Label(mapCamRunning ? "Refresh Cameras" : (inRoom ? "Share Map Cam" : "Open Map Camera"),
+                                          systemImage: mapCamRunning ? "arrow.clockwise" : "video.fill")
+                                        .font(.caption.weight(.semibold))
                                 }
-                            } label: {
-                                Label(mapCamRunning ? "Refresh Cameras" : "Launch Map Camera",
-                                      systemImage: mapCamRunning ? "arrow.clockwise" : "video.fill")
-                                    .font(.caption.weight(.semibold))
+                                .buttonStyle(.borderedProminent)
+                                .tint(.teal)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.teal)
                         }
                         .padding()
                     }

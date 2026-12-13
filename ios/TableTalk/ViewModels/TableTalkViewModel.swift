@@ -90,6 +90,7 @@ final class TableTalkViewModel: ObservableObject {
     private var jitterScratch = [Float](repeating: 0, count: 4096)
     private var cancellables = Set<AnyCancellable>()
     private var preKaraokeSnapshot: DspSettings? = nil
+    private var lastObservedRemoteMapCamPeerId: String? = nil
 
     init() {
         if let data = UserDefaults.standard.data(forKey: settingsKey),
@@ -172,10 +173,7 @@ final class TableTalkViewModel: ObservableObject {
                 guard let self else { return }
                 self.voipState = next
                 self.syncMapRoomContext()
-                if (next.localRole == .mapCam || next.mapCamStreaming || next.mapCamPeerId != nil) &&
-                    !self.mapCanvasState.quickMapInitialized {
-                    self.mapSyncChannel.setBackgroundMode(.cameraFeed)
-                }
+                self.syncSharedMapCamState(tableState: self.sharedTableClient.uiState, voip: next)
                 self.updateDedicatedScreenBehavior(state: next, cfg: self.mapCamConfig, calibrating: self.calibratingMapCam)
             }
             .store(in: &cancellables)
@@ -186,12 +184,7 @@ final class TableTalkViewModel: ObservableObject {
                 guard let self else { return }
                 self.voipCoordinator.setMapSyncActive(tableState.room != nil)
                 self.syncMapRoomContext()
-                if tableState.room != nil &&
-                    self.localMapCamActive &&
-                    self.voipState.localRole != .mapCam &&
-                    !self.voipState.mapCamStreaming {
-                    self.voipCoordinator.setMapCamSharing(true, targetFps: self.mapCamConfig.targetFps)
-                }
+                self.syncSharedMapCamState(tableState: tableState, voip: self.voipState)
                 self.objectWillChange.send()
             }
             .store(in: &cancellables)
@@ -571,6 +564,38 @@ final class TableTalkViewModel: ObservableObject {
         }
     }
 
+    private func syncSharedMapCamState(tableState: SharedTableUiState, voip: VoipMeshUiState) {
+        let room = tableState.room
+        let myId = tableState.myClientId
+        let remoteBroadcaster: String? = {
+            guard let camId = room?.mapCamPeerId, !camId.isEmpty, camId != myId else { return nil }
+            return camId
+        }()
+        if let remoteBroadcaster {
+            if localMapCamActive && voip.localRole != .mapCam {
+                calibratingMapCam = false
+                appleWebRtcEngine.setMapCameraRunning(false)
+            }
+            if remoteBroadcaster != lastObservedRemoteMapCamPeerId || !mapCanvasState.quickMapInitialized {
+                mapSyncChannel.showSharedCameraFeedLocally()
+            }
+            lastObservedRemoteMapCamPeerId = remoteBroadcaster
+        } else {
+            lastObservedRemoteMapCamPeerId = nil
+            if let room,
+               tableState.isHost,
+               room.mapCamPeerId == nil,
+               localMapCamActive,
+               voip.localRole != .mapCam,
+               !voip.mapCamStreaming {
+                voipCoordinator.setMapCamSharing(true, targetFps: mapCamConfig.targetFps)
+            }
+            if (voip.localRole == .mapCam || voip.mapCamStreaming) && !mapCanvasState.quickMapInitialized {
+                mapSyncChannel.showSharedCameraFeedLocally()
+            }
+        }
+    }
+
     private func syncMapRoomContext() {
         let table = sharedTableClient.uiState
         mapSyncChannel.updateRoomContext(
@@ -590,13 +615,6 @@ final class TableTalkViewModel: ObservableObject {
 
     func setMapBackgroundMode(_ mode: MapBackgroundMode) {
         mapSyncChannel.setBackgroundMode(mode)
-        if mode == .cameraFeed &&
-            !localMapCamActive &&
-            !voipState.mapCamStreaming &&
-            voipState.localRole != .mapCam &&
-            videoFrames["map"] == nil {
-            toggleMapCamSharing()
-        }
     }
 
     func updateGridSpec(_ spec: GridSpec) {
@@ -661,7 +679,15 @@ final class TableTalkViewModel: ObservableObject {
 
     func exportMapSnapshotPng() {
         let snapshotState = mapCanvasState
-        let camCg = videoFrames["map_local"] ?? videoFrames["map"]
+        let table = sharedTableClient.uiState
+        let camCg = MapCamFrameResolver.resolve(
+            inRoom: table.room != nil,
+            localPeerId: table.myClientId,
+            room: table.room,
+            voipState: voipState,
+            localMapCamActive: localMapCamActive,
+            videoFrames: videoFrames
+        ).activeFrame
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let status = Self.renderAndSavePngSnapshot(state: snapshotState, cameraCg: camCg)
             DispatchQueue.main.async {

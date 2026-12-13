@@ -10,11 +10,11 @@ struct AmplifierView: View {
         ScrollView {
             VStack(spacing: 16) {
                 heroControlCard
-                karaokePracticeCard
                 latencyBreakdownCard
                 metersCard
                 controlsCard
                 captureSourceAndModeCard
+                karaokePracticeCard
             }
             .padding()
         }
@@ -69,7 +69,7 @@ struct AmplifierView: View {
                 HStack {
                     Image(systemName: t.isRunning ? "stop.circle.fill" : "ear.and.waveform")
                         .font(.title3)
-                    Text(t.isRunning ? "Stop Listening" : "Start Listening")
+                    Text(t.isRunning ? "Stop Audio" : "Start Audio")
                         .font(.headline)
                 }
                 .frame(maxWidth: .infinity)

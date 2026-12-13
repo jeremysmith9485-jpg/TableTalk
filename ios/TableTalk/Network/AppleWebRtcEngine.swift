@@ -815,8 +815,8 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
             enc.isActive = videoOn
             enc.bitratePriority = 0.5
             enc.networkPriority = .low
-            enc.maxBitrateBps = NSNumber(value: videoOn ? tier.maxBitrateBps : 0)
-            enc.maxFramerate = NSNumber(value: videoOn ? tier.maxFps : 0)
+            enc.maxBitrateBps = NSNumber(value: max(64_000, tier.maxBitrateBps))
+            enc.maxFramerate = NSNumber(value: max(10, tier.maxFps))
             enc.scaleResolutionDownBy = NSNumber(value: tier.scaleDownBy)
         }
         sender.parameters = params
@@ -838,8 +838,8 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
             enc.isActive = active
             enc.bitratePriority = 1.5
             enc.networkPriority = .medium
-            enc.maxBitrateBps = NSNumber(value: active ? maxBitrateBps : 0)
-            enc.maxFramerate = NSNumber(value: active ? clampedFps : 0)
+            enc.maxBitrateBps = NSNumber(value: max(150_000, maxBitrateBps))
+            enc.maxFramerate = NSNumber(value: clampedFps)
             enc.scaleResolutionDownBy = NSNumber(value: 1.0)
         }
         sender.parameters = params
@@ -984,7 +984,7 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
             mHolder.track.remove(mHolder.renderer)
         }
         onVideoFrame(peerId, nil)
-        onVideoFrame("map", nil)
+        onVideoFrame("map:\(peerId)", nil)
         timer?.cancel()
         pc?.close()
     }
@@ -997,8 +997,8 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         if let audio = stream.audioTracks.first {
             attachRemoteAudioTrack(audio, receiver: nil)
         }
-        if let video = stream.videoTracks.first {
-            attachRemoteVideoTrack(video)
+        for video in stream.videoTracks {
+            attachRemoteVideoTrack(video, streamIds: [stream.streamId])
         }
     }
 
@@ -1119,15 +1119,16 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         if let audio = transceiver.receiver.track as? RTCAudioTrack {
             attachRemoteAudioTrack(audio, receiver: transceiver.receiver)
         } else if let video = transceiver.receiver.track as? RTCVideoTrack {
-            attachRemoteVideoTrack(video)
+            attachRemoteVideoTrack(video, streamIds: [])
         }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        let streamIds = mediaStreams.map { $0.streamId }
         if let audio = rtpReceiver.track as? RTCAudioTrack {
             attachRemoteAudioTrack(audio, receiver: rtpReceiver)
         } else if let video = rtpReceiver.track as? RTCVideoTrack {
-            attachRemoteVideoTrack(video)
+            attachRemoteVideoTrack(video, streamIds: streamIds)
         }
     }
 
@@ -1149,23 +1150,40 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
         track.source.volume = allow ? Double(gain) : 0.0
     }
 
-    private func attachRemoteVideoTrack(_ track: RTCVideoTrack) {
-        let isMapTrack = track.trackId.hasPrefix("tabletalk-map-")
+    private func attachRemoteVideoTrack(_ track: RTCVideoTrack, streamIds: [String]) {
+        lock.lock()
+        if closed {
+            lock.unlock()
+            return
+        }
+        let isMapTrack = streamIds.contains("tabletalk-map") ||
+            track.trackId.hasPrefix("tabletalk-map-") ||
+            (remoteVideoTrack != nil && remoteVideoTrack?.track !== track && !streamIds.contains("tabletalk-voip"))
+
         if isMapTrack {
-            lock.lock()
-            if closed || remoteMapVideoTrack?.track === track {
+            if remoteMapVideoTrack?.track === track {
                 lock.unlock()
                 return
             }
+            var staleFaceHolder: RTCAudioTrackOrVideoTrackHolder? = nil
+            if remoteVideoTrack?.track === track {
+                staleFaceHolder = remoteVideoTrack
+                remoteVideoTrack = nil
+            }
             let oldHolder = remoteMapVideoTrack
+            let peerKey = peerId
             let renderer = AppleVideoFrameRenderer(ciContext: ciContext, maxW: 960.0, maxH: 540.0) { [weak self] img in
                 guard let self else { return }
-                self.onVideoFrame("map", img)
+                self.onVideoFrame("map:\(peerKey)", img)
             }
             let holder = RTCAudioTrackOrVideoTrackHolder(track: track, renderer: renderer)
             remoteMapVideoTrack = holder
             lock.unlock()
 
+            if let staleFaceHolder {
+                staleFaceHolder.track.remove(staleFaceHolder.renderer)
+                onVideoFrame(peerKey, nil)
+            }
             if let oldHolder {
                 oldHolder.track.remove(oldHolder.renderer)
             }
@@ -1174,8 +1192,7 @@ private final class AppleRtcPeerSession: NSObject, RtcPeerSession, RTCPeerConnec
             return
         }
 
-        lock.lock()
-        if closed || remoteVideoTrack?.track === track {
+        if remoteVideoTrack?.track === track || remoteMapVideoTrack?.track === track {
             lock.unlock()
             return
         }

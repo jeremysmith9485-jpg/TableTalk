@@ -69,10 +69,10 @@ enum TableWorkspace: String, CaseIterable, Identifiable, Hashable {
 
     var subtitle: String {
         switch self {
-        case .audio: return "Amplifier · EQ · ANC"
-        case .callAndMap: return "VoIP · Face Cams · Battlemap"
-        case .sheetAndNotes: return "Sheet · Notes · Mini-Sheet"
-        case .setup: return "Hardware · BT · Room · Map-Cam"
+        case .audio: return "Table Mic · EQ · Noise Control"
+        case .callAndMap: return "Room · Voice Call · Shared Map"
+        case .sheetAndNotes: return "Character Sheets · Notes"
+        case .setup: return "Audio Hardware · Server · Guide"
         }
     }
 }

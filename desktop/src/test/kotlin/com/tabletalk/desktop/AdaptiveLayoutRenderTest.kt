@@ -34,6 +34,7 @@ import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.StreamCodec
 import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VoipMeshUiState
+import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.ui.TableToneApp
 import com.tabletalk.app.ui.components.MapCamCalibrationOverlay
 import com.tabletalk.app.ui.theme.TableTalkTheme
@@ -445,6 +446,92 @@ class AdaptiveLayoutRenderTest {
             assertTrue("Expected topRight untouched", kotlin.math.abs(configState.corners.topRight.x - 0.92f) < 1e-3f)
             assertTrue("Expected bottomRight untouched", kotlin.math.abs(configState.corners.bottomRight.y - 0.92f) < 1e-3f)
             assertTrue("Expected bottomLeft untouched", kotlin.math.abs(configState.corners.bottomLeft.x - 0.08f) < 1e-3f)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun battlemapWorkspacePane_viewerSeesRemoteSharedMapCamWithoutLocalKeystone() {
+        val reported = LinkedHashMap<String, RectBounds>()
+        val p1 = SharedTableParticipant(id = "host1", name = "GM", role = "host", headphoneLabel = "USB-C", isMuted = false, rttMs = 4)
+        val p2 = SharedTableParticipant(id = "peer2", name = "Aria", role = "listener", headphoneLabel = "Headphones", isMuted = false, rttMs = 12)
+        val room = SharedTableRoomState(
+            roomCode = "D20X",
+            hostId = "host1",
+            hostName = "GM",
+            streamCodec = StreamCodec.AUTO_OPTIMAL,
+            processingMode = ProcessingMode.LOW_LATENCY,
+            fidelityMode = AudioFidelityMode.SPEECH_FAST,
+            streamingActive = true,
+            participants = listOf(p1, p2),
+            mapCamPeerId = "host1",
+        )
+        val remoteSnap = VideoFrameSnapshot("map:host1", 8, 8, IntArray(64) { 0xFF10B981.toInt() }, 100L)
+        val staleLocalSnap = VideoFrameSnapshot("map_local", 8, 8, IntArray(64) { 0xFFEF4444.toInt() }, 200L)
+
+        val scene = ImageComposeScene(
+            width = 1180,
+            height = 760,
+            density = Density(1f),
+        ) {
+            TableTalkTheme(darkTheme = false) {
+                TableToneApp(
+                    settings = DspSettings(userName = "Aria"),
+                    telemetry = AudioTelemetry(isRunning = true, totalLatencyMs = 8.4f, sampleRate = 48000),
+                    sharedTable = SharedTableUiState(room = room, myClientId = "peer2", isHost = false),
+                    voipState = VoipMeshUiState(
+                        inVoiceCall = true,
+                        localPeerId = "peer2",
+                        localRole = PeerRole.PLAYER,
+                        mapCamPeerId = "host1",
+                    ),
+                    videoFrames = mapOf(
+                        "map:host1" to remoteSnap,
+                        "map_local" to staleLocalSnap,
+                    ),
+                    mapCanvasState = MapCanvasState(
+                        quickMapInitialized = true,
+                        backgroundMode = MapBackgroundMode.CAMERA_FEED,
+                        gridSpec = GridSpec(),
+                    ),
+                    loopbackHistory = emptyList(),
+                    selectedWorkspace = TableWorkspace.CALL_AND_MAP,
+                    onToggleEngine = {},
+                    onUpdateSettings = {},
+                    onSelectVocalProfile = {},
+                    onChangeBandGain = { _, _ -> },
+                    onPlayTestChime = {},
+                    onMeasureLoopback = {},
+                    onApplyPixel8aPreset = {},
+                    onApplyAlexaTab8Preset = {},
+                    onSwitchToBtScoLowLag = {},
+                    onApplyMinLagPreset = {},
+                    onApplyBalancedPreset = {},
+                    onToggleKaraokeMode = {},
+                    onApplyLoopbackRun = {},
+                    onClearLoopbackHistory = {},
+                    onSetMediaVolumePercent = {},
+                    onRaiseMediaVolumeTo65 = {},
+                    onHostTable = {},
+                    onJoinTable = {},
+                    onLeaveTable = {},
+                    onToggleListenerMute = {},
+                    frameToImageBitmap = { ImageBitmap(it.width, it.height) },
+                    onBoundsReport = { key, l, t, r, b ->
+                        reported[key] = RectBounds(l, t, r, b)
+                    },
+                )
+            }
+        }
+        try {
+            val img = scene.render()
+            img.close()
+            val leftPane = reported["split_left"]
+            val rightPane = reported["split_right"]
+            assertNotNull("Expected split_left on CALL_AND_MAP", leftPane)
+            assertNotNull("Expected split_right on CALL_AND_MAP", rightPane)
+            assertFalse("Split panes must not overlap", leftPane!!.overlaps(rightPane!!))
         } finally {
             scene.close()
         }

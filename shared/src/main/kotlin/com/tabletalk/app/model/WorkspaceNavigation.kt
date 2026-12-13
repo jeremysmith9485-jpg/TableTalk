@@ -12,10 +12,10 @@ enum class TableWorkspace(
     val compactLabel: String,
     val subtitle: String,
 ) {
-    AUDIO("Audio", "Audio", "Amplifier · EQ · ANC"),
-    CALL_AND_MAP("Call & Map", "Call & Map", "VoIP · Face Cams · Battlemap"),
-    SHEET_AND_NOTES("Sheet & Notes", "Sheets", "Character Sheet · Notes · Mini-Sheet"),
-    SETUP("Setup", "Setup", "Hardware · BT · Room · Map-Cam"),
+    AUDIO("Audio", "Audio", "Table Mic · EQ · Noise Control"),
+    CALL_AND_MAP("Call & Map", "Call & Map", "Room · Voice Call · Shared Map"),
+    SHEET_AND_NOTES("Sheet & Notes", "Sheets", "Character Sheets · Notes"),
+    SETUP("Setup", "Setup", "Audio Hardware · Server · Guide"),
 }
 
 enum class AudioSubPane(val label: String) {

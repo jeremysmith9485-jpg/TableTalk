@@ -162,6 +162,8 @@ fun UnifiedMapCanvas(
     expandedCanvas: Boolean = false,
     mapCamRunning: Boolean = false,
     mapCamError: String? = null,
+    isViewingRemoteMapCam: Boolean = false,
+    remoteBroadcasterName: String? = null,
     onLaunchMapCamera: () -> Unit = {},
     onRefreshCameras: () -> Unit = {},
     actions: MapCanvasActions = MapCanvasActions(),
@@ -1156,44 +1158,52 @@ fun UnifiedMapCanvas(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = mapCamError ?: if (mapCamRunning) {
-                                "Starting overhead Map Camera…"
-                            } else {
-                                "Map Camera Feed Off"
+                            text = mapCamError ?: when {
+                                isViewingRemoteMapCam -> "Connecting to ${remoteBroadcasterName ?: "Room"}'s Map Cam…"
+                                mapCamRunning -> "Starting overhead Map Camera…"
+                                inRoom -> "No Map Cam Shared Yet"
+                                else -> "Map Camera Off"
                             },
                             color = if (mapCamError != null) Color(0xFFFCA5A5) else Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (mapCamRunning) {
-                                "Waiting for first video frame — pick a different camera or tap Refresh."
-                            } else {
-                                "Start your Map Camera to view your tabletop and calibrate keystone corners."
+                            text = when {
+                                isViewingRemoteMapCam -> "Waiting for live overhead video stream from the broadcaster."
+                                mapCamRunning -> "Waiting for first video frame — pick a different camera or tap Refresh."
+                                inRoom -> "Share your camera as the room's shared tabletop feed."
+                                else -> "Open your Map Camera to view your tabletop and calibrate keystone corners."
                             },
                             color = Color.White.copy(alpha = 0.72f),
                             fontSize = 11.sp,
                         )
-                        Button(
-                            onClick = if (mapCamRunning) onRefreshCameras else onLaunchMapCamera,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accentBlue,
-                                contentColor = Color.White,
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (mapCamRunning) Icons.Rounded.Refresh else Icons.Rounded.Videocam,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (mapCamRunning) "Refresh Cameras" else "Launch Map Camera",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        if (!isViewingRemoteMapCam) {
+                            Button(
+                                onClick = if (mapCamRunning) onRefreshCameras else onLaunchMapCamera,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accentBlue,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (mapCamRunning) Icons.Rounded.Refresh else Icons.Rounded.Videocam,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = when {
+                                        mapCamRunning -> "Refresh Cameras"
+                                        inRoom -> "Share Map Cam"
+                                        else -> "Open Map Camera"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }

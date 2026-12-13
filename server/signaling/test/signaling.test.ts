@@ -362,3 +362,51 @@ test("3-device tabletop rehearsal over /ws-table & /health: Alexa Tab 8 GM + Ded
     await server.close();
   }
 });
+
+test("Room tracks single active mapCamSharing broadcaster across GM, Player, and Dedicated Map Cam", async () => {
+  const server: RunningSignalingServer = await createSignalingServer({
+    port: 0,
+    host: "127.0.0.1",
+    iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }],
+  });
+
+  const clients: TestClient[] = [];
+  try {
+    const gm = await connectTestClient(server.wsUrl);
+    const player = await connectTestClient(server.wsUrl);
+    clients.push(gm, player);
+
+    gm.ws.send(JSON.stringify({ type: "room:create", hostName: "GM", voipJoined: true }));
+    const created = await gm.nextJson((m) => m.type === "room:state");
+    const roomCode = String((created.room as Record<string, unknown>).roomCode);
+
+    player.ws.send(JSON.stringify({ type: "room:join", roomCode, name: "Player", peerRole: "player", voipJoined: true }));
+    await player.nextJson((m) => m.type === "room:state");
+
+    // 1. GM shares Map Cam -> room.mapCamPeerId becomes gm.clientId
+    gm.ws.send(JSON.stringify({ type: "participant:update", mapCamSharing: true, videoEnabled: true }));
+    const [gmSawGmCam, playerSawGmCam] = await Promise.all([
+      gm.nextJson((m) => m.type === "room:state" && (m.room as Record<string, unknown>).mapCamPeerId === gm.clientId),
+      player.nextJson((m) => m.type === "room:state" && (m.room as Record<string, unknown>).mapCamPeerId === gm.clientId),
+    ]);
+    assert.ok(gmSawGmCam && playerSawGmCam);
+
+    // 2. Player takes over Map Cam -> room.mapCamPeerId replaces GM with player.clientId
+    player.ws.send(JSON.stringify({ type: "participant:update", mapCamSharing: true, videoEnabled: true }));
+    const [gmSawPlayerCam, playerSawPlayerCam] = await Promise.all([
+      gm.nextJson((m) => m.type === "room:state" && (m.room as Record<string, unknown>).mapCamPeerId === player.clientId),
+      player.nextJson((m) => m.type === "room:state" && (m.room as Record<string, unknown>).mapCamPeerId === player.clientId),
+    ]);
+    assert.ok(gmSawPlayerCam && playerSawPlayerCam);
+
+    // 3. Player stops sharing -> room.mapCamPeerId returns to null when no map_cam peer exists
+    player.ws.send(JSON.stringify({ type: "participant:update", mapCamSharing: false }));
+    const cleared = await gm.nextJson(
+      (m) => m.type === "room:state" && (m.room as Record<string, unknown>).mapCamPeerId === null
+    );
+    assert.ok(cleared);
+  } finally {
+    await Promise.all(clients.map((c) => c.close()));
+    await server.close();
+  }
+});

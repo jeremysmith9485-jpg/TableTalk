@@ -64,6 +64,7 @@ import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.CameraDeviceRanker
 import com.tabletalk.app.vision.DocumentEnhanceMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.app.vision.MapCamFrameResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -191,6 +192,39 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     private var pendingStartAfterBind = false
     private var pendingJoinVoipAfterBind = false
     private var preKaraokeSnapshot: DspSettings? = null
+    private var lastObservedRemoteMapCamPeerId: String? = null
+
+    private fun syncSharedMapCamState(svc: TableToneAudioService, tableState: SharedTableUiState, voip: VoipMeshUiState) {
+        val room = tableState.room
+        val myId = tableState.myClientId
+        val remoteBroadcaster = room?.mapCamPeerId?.takeIf { it.isNotBlank() && it != myId }
+        if (remoteBroadcaster != null) {
+            if (_localMapCamActive.value && voip.localRole != PeerRole.MAP_CAM) {
+                _calibratingMapCam.value = false
+                svc.webRtcEngine.setMapCameraRunning(false)
+            }
+            if (remoteBroadcaster != lastObservedRemoteMapCamPeerId || !mapSyncChannel.state.value.quickMapInitialized) {
+                mapSyncChannel.showSharedCameraFeedLocally()
+            }
+            lastObservedRemoteMapCamPeerId = remoteBroadcaster
+        } else {
+            lastObservedRemoteMapCamPeerId = null
+            if (room != null &&
+                tableState.isHost &&
+                room.mapCamPeerId == null &&
+                _localMapCamActive.value &&
+                voip.localRole != PeerRole.MAP_CAM &&
+                !voip.mapCamStreaming
+            ) {
+                svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
+            }
+            if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming) &&
+                !mapSyncChannel.state.value.quickMapInitialized
+            ) {
+                mapSyncChannel.showSharedCameraFeedLocally()
+            }
+        }
+    }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -220,13 +254,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                     svc.voipCoordinator.setMapSyncActive(tableState.room != null)
                     val voipOn = _settings.value.voipActive || _voipState.value.inVoiceCall
                     val isMapCam = _voipState.value.localRole == PeerRole.MAP_CAM
-                    if (tableState.room != null &&
-                        _localMapCamActive.value &&
-                        !isMapCam &&
-                        !_voipState.value.mapCamStreaming
-                    ) {
-                        svc.voipCoordinator.setMapCamSharing(true, _mapCamConfig.value.targetFps)
-                    }
+                    syncSharedMapCamState(svc, tableState, _voipState.value)
                     if (tableState.room != null && !tableState.isHost && !voipOn && !isMapCam) {
                         if (_settings.value.captureSource != CaptureSource.REMOTE_TABLE) {
                             updateSettings(_settings.value.copy(captureSource = CaptureSource.REMOTE_TABLE))
@@ -253,11 +281,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                         hostPeerId = tableState.room?.hostId,
                         allowPlayersToDraw = voip.permissions.allowPlayersToDraw,
                     )
-                    if ((voip.localRole == PeerRole.MAP_CAM || voip.mapCamStreaming || voip.mapCamPeerId != null) &&
-                        !mapSyncChannel.state.value.quickMapInitialized
-                    ) {
-                        mapSyncChannel.setBackgroundMode(MapBackgroundMode.CAMERA_FEED)
-                    }
+                    syncSharedMapCamState(svc, tableState, voip)
                 }
             }
 
@@ -686,14 +710,6 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setMapBackgroundMode(mode: MapBackgroundMode) {
         mapSyncChannel.setBackgroundMode(mode)
-        if (mode == MapBackgroundMode.CAMERA_FEED &&
-            !_localMapCamActive.value &&
-            !_voipState.value.mapCamStreaming &&
-            _voipState.value.localRole != PeerRole.MAP_CAM &&
-            !_videoFrames.value.containsKey("map")
-        ) {
-            toggleMapCamSharing()
-        }
     }
 
     fun updateGridSpec(spec: GridSpec) {
@@ -759,7 +775,15 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun exportMapSnapshotPng() {
         val snapshotState = mapSyncChannel.state.value
-        val camSnap = _videoFrames.value["map_local"] ?: _videoFrames.value["map"]
+        val table = _sharedTable.value
+        val camSnap = MapCamFrameResolver.resolve(
+            inRoom = table.room != null,
+            localPeerId = table.myClientId,
+            room = table.room,
+            voipState = _voipState.value,
+            localMapCamActive = _localMapCamActive.value,
+            videoFrames = _videoFrames.value,
+        ).activeFrame
         val app = getApplication<Application>()
         viewModelScope.launch {
             val status = withContext(Dispatchers.IO) {

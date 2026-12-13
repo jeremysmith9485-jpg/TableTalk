@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct CameraDeviceOption: Identifiable, Equatable, Codable {
@@ -115,6 +116,82 @@ enum CameraDeviceRanker {
             return trimmed
         }
         return rankForMapCam(cameras, preferBackFacing: preferBackFacing).first?.id
+    }
+}
+
+struct ResolvedMapCamState {
+    var activeFrame: CGImage? = nil
+    var broadcasterPeerId: String? = nil
+    var broadcasterName: String? = nil
+    var isLocalBroadcaster: Bool = false
+    var isViewingRemoteBroadcaster: Bool = false
+}
+
+enum MapCamFrameResolver {
+    static func resolve(
+        inRoom: Bool,
+        localPeerId: String?,
+        room: SharedTableRoomState?,
+        voipState: VoipMeshUiState,
+        localMapCamActive: Bool,
+        videoFrames: [String: CGImage]
+    ) -> ResolvedMapCamState {
+        if !inRoom || room == nil {
+            return ResolvedMapCamState(
+                activeFrame: videoFrames["map_local"],
+                broadcasterPeerId: nil,
+                broadcasterName: nil,
+                isLocalBroadcaster: localMapCamActive,
+                isViewingRemoteBroadcaster: false
+            )
+        }
+
+        let roomCam = room?.mapCamPeerId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let voipCam = voipState.mapCamPeerId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let broadcasterId = (roomCam?.isEmpty == false ? roomCam : nil) ?? (voipCam?.isEmpty == false ? voipCam : nil)
+
+        if let broadcasterId, broadcasterId != localPeerId {
+            let broadcaster = room?.participants.first(where: { $0.id == broadcasterId })
+            let frame: CGImage? = videoFrames["map:\(broadcasterId)"]
+                ?? videoFrames["map"]
+                ?? (broadcaster?.peerRole == .mapCam ? videoFrames[broadcasterId] : nil)
+            let name = broadcaster?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ResolvedMapCamState(
+                activeFrame: frame,
+                broadcasterPeerId: broadcasterId,
+                broadcasterName: (name?.isEmpty == false ? name : nil) ?? "Table Map Cam",
+                isLocalBroadcaster: false,
+                isViewingRemoteBroadcaster: true
+            )
+        }
+
+        let localIsBroadcaster = (broadcasterId != nil && broadcasterId == localPeerId) ||
+            voipState.mapCamStreaming ||
+            voipState.localRole == .mapCam
+        if localIsBroadcaster {
+            let localName = room?.participants.first(where: { $0.id == localPeerId })?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ResolvedMapCamState(
+                activeFrame: videoFrames["map_local"],
+                broadcasterPeerId: localPeerId,
+                broadcasterName: (localName?.isEmpty == false ? localName : nil) ?? "You",
+                isLocalBroadcaster: true,
+                isViewingRemoteBroadcaster: false
+            )
+        }
+
+        if let arriving = videoFrames.first(where: { $0.key.hasPrefix("map:") && $0.key != "map:\(localPeerId ?? "")" }) {
+            let peerId = String(arriving.key.dropFirst(4))
+            let name = room?.participants.first(where: { $0.id == peerId })?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ResolvedMapCamState(
+                activeFrame: arriving.value,
+                broadcasterPeerId: peerId,
+                broadcasterName: (name?.isEmpty == false ? name : nil) ?? "Table Map Cam",
+                isLocalBroadcaster: false,
+                isViewingRemoteBroadcaster: true
+            )
+        }
+
+        return ResolvedMapCamState()
     }
 }
 

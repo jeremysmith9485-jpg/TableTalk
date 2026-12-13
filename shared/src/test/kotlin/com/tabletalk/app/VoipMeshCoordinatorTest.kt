@@ -14,15 +14,18 @@ import com.tabletalk.app.model.SharedTableParticipant
 import com.tabletalk.app.model.SharedTableRoomState
 import com.tabletalk.app.model.SignalingState
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.VoipMeshUiState
 import com.tabletalk.app.network.MapSyncChannel
 import com.tabletalk.app.network.RtcPeerEngineFactory
 import com.tabletalk.app.network.RtcPeerSession
 import com.tabletalk.app.network.RtcPeerSessionListener
 import com.tabletalk.app.network.SharedTableClient
+import com.tabletalk.app.network.VideoFrameSnapshot
 import com.tabletalk.app.network.VoipDataChannelListener
 import com.tabletalk.app.network.VoipMeshCoordinator
 import com.tabletalk.app.network.VoipSignalingListener
 import com.tabletalk.app.network.VoipSignalingTransport
+import com.tabletalk.app.vision.MapCamFrameResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -39,6 +42,7 @@ class VoipMeshCoordinatorTest {
         var lastSendAudio = false
         var lastReceiveAudio = false
         var lastSendVideo = false
+        var lastMapVideoActive = false
         var lastGain = 1.0f
         var rollbackCount = 0
         var restartCount = 0
@@ -54,6 +58,10 @@ class VoipMeshCoordinatorTest {
             lastSendAudio = sendAudio
             lastReceiveAudio = receiveAudio
             lastSendVideo = sendVideo
+        }
+
+        override fun applyMapVideoProfile(active: Boolean, maxFps: Int, maxBitrateBps: Int) {
+            lastMapVideoActive = active
         }
 
         override fun createOffer(): SessionDescription {
@@ -112,6 +120,7 @@ class VoipMeshCoordinatorTest {
             val sentRoles = ArrayList<Pair<PeerRole, String?>>()
             val sentPermissions = ArrayList<RoomPermissions>()
             val sentVoiceStates = ArrayList<Triple<Boolean, Boolean, Boolean>>()
+            val sentMapCamSharing = ArrayList<Boolean>()
 
             override fun sendOffer(targetPeerId: String, sdp: SessionDescription) {
                 queuedMessages.add {
@@ -141,6 +150,10 @@ class VoipMeshCoordinatorTest {
 
             override fun sendParticipantVoiceState(voipJoined: Boolean, audioMuted: Boolean, videoEnabled: Boolean) {
                 sentVoiceStates.add(Triple(voipJoined, audioMuted, videoEnabled))
+            }
+
+            override fun sendMapCamSharing(sharing: Boolean) {
+                sentMapCamSharing.add(sharing)
             }
         }
 
@@ -514,5 +527,56 @@ class VoipMeshCoordinatorTest {
         gm.onPeerLeft("p1")
         assertEquals(listOf("p1"), disconnectedEvents)
         assertFalse(gmChannel.state.value.remotePointers.containsKey("p1"))
+    }
+
+    @Test
+    fun sharedRoomMapCam_singleBroadcasterTakeoverAndFrameResolverIsolation() {
+        val bus = InMemoryBus()
+        val gm = bus.createPeer("gm")
+        val p1 = bus.createPeer("p1")
+        val p2 = bus.createPeer("p2")
+        val room = makeRoom(listOf("gm", "p1", "p2"), hostId = "gm")
+
+        gm.onRoomState("gm", room)
+        p1.onRoomState("p1", room)
+        p2.onRoomState("p2", room)
+        gm.joinVoiceCall()
+        p1.joinVoiceCall()
+        p2.joinVoiceCall()
+        bus.pumpAll()
+
+        // GM starts sharing Map Cam -> sends mapCamSharing(true), updates mapCamPeerId, and enables map video profile
+        gm.setMapCamSharing(true)
+        assertEquals(listOf(true), bus.transports.getValue("gm").sentMapCamSharing)
+        assertEquals("gm", gm.state.value.mapCamPeerId)
+        assertTrue(gm.state.value.mapCamStreaming)
+        assertTrue(bus.sessions.getValue("gm").getValue("p1").lastMapVideoActive)
+
+        // Room broadcasts that p2 has taken over Map Cam -> GM must auto-stop its map stream
+        val p2CamRoom = room.copy(mapCamPeerId = "p2")
+        gm.onRoomState("gm", p2CamRoom)
+        assertFalse(gm.state.value.mapCamStreaming)
+        assertEquals("p2", gm.state.value.mapCamPeerId)
+        assertFalse(bus.sessions.getValue("gm").getValue("p1").lastMapVideoActive)
+
+        // Frame resolver isolation: viewer p1 with a stale local frame must still see ONLY gm's remote stream
+        val gmRoom = room.copy(mapCamPeerId = "gm")
+        val remoteSnap = VideoFrameSnapshot("map:gm", 4, 4, IntArray(16) { 0xFF00FF00.toInt() }, 100L)
+        val staleLocalSnap = VideoFrameSnapshot("map_local", 4, 4, IntArray(16) { 0xFFFF0000.toInt() }, 200L)
+        val resolved = MapCamFrameResolver.resolve(
+            inRoom = true,
+            localPeerId = "p1",
+            room = gmRoom,
+            voipState = VoipMeshUiState(localPeerId = "p1", localRole = PeerRole.PLAYER, mapCamPeerId = "gm"),
+            localMapCamActive = true,
+            videoFrames = mapOf(
+                "map:gm" to remoteSnap,
+                "map_local" to staleLocalSnap,
+            ),
+        )
+        assertTrue(resolved.isViewingRemoteBroadcaster)
+        assertFalse(resolved.isLocalBroadcaster)
+        assertEquals("gm", resolved.broadcasterPeerId)
+        assertEquals(remoteSnap, resolved.activeFrame)
     }
 }

@@ -299,6 +299,15 @@ class SharedTableClient(
         )
     }
 
+    override fun sendMapCamSharing(sharing: Boolean) {
+        if (_uiState.value.room == null) return
+        sendJson(
+            TableJsonObj()
+                .put("type", "participant:update")
+                .put("mapCamSharing", sharing),
+        )
+    }
+
     /**
      * Buffers mono processed audio from the host mic and sends 256-sample (~5.3 ms) packets
      * over the WebSocket with 64 KB backpressure protection.

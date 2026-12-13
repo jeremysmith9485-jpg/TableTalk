@@ -216,6 +216,14 @@ final class SharedTableClient: NSObject, ObservableObject, URLSessionWebSocketDe
         ])
     }
 
+    func sendMapCamSharing(_ sharing: Bool) {
+        guard uiState.room != nil else { return }
+        sendJson([
+            "type": "participant:update",
+            "mapCamSharing": sharing,
+        ])
+    }
+
     func setListenerMuted(_ muted: Bool) {
         if muted { jitterBuffer.clear() }
         DispatchQueue.main.async {

@@ -99,6 +99,7 @@ fun AmplifierSection(
 ) {
     val palette = LocalTableTonePalette.current
     var labExpanded by rememberSaveable { mutableStateOf(false) }
+    val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
 
     TableToneCard(modifier = modifier) {
         // Card Header: Title, Live Status & Oboe Hardware Engine Pill, Start/Stop button
@@ -151,7 +152,7 @@ fun AmplifierSection(
                 modifier = Modifier.heightIn(min = 44.dp),
             ) {
                 Text(
-                    text = if (telemetry.isRunning) "Stop" else "Start Listening",
+                    text = if (telemetry.isRunning) "Stop Audio" else "Start Audio",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                 )
@@ -184,60 +185,6 @@ fun AmplifierSection(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.accentBlue,
-                )
-            }
-        }
-
-        // One-Tap Karaoke / Vocal Practice Mode Card
-        val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = if (isKaraoke) palette.emeraldBg else palette.surfaceMuted,
-            border = BorderStroke(
-                1.dp,
-                if (isKaraoke) palette.emeraldText.copy(alpha = 0.45f) else palette.cardBorder,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { onToggleKaraokeMode() },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = null,
-                        tint = if (isKaraoke) palette.emeraldText else palette.accentBlue,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column {
-                        Text(
-                            text = "Karaoke / Vocal Practice",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                        )
-                        Text(
-                            text = "Clean full-range voice to your ears · mixes with backing music",
-                            fontSize = 11.sp,
-                            color = palette.textSecondary,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Switch(
-                    checked = isKaraoke,
-                    onCheckedChange = { onToggleKaraokeMode() },
                 )
             }
         }
@@ -1030,6 +977,59 @@ fun AmplifierSection(
                     labelProvider = { it.label },
                     enabled = settings.processingMode != ProcessingMode.UNPROCESSED,
                     onSelect = { onUpdateSettings(settings.copy(micCaptureProfile = it)) },
+                )
+            }
+        }
+
+        // Secondary Vocal Practice Mode (moved below core tabletop controls)
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isKaraoke) palette.emeraldBg else palette.surfaceMuted,
+            border = BorderStroke(
+                1.dp,
+                if (isKaraoke) palette.emeraldText.copy(alpha = 0.45f) else palette.cardBorder,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onToggleKaraokeMode() },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = if (isKaraoke) palette.emeraldText else palette.accentBlue,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "Karaoke / Vocal Practice",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Clean full-range voice to your ears · mixes with backing music",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = isKaraoke,
+                    onCheckedChange = { onToggleKaraokeMode() },
                 )
             }
         }

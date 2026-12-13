@@ -157,6 +157,22 @@ class MapSyncChannel(
         outboundPayload?.let { transport?.broadcastData(VoipMeshCoordinator.MAP_STATE_CHANNEL, it) }
     }
 
+    /**
+     * Switches the local viewport to the shared room camera feed without broadcasting a GM grid
+     * override, allowing any room participant (host or player) to view a remote Map Cam automatically.
+     */
+    fun showSharedCameraFeedLocally() {
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.backgroundMode == MapBackgroundMode.CAMERA_FEED && cur.quickMapInitialized) return
+            _state.value = cur.copy(
+                backgroundMode = MapBackgroundMode.CAMERA_FEED,
+                quickMapInitialized = true,
+                lastExportStatus = null,
+            )
+        }
+    }
+
     fun updateGridSpec(spec: GridSpec) {
         var outboundPayload: String? = null
         synchronized(lock) {

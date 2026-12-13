@@ -18,6 +18,11 @@ protocol VoipSignalingTransport: AnyObject {
     func sendPeerRole(_ role: PeerRole, targetPeerId: String?)
     func sendRoomPermissions(_ permissions: RoomPermissions)
     func sendParticipantVoiceState(voipJoined: Bool, audioMuted: Bool, videoEnabled: Bool)
+    func sendMapCamSharing(_ sharing: Bool)
+}
+
+extension VoipSignalingTransport {
+    func sendMapCamSharing(_ sharing: Bool) {}
 }
 
 protocol RtcPeerSessionListener: AnyObject {
@@ -307,6 +312,14 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDat
         if let targetFps {
             mapTargetFps = max(15, min(24, targetFps))
         }
+        if let myId = localPeerId, var room = currentRoom {
+            if enabled {
+                room.mapCamPeerId = myId
+            } else if room.mapCamPeerId == myId && localRole != .mapCam {
+                room.mapCamPeerId = nil
+            }
+            currentRoom = room
+        }
         let toNegotiate = reconcileSessionsLocked()
         updateMediaConfigsLocked()
         let hasRoom = currentRoom != nil
@@ -318,6 +331,7 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDat
         lock.unlock()
 
         if hasRoom {
+            signaling.sendMapCamSharing(enabled)
             signaling.sendParticipantVoiceState(voipJoined: joined, audioMuted: muted, videoEnabled: videoOn)
         }
         for peerId in toNegotiate {
@@ -427,7 +441,14 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDat
         } else if let myId = localPeerId, myId == room.hostId {
             localRole = .gm
         }
+        if mapCamSharing && localRole != .mapCam,
+           let camId = room.mapCamPeerId,
+           !camId.isEmpty,
+           camId != localPeerId {
+            mapCamSharing = false
+        }
         let toNegotiate = reconcileSessionsLocked()
+        updateMediaConfigsLocked()
         emitStateLocked()
         lock.unlock()
 
@@ -649,7 +670,8 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDat
             return nil
         }
         let publishingMap = (localRole == .mapCam) || mapCamSharing
-        let receiveOnlyMap = !inVoiceCall && !publishingMap && participant.peerRole == .mapCam
+        let receiveOnlyMap = !inVoiceCall && !publishingMap &&
+            (participant.peerRole == .mapCam || participant.id == room.mapCamPeerId)
         guard inVoiceCall || publishingMap || mapSyncActive || receiveOnlyMap else {
             return nil
         }

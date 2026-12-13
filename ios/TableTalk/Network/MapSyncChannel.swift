@@ -148,6 +148,20 @@ final class MapSyncChannel: ObservableObject, VoipDataChannelListener {
         }
     }
 
+    func showSharedCameraFeedLocally() {
+        lock.lock()
+        var next = latestState
+        if next.backgroundMode == .cameraFeed && next.quickMapInitialized {
+            lock.unlock()
+            return
+        }
+        next.backgroundMode = .cameraFeed
+        next.quickMapInitialized = true
+        next.lastExportStatus = nil
+        publishStateLocked(next)
+        lock.unlock()
+    }
+
     func updateGridSpec(_ spec: GridSpec) {
         var outbound: String? = nil
         lock.lock()

@@ -124,44 +124,27 @@ fun CallVideoStrip(
                     }
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                OutlinedButton(
+                    onClick = onToggleLocalCamera,
+                    enabled = voipState.inVoiceCall && voipState.localRole != PeerRole.MAP_CAM,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = { onToggleAudioOnlySaver(!voipState.audioOnlySaver) },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = if (voipState.audioOnlySaver) "Saver On" else "Audio Saver",
-                            fontSize = 10.sp,
-                            color = if (voipState.audioOnlySaver) palette.emeraldText else palette.textSecondary,
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onToggleLocalCamera,
-                        enabled = voipState.inVoiceCall && voipState.localRole != PeerRole.MAP_CAM,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (voipState.localCameraEnabled) {
-                                Icons.Rounded.Videocam
-                            } else {
-                                Icons.Rounded.VideocamOff
-                            },
-                            contentDescription = null,
-                            tint = if (voipState.localCameraEnabled) palette.emeraldText else palette.textSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (voipState.localCameraEnabled) "Cam On" else "Cam Off",
-                            fontSize = 11.sp,
-                        )
-                    }
+                    Icon(
+                        imageVector = if (voipState.localCameraEnabled) {
+                            Icons.Rounded.Videocam
+                        } else {
+                            Icons.Rounded.VideocamOff
+                        },
+                        contentDescription = null,
+                        tint = if (voipState.localCameraEnabled) palette.emeraldText else palette.textSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (voipState.localCameraEnabled) "Cam On" else "Cam Off",
+                        fontSize = 11.sp,
+                    )
                 }
             }
 
