@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AmplifierView: View {
     @ObservedObject var viewModel: TableTalkViewModel
+    @State private var advancedDspExpanded: Bool = false
 
     private var t: AudioTelemetry { viewModel.telemetry }
     private var s: DspSettings { viewModel.settings }
@@ -10,11 +11,9 @@ struct AmplifierView: View {
         ScrollView {
             VStack(spacing: 16) {
                 heroControlCard
-                latencyBreakdownCard
                 metersCard
                 controlsCard
-                captureSourceAndModeCard
-                karaokePracticeCard
+                advancedDspCard
             }
             .padding()
         }
@@ -156,6 +155,35 @@ struct AmplifierView: View {
 
     private var controlsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Processing Mode")
+                    .font(.subheadline.weight(.semibold))
+                Picker("Processing Mode", selection: Binding(
+                    get: { s.processingMode },
+                    set: { mode in viewModel.updateSettings { $0.processingMode = mode } }
+                )) {
+                    ForEach(ProcessingMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text("\(s.processingMode.badge) — \(s.processingMode.detail)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if s.processingMode == .neuralFocus {
+                    Toggle("Lock Primary Speaker Pitch (F0*)", isOn: Binding(
+                        get: { s.neuralVoiceLock },
+                        set: { locked in viewModel.updateSettings { $0.neuralVoiceLock = locked } }
+                    ))
+                    .font(.caption.weight(.semibold))
+                    .tint(.teal)
+                }
+            }
+
+            Divider()
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Input Gain (Mic Preamp)")
@@ -209,50 +237,6 @@ struct AmplifierView: View {
                     .foregroundStyle(.secondary)
             }
 
-            let compEnabled = (s.processingMode != .unprocessed)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Spike Compressor")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    let grSuffix = (compEnabled && s.compressorPercent > 0 && t.compGainReductionDb >= 0.5)
-                        ? String(format: " (-%.1f dB)", t.compGainReductionDb)
-                        : ""
-                    Text(!compEnabled ? "Bypassed" : (s.compressorPercent == 0 ? "Off" : "\(s.compressorPercent)%\(grSuffix)"))
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(!compEnabled ? Color.secondary : (t.compGainReductionDb >= 3.0 ? Color.orange : Color.teal))
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(s.compressorPercent) },
-                        set: { val in viewModel.updateSettings { $0.compressorPercent = Int(val) } }
-                    ),
-                    in: 0...100,
-                    step: 5
-                )
-                .tint(.teal)
-                .disabled(!compEnabled)
-                Text("0.05 ms 5-band zero-ducking peak tamer · clamps clanks without dipping speech")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            let wdrcAllowed = (s.processingMode != .unprocessed && s.processingMode != .karaoke)
-            Toggle(isOn: Binding(
-                get: { s.wdrcEnabled && wdrcAllowed },
-                set: { enabled in viewModel.updateSettings { $0.wdrcEnabled = enabled } }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Soft Speech Lift (5-Band WDRC)")
-                        .font(.caption.weight(.semibold))
-                    Text("0.0 ms lift on soft consonants without raising room rumble")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .tint(.teal)
-            .disabled(!wdrcAllowed)
-
             let nrEnabled = (s.processingMode != .unprocessed && s.processingMode != .karaoke)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -275,158 +259,32 @@ struct AmplifierView: View {
                 .disabled(!nrEnabled)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Left / Right Balance")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(s.stereoBalancePercent == 0 ? "Center" : "\(s.stereoBalancePercent)%")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { Double(s.stereoBalancePercent) },
-                        set: { val in viewModel.updateSettings { $0.stereoBalancePercent = Int(val) } }
-                    ),
-                    in: -100...100,
-                    step: 5
-                )
-                .tint(.teal)
-            }
-
             Divider()
 
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: Binding(
-                    get: { s.ancEnabled },
-                    set: { enabled in viewModel.updateSettings { $0.ancEnabled = enabled } }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Headphone Active Noise Cancellation")
-                            .font(.subheadline.weight(.semibold))
-                        Text(s.ancEnabled
-                             ? String(format: "Active · Hum Lock +%.1f dB", t.ancLockDb)
-                             : "Tunable phase-inverted anti-noise for non-ANC headphones")
-                            .font(.caption2)
-                            .foregroundStyle(s.ancEnabled ? .teal : .secondary)
-                    }
-                }
-                .tint(.teal)
-
-                if s.ancEnabled {
-                    Picker("ANC Mode", selection: Binding(
-                        get: { s.ancMode },
-                        set: { mode in viewModel.updateSettings { $0.ancMode = mode } }
-                    )) {
-                        ForEach(AncMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    Text(s.ancMode.detail)
+            Toggle(isOn: Binding(
+                get: { s.ancEnabled },
+                set: { enabled in viewModel.updateSettings { $0.ancEnabled = enabled } }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Headphone Active Noise Cancellation")
+                        .font(.subheadline.weight(.semibold))
+                    Text(s.ancEnabled
+                         ? String(format: "Active · Hum Lock +%.1f dB", t.ancLockDb)
+                         : "Tunable phase-inverted anti-noise for non-ANC headphones")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(s.ancEnabled ? .teal : .secondary)
+                }
+            }
+            .tint(.teal)
 
-                    Toggle("Pure Quiet (Mute Voice Monitor)", isOn: Binding(
-                        get: { s.ancMuteVoice },
-                        set: { muted in viewModel.updateSettings { $0.ancMuteVoice = muted } }
-                    ))
-                    .font(.caption.weight(.medium))
-                    .tint(.teal)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Anti-Noise Strength")
-                                .font(.caption.weight(.semibold))
-                            Spacer()
-                            Text("\(s.ancStrengthPercent)%")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.teal)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(s.ancStrengthPercent) },
-                                set: { val in viewModel.updateSettings { $0.ancStrengthPercent = Int(val) } }
-                            ),
-                            in: 0...100,
-                            step: 5
-                        )
-                        .tint(.teal)
+            if s.ancEnabled {
+                HStack {
+                    Spacer()
+                    Button("Fine-tune ANC in Advanced DSP →") {
+                        advancedDspExpanded = true
                     }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Latency Match")
-                                .font(.caption.weight(.semibold))
-                            Spacer()
-                            Button("Sync HW Delay") {
-                                viewModel.syncAncDelayToHardware()
-                            }
-                            .font(.caption2.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            Text(String(format: "%.1f ms", s.ancDelayMs))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.teal)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(s.ancDelayMs) },
-                                set: { val in viewModel.updateSettings { $0.ancDelayMs = Float(val) } }
-                            ),
-                            in: 0...25,
-                            step: 0.5
-                        )
-                        .tint(.teal)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Phase Trim")
-                                .font(.caption.weight(.semibold))
-                            Spacer()
-                            if s.ancPhaseDeg != 0 {
-                                Button("0°") {
-                                    viewModel.updateSettings { $0.ancPhaseDeg = 0 }
-                                }
-                                .font(.caption2.weight(.semibold))
-                                .buttonStyle(.borderless)
-                            }
-                            Text(String(format: "%@%.0f°", s.ancPhaseDeg > 0 ? "+" : "", s.ancPhaseDeg))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.teal)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(s.ancPhaseDeg) },
-                                set: { val in viewModel.updateSettings { $0.ancPhaseDeg = Float(val) } }
-                            ),
-                            in: -180...180,
-                            step: 5
-                        )
-                        .tint(.teal)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("ANC Cutoff")
-                                .font(.caption.weight(.semibold))
-                            Spacer()
-                            Text("\(Int(s.ancCutoffHz)) Hz")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.teal)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { Double(s.ancCutoffHz) },
-                                set: { val in viewModel.updateSettings { $0.ancCutoffHz = Float(val) } }
-                            ),
-                            in: 80...600,
-                            step: 20
-                        )
-                        .tint(.teal)
-                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -435,34 +293,209 @@ struct AmplifierView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
+    private var advancedDspCard: some View {
+        DisclosureGroup("Advanced DSP & Tuning", isExpanded: $advancedDspExpanded) {
+            VStack(alignment: .leading, spacing: 14) {
+                captureSourceAndModeCard
+
+                let compEnabled = (s.processingMode != .unprocessed)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Spike Compressor")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        let grSuffix = (compEnabled && s.compressorPercent > 0 && t.compGainReductionDb >= 0.5)
+                            ? String(format: " (-%.1f dB)", t.compGainReductionDb)
+                            : ""
+                        Text(!compEnabled ? "Bypassed" : (s.compressorPercent == 0 ? "Off" : "\(s.compressorPercent)%\(grSuffix)"))
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(!compEnabled ? Color.secondary : (t.compGainReductionDb >= 3.0 ? Color.orange : Color.teal))
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(s.compressorPercent) },
+                            set: { val in viewModel.updateSettings { $0.compressorPercent = Int(val) } }
+                        ),
+                        in: 0...100,
+                        step: 5
+                    )
+                    .tint(.teal)
+                    .disabled(!compEnabled)
+                    Text("0.05 ms 5-band zero-ducking peak tamer · clamps clanks without dipping speech")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                let wdrcAllowed = (s.processingMode != .unprocessed && s.processingMode != .karaoke)
+                Toggle(isOn: Binding(
+                    get: { s.wdrcEnabled && wdrcAllowed },
+                    set: { enabled in viewModel.updateSettings { $0.wdrcEnabled = enabled } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Soft Speech Lift (5-Band WDRC)")
+                            .font(.caption.weight(.semibold))
+                        Text("0.0 ms lift on soft consonants without raising room rumble")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(.teal)
+                .disabled(!wdrcAllowed)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Left / Right Balance")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(s.stereoBalancePercent == 0 ? "Center" : "\(s.stereoBalancePercent)%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(s.stereoBalancePercent) },
+                            set: { val in viewModel.updateSettings { $0.stereoBalancePercent = Int(val) } }
+                        ),
+                        in: -100...100,
+                        step: 5
+                    )
+                    .tint(.teal)
+                }
+
+                if s.ancEnabled {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("ANC Fine-Tuning")
+                            .font(.subheadline.weight(.semibold))
+
+                        Picker("ANC Mode", selection: Binding(
+                            get: { s.ancMode },
+                            set: { mode in viewModel.updateSettings { $0.ancMode = mode } }
+                        )) {
+                            ForEach(AncMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(s.ancMode.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+
+                        Toggle("Pure Quiet (Mute Voice Monitor)", isOn: Binding(
+                            get: { s.ancMuteVoice },
+                            set: { muted in viewModel.updateSettings { $0.ancMuteVoice = muted } }
+                        ))
+                        .font(.caption.weight(.medium))
+                        .tint(.teal)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Anti-Noise Strength")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("\(s.ancStrengthPercent)%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.teal)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(s.ancStrengthPercent) },
+                                    set: { val in viewModel.updateSettings { $0.ancStrengthPercent = Int(val) } }
+                                ),
+                                in: 0...100,
+                                step: 5
+                            )
+                            .tint(.teal)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Latency Match")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Button("Sync HW Delay") {
+                                    viewModel.syncAncDelayToHardware()
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .buttonStyle(.borderless)
+                                Text(String(format: "%.1f ms", s.ancDelayMs))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.teal)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(s.ancDelayMs) },
+                                    set: { val in viewModel.updateSettings { $0.ancDelayMs = Float(val) } }
+                                ),
+                                in: 0...25,
+                                step: 0.5
+                            )
+                            .tint(.teal)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Phase Trim")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                if s.ancPhaseDeg != 0 {
+                                    Button("0°") {
+                                        viewModel.updateSettings { $0.ancPhaseDeg = 0 }
+                                    }
+                                    .font(.caption2.weight(.semibold))
+                                    .buttonStyle(.borderless)
+                                }
+                                Text(String(format: "%@%.0f°", s.ancPhaseDeg > 0 ? "+" : "", s.ancPhaseDeg))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.teal)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(s.ancPhaseDeg) },
+                                    set: { val in viewModel.updateSettings { $0.ancPhaseDeg = Float(val) } }
+                                ),
+                                in: -180...180,
+                                step: 5
+                            )
+                            .tint(.teal)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("ANC Cutoff")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text("\(Int(s.ancCutoffHz)) Hz")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.teal)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(s.ancCutoffHz) },
+                                    set: { val in viewModel.updateSettings { $0.ancCutoffHz = Float(val) } }
+                                ),
+                                in: 80...600,
+                                step: 20
+                            )
+                            .tint(.teal)
+                        }
+                    }
+                }
+
+                latencyBreakdownCard
+                karaokePracticeCard
+            }
+            .padding(.top, 8)
+        }
+        .font(.subheadline.weight(.semibold))
+        .padding()
+        .background(Color.ttCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
     private var captureSourceAndModeCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("DSP Processing & Source")
-                .font(.subheadline.weight(.semibold))
-
-            Picker("Processing Mode", selection: Binding(
-                get: { s.processingMode },
-                set: { mode in viewModel.updateSettings { $0.processingMode = mode } }
-            )) {
-                ForEach(ProcessingMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Text("\(s.processingMode.badge) — \(s.processingMode.detail)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if s.processingMode == .neuralFocus {
-                Toggle("Lock Primary Speaker Pitch (F0*)", isOn: Binding(
-                    get: { s.neuralVoiceLock },
-                    set: { locked in viewModel.updateSettings { $0.neuralVoiceLock = locked } }
-                ))
-                .font(.caption.weight(.semibold))
-                .tint(.teal)
-            }
-
             Picker("Fidelity Mode", selection: Binding(
                 get: { s.fidelityMode },
                 set: { mode in viewModel.updateSettings { $0.fidelityMode = mode } }
@@ -483,9 +516,6 @@ struct AmplifierView: View {
             }
             .pickerStyle(.segmented)
         }
-        .padding()
-        .background(Color.ttCardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private func statusPill(title: String, value: String) -> some View {

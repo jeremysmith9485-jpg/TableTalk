@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -229,6 +232,23 @@ fun RoomSetupSection(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Join voice call muted",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                )
+                Switch(
+                    checked = settings.joinMutedByDefault,
+                    onCheckedChange = { onUpdateSettings(settings.copy(joinMutedByDefault = it)) },
+                )
+            }
+
             Button(
                 onClick = {
                     if (selectedTab == TableModeTab.HOST) {
@@ -255,9 +275,9 @@ fun RoomSetupSection(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (selectedTab == TableModeTab.HOST) {
-                        "Create Room"
+                        "Create Room & Join Call"
                     } else {
-                        "Join Room"
+                        "Join Room & Call"
                     },
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -591,6 +611,12 @@ fun CallControlsPane(
     onOpenQuickMap: () -> Unit,
     onLaunchMapCamera: () -> Unit = {},
     frameToImageBitmap: (VideoFrameSnapshot) -> ImageBitmap?,
+    inputDb: Float = -85f,
+    isAudioRunning: Boolean = false,
+    pushToTalkPressed: Boolean = false,
+    onSetPushToTalkEnabled: (Boolean) -> Unit = {},
+    onSetPushToTalkPressed: (Boolean) -> Unit = {},
+    callQuickAudioSwitcher: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTableTonePalette.current
@@ -672,6 +698,23 @@ fun CallControlsPane(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Join voice call muted",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                )
+                Switch(
+                    checked = settings.joinMutedByDefault,
+                    onCheckedChange = { onUpdateSettings(settings.copy(joinMutedByDefault = it)) },
+                )
+            }
+
             Button(
                 onClick = {
                     if (selectedRoomTab == TableModeTab.HOST) {
@@ -697,7 +740,7 @@ fun CallControlsPane(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (selectedRoomTab == TableModeTab.HOST) "Create Room" else "Join Room",
+                    text = if (selectedRoomTab == TableModeTab.HOST) "Create Room & Join Call" else "Join Room & Call",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -967,23 +1010,83 @@ fun CallControlsPane(
                             )
                         }
                         if (voipState.inVoiceCall && voipState.localRole != PeerRole.MAP_CAM) {
-                            OutlinedButton(
-                                onClick = onToggleLocalMicMute,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 42.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (voipState.localMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                    contentDescription = if (voipState.localMicMuted) "Unmute mic" else "Mute mic",
-                                    tint = if (voipState.localMicMuted) palette.rosePrimary else palette.emeraldText,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (voipState.localMicMuted) "Unmute" else "Mute",
-                                    fontSize = 11.sp,
-                                )
+                            if (settings.pushToTalkEnabled) {
+                                val holdLabel = when {
+                                    pushToTalkPressed -> "Talking…"
+                                    platformCapabilities.shortcutModifierLabel != null -> "Hold to Talk (V)"
+                                    else -> "Hold to Talk"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (pushToTalkPressed) palette.emeraldBg else palette.cardBg,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (pushToTalkPressed) palette.emeraldText else palette.cardBorder,
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .pointerInput(settings.pushToTalkEnabled, voipState.inVoiceCall) {
+                                            detectTapGestures(
+                                                onPress = {
+                                                    onSetPushToTalkPressed(true)
+                                                    try {
+                                                        tryAwaitRelease()
+                                                    } finally {
+                                                        onSetPushToTalkPressed(false)
+                                                    }
+                                                },
+                                            )
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (pushToTalkPressed) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                            contentDescription = holdLabel,
+                                            tint = if (pushToTalkPressed) palette.emeraldText else palette.textSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = holdLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (pushToTalkPressed) palette.emeraldText else palette.textPrimary,
+                                        )
+                                        MiniMicLevelBars(
+                                            inputDb = inputDb,
+                                            isMuted = voipState.localMicMuted,
+                                            isActive = isAudioRunning,
+                                        )
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onToggleLocalMicMute,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 42.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (voipState.localMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                        contentDescription = if (voipState.localMicMuted) "Unmute mic" else "Mute mic",
+                                        tint = if (voipState.localMicMuted) palette.rosePrimary else palette.emeraldText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (voipState.localMicMuted) "Unmute" else "Mute",
+                                        fontSize = 11.sp,
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    MiniMicLevelBars(
+                                        inputDb = inputDb,
+                                        isMuted = voipState.localMicMuted,
+                                        isActive = isAudioRunning,
+                                    )
+                                }
                             }
                             OutlinedButton(
                                 onClick = onToggleLocalCamera,
@@ -999,6 +1102,29 @@ fun CallControlsPane(
                                 )
                             }
                         }
+                    }
+
+                    if (voipState.inVoiceCall && voipState.localRole != PeerRole.MAP_CAM) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilterChip(
+                                selected = !settings.pushToTalkEnabled,
+                                onClick = { onSetPushToTalkEnabled(false) },
+                                label = { Text("Open Mic", fontSize = 11.sp) },
+                            )
+                            FilterChip(
+                                selected = settings.pushToTalkEnabled,
+                                onClick = { onSetPushToTalkEnabled(true) },
+                                label = { Text("Push-to-Talk", fontSize = 11.sp) },
+                            )
+                        }
+                    }
+
+                    if (callQuickAudioSwitcher != null) {
+                        callQuickAudioSwitcher()
                     }
 
                     Row(
@@ -1055,6 +1181,60 @@ fun CallControlsPane(
                                         }
                                     },
                                     onSelect = { mode -> onUpdateSettings(settings.copy(voipAecMode = mode)) },
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Push-to-Talk Mode",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.textPrimary,
+                                    )
+                                    Text(
+                                        text = if (platformCapabilities.shortcutModifierLabel != null) {
+                                            "Mutes until Hold to Talk or V is held"
+                                        } else {
+                                            "Mutes until Hold to Talk is pressed"
+                                        },
+                                        fontSize = 10.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.pushToTalkEnabled,
+                                    onCheckedChange = onSetPushToTalkEnabled,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Hear Room Mic (Local Monitor)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.textPrimary,
+                                    )
+                                    Text(
+                                        text = "Mix local room voices into headphones during voice calls",
+                                        fontSize = 10.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.voipLocalMonitorEnabled,
+                                    onCheckedChange = {
+                                        onUpdateSettings(settings.copy(voipLocalMonitorEnabled = it))
+                                    },
                                 )
                             }
 
@@ -1839,6 +2019,42 @@ private fun ConnectionStatusPill(status: RelayConnectionStatus) {
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = statusColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniMicLevelBars(
+    inputDb: Float,
+    isMuted: Boolean,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalTableTonePalette.current
+    val norm = if (!isActive || isMuted) {
+        0f
+    } else {
+        ((inputDb + 60f) / 48f).coerceIn(0f, 1f)
+    }
+    val thresholds = floatArrayOf(0.12f, 0.30f, 0.50f, 0.72f, 0.90f)
+    val heightsDp = floatArrayOf(6f, 9f, 13f, 16f, 18f)
+    val activeColor = if (norm > 0.85f) palette.rosePrimary else palette.emeraldText
+    val inactiveColor = palette.textSecondary.copy(alpha = 0.28f)
+
+    Row(
+        modifier = modifier.height(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        for (i in thresholds.indices) {
+            val lit = norm >= thresholds[i]
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(heightsDp[i].dp)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(if (lit) activeColor else inactiveColor),
             )
         }
     }

@@ -28,6 +28,8 @@ import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.PlatformTarget
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.SavedZoomCrop
+import com.tabletalk.app.model.SessionBannerEvent
+import com.tabletalk.app.model.SessionBannerKind
 import com.tabletalk.app.model.SharedTableParticipant
 import com.tabletalk.app.model.SharedTableRoomState
 import com.tabletalk.app.model.SharedTableUiState
@@ -40,7 +42,9 @@ import com.tabletalk.app.ui.components.MapCamCalibrationOverlay
 import com.tabletalk.app.ui.theme.TableTalkTheme
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+import com.tabletalk.desktop.audio.AudioEndpointEntry
 import com.tabletalk.desktop.audio.DesktopAudioConfig
+import com.tabletalk.desktop.ui.DesktopCallAudioSwitcher
 import com.tabletalk.desktop.ui.DesktopHardwareCard
 import org.jetbrains.skia.Bitmap
 import org.junit.Assert.assertFalse
@@ -534,6 +538,94 @@ class AdaptiveLayoutRenderTest {
             assertFalse("Split panes must not overlap", leftPane!!.overlaps(rightPane!!))
         } finally {
             scene.close()
+        }
+    }
+
+    @Test
+    fun callAndMap_withPttQuickAudioSwitcherAndSessionBanner_rendersCleanlyAcrossTargets() {
+        val (sharedTable, voip) = sampleRoomState()
+        val endpoints = listOf(
+            AudioEndpointEntry("in1", "USB Condenser Mic", isInput = true, isDefault = true),
+            AudioEndpointEntry("out1", "Studio Headphones", isInput = false, isDefault = true),
+        )
+        val banner = SessionBannerEvent(id = 42L, message = "Aria started sharing Map Cam", kind = SessionBannerKind.SUCCESS)
+
+        for (caps in listOf(PlatformCapabilities.WINDOWS, PlatformCapabilities.LINUX, PlatformCapabilities.ANDROID)) {
+            val reported = LinkedHashMap<String, RectBounds>()
+            val isDesktop = caps.target == PlatformTarget.WINDOWS || caps.target == PlatformTarget.LINUX
+            val scene = ImageComposeScene(
+                width = 1180,
+                height = 760,
+                density = Density(1f),
+            ) {
+                TableTalkTheme(darkTheme = false) {
+                    TableToneApp(
+                        settings = DspSettings(userName = caps.defaultUserName, pushToTalkEnabled = true),
+                        telemetry = AudioTelemetry(isRunning = true, inputDb = -28f, totalLatencyMs = 6.2f, sampleRate = 48000),
+                        sharedTable = sharedTable,
+                        voipState = voip.copy(localMicMuted = false),
+                        loopbackHistory = emptyList(),
+                        platformCapabilities = caps,
+                        selectedWorkspace = TableWorkspace.CALL_AND_MAP,
+                        pushToTalkPressed = true,
+                        sessionBanner = banner,
+                        callQuickAudioSwitcher = if (isDesktop) {
+                            {
+                                DesktopCallAudioSwitcher(
+                                    config = DesktopAudioConfig(selectedInputId = "in1", selectedOutputId = "out1"),
+                                    endpoints = endpoints,
+                                    onUpdateConfig = {},
+                                    onRefreshEndpoints = {},
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onToggleEngine = {},
+                        onUpdateSettings = {},
+                        onSelectVocalProfile = {},
+                        onChangeBandGain = { _, _ -> },
+                        onPlayTestChime = {},
+                        onMeasureLoopback = {},
+                        onApplyPixel8aPreset = {},
+                        onApplyAlexaTab8Preset = {},
+                        onSwitchToBtScoLowLag = {},
+                        onApplyMinLagPreset = {},
+                        onApplyBalancedPreset = {},
+                        onToggleKaraokeMode = {},
+                        onApplyLoopbackRun = {},
+                        onClearLoopbackHistory = {},
+                        onSetMediaVolumePercent = {},
+                        onRaiseMediaVolumeTo65 = {},
+                        onHostTable = {},
+                        onJoinTable = {},
+                        onLeaveTable = {},
+                        onToggleListenerMute = {},
+                        onBoundsReport = { key, l, t, r, b ->
+                            reported[key] = RectBounds(l, t, r, b)
+                        },
+                    )
+                }
+            }
+            try {
+                val img = scene.render()
+                img.close()
+                val topBar = reported["top_bar"]
+                val rail = reported["left_rail"]
+                val sessionBannerBounds = reported["session_banner"]
+                val leftPane = reported["split_left"]
+                val rightPane = reported["split_right"]
+                assertNotNull("${caps.target} missing top_bar", topBar)
+                assertNotNull("${caps.target} missing left_rail", rail)
+                assertNotNull("${caps.target} missing session_banner", sessionBannerBounds)
+                assertNotNull("${caps.target} missing split_left", leftPane)
+                assertNotNull("${caps.target} missing split_right", rightPane)
+                assertFalse("${caps.target} session_banner overlaps top_bar", sessionBannerBounds!!.overlaps(topBar!!))
+                assertFalse("${caps.target} session_banner overlaps left_rail", sessionBannerBounds.overlaps(rail!!))
+                assertFalse("${caps.target} split panes overlap", leftPane!!.overlaps(rightPane!!))
+            } finally {
+                scene.close()
+            }
         }
     }
 }

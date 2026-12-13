@@ -22,9 +22,12 @@ import com.tabletalk.app.model.NormalizedPoint
 import com.tabletalk.app.model.NotesWorkspaceState
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
+import com.tabletalk.app.model.PushToTalkEngine
 import com.tabletalk.app.model.RoomPermissions
 import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.ScannerQueueItem
+import com.tabletalk.app.model.SessionBannerEvent
+import com.tabletalk.app.model.SessionEventDiffer
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.SheetCanvasToolbarState
 import com.tabletalk.app.model.SheetInkEngine
@@ -36,6 +39,7 @@ import com.tabletalk.app.model.SheetQuadDefaults
 import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.model.SheetTextStamp
 import com.tabletalk.app.model.ShortcutMuteAction
+import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
@@ -60,6 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -178,6 +183,18 @@ class DesktopViewModel(
     private val _calibratingMapCam = MutableStateFlow(false)
     val calibratingMapCam: StateFlow<Boolean> = _calibratingMapCam.asStateFlow()
 
+    private val _activeWorkspace = MutableStateFlow(prefs.loadLastWorkspace())
+    val activeWorkspace: StateFlow<TableWorkspace> = _activeWorkspace.asStateFlow()
+
+    private val _pushToTalkPressed = MutableStateFlow(false)
+    val pushToTalkPressed: StateFlow<Boolean> = _pushToTalkPressed.asStateFlow()
+
+    private val sessionEventDiffer = SessionEventDiffer()
+    private val _sessionBanner = MutableStateFlow<SessionBannerEvent?>(null)
+    val sessionBanner: StateFlow<SessionBannerEvent?> = _sessionBanner.asStateFlow()
+    private var bannerDismissJob: Job? = null
+    private var pendingAutoJoinVoice: Boolean = false
+
     private val _showQuickMapSetup = MutableStateFlow(false)
     val showQuickMapSetup: StateFlow<Boolean> = _showQuickMapSetup.asStateFlow()
 
@@ -236,6 +253,19 @@ class DesktopViewModel(
                 )
                 voipCoordinator.setMapSyncActive(tableState.room != null)
                 syncSharedMapCamState(tableState, voip)
+                val events = sessionEventDiffer.diff(tableState.room, tableState.myClientId)
+                events.lastOrNull()?.let(::showSessionBanner)
+                if (pendingAutoJoinVoice && tableState.room != null) {
+                    pendingAutoJoinVoice = false
+                    if (voip.localRole != PeerRole.MAP_CAM) {
+                        val initialMuted = PushToTalkEngine.resolveInitialCallMute(
+                            joinMutedByDefault = _settings.value.joinMutedByDefault,
+                            pushToTalkEnabled = _settings.value.pushToTalkEnabled,
+                            localRole = voip.localRole,
+                        )
+                        joinVoiceCall(startMuted = initialMuted)
+                    }
+                }
             }
         }
         scope.launch(Dispatchers.IO) {
@@ -285,6 +315,30 @@ class DesktopViewModel(
                 !mapSyncChannel.state.value.quickMapInitialized
             ) {
                 mapSyncChannel.showSharedCameraFeedLocally()
+            }
+        }
+    }
+
+    fun selectWorkspace(workspace: TableWorkspace) {
+        if (_activeWorkspace.value != workspace) {
+            _activeWorkspace.value = workspace
+            prefs.saveLastWorkspace(workspace)
+        }
+    }
+
+    fun dismissSessionBanner() {
+        bannerDismissJob?.cancel()
+        bannerDismissJob = null
+        _sessionBanner.value = null
+    }
+
+    private fun showSessionBanner(event: SessionBannerEvent) {
+        _sessionBanner.value = event
+        bannerDismissJob?.cancel()
+        bannerDismissJob = scope.launch {
+            delay(3200L)
+            if (_sessionBanner.value?.id == event.id) {
+                _sessionBanner.value = null
             }
         }
     }
@@ -510,6 +564,7 @@ class DesktopViewModel(
 
     fun hostSharedTable() {
         val s = _settings.value
+        pendingAutoJoinVoice = true
         engine.sharedTableClient.hostTable(
             serverOrigin = s.serverOrigin,
             hostName = s.userName,
@@ -521,18 +576,21 @@ class DesktopViewModel(
 
     fun joinSharedTable(roomCode: String) {
         val s = _settings.value
-        val next = s.copy(captureSource = CaptureSource.REMOTE_TABLE)
-        updateSettings(next)
+        pendingAutoJoinVoice = true
         engine.sharedTableClient.joinTable(
-            serverOrigin = next.serverOrigin,
+            serverOrigin = s.serverOrigin,
             roomCode = roomCode,
-            guestName = next.userName,
+            guestName = s.userName,
             headphoneLabel = telemetry.value.activeOutputLabel,
         )
         if (!telemetry.value.isRunning) startAmplifier()
     }
 
     fun leaveSharedTable() {
+        pendingAutoJoinVoice = false
+        _pushToTalkPressed.value = false
+        sessionEventDiffer.reset()
+        dismissSessionBanner()
         _calibratingMapCam.value = false
         desktopWebRtcEngine.setMapCameraRunning(false)
         voipCoordinator.setMapCamSharing(false)
@@ -546,6 +604,8 @@ class DesktopViewModel(
     }
 
     fun joinAsDedicatedMapCam(roomCode: String) {
+        pendingAutoJoinVoice = false
+        _pushToTalkPressed.value = false
         refreshMapCamDevices()
         leaveVoiceCall()
         if (telemetry.value.isRunning) {
@@ -746,7 +806,7 @@ class DesktopViewModel(
         engine.sharedTableClient.setListenerMuted(!sharedTable.value.isListenerMuted)
     }
 
-    fun joinVoiceCall() {
+    fun joinVoiceCall(startMuted: Boolean? = null) {
         val cur = _settings.value
         val next = cur.copy(
             captureSource = CaptureSource.PHONE_MIC,
@@ -756,10 +816,17 @@ class DesktopViewModel(
         if (!telemetry.value.isRunning) {
             startAmplifier()
         }
-        voipCoordinator.joinVoiceCall()
+        val effectiveMuted = startMuted ?: PushToTalkEngine.resolveInitialCallMute(
+            joinMutedByDefault = next.joinMutedByDefault,
+            pushToTalkEnabled = next.pushToTalkEnabled,
+            localRole = voipState.value.localRole,
+        )
+        _pushToTalkPressed.value = false
+        voipCoordinator.joinVoiceCall(startMuted = effectiveMuted)
     }
 
     fun leaveVoiceCall() {
+        _pushToTalkPressed.value = false
         desktopWebRtcEngine.setLocalCameraRunning(false)
         voipCoordinator.setLocalCameraEnabled(false)
         voipCoordinator.leaveVoiceCall()
@@ -770,6 +837,55 @@ class DesktopViewModel(
 
     fun toggleLocalMicMute() {
         voipCoordinator.setLocalMicMuted(!voipState.value.localMicMuted)
+    }
+
+    fun setPushToTalkEnabled(enabled: Boolean) {
+        updateSettings(_settings.value.copy(pushToTalkEnabled = enabled))
+        _pushToTalkPressed.value = false
+        val voip = voipState.value
+        if (voip.inVoiceCall) {
+            voipCoordinator.setLocalMicMuted(
+                PushToTalkEngine.resolveMuteForPttToggle(
+                    enablePtt = enabled,
+                    currentlyMuted = voip.localMicMuted,
+                    localRole = voip.localRole,
+                ),
+            )
+        }
+    }
+
+    fun setPushToTalkPressed(pressed: Boolean) {
+        val voip = voipState.value
+        if (!pressed) {
+            if (_pushToTalkPressed.value) {
+                _pushToTalkPressed.value = false
+                if (voip.inVoiceCall && _settings.value.pushToTalkEnabled) {
+                    voipCoordinator.setLocalMicMuted(
+                        PushToTalkEngine.resolveMuteForPttHold(
+                            pressed = false,
+                            pushToTalkEnabled = true,
+                            inVoiceCall = true,
+                            localRole = voip.localRole,
+                            currentMuted = voip.localMicMuted,
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        if (!voip.inVoiceCall || !_settings.value.pushToTalkEnabled || voip.localRole == PeerRole.MAP_CAM) {
+            return
+        }
+        _pushToTalkPressed.value = true
+        voipCoordinator.setLocalMicMuted(
+            PushToTalkEngine.resolveMuteForPttHold(
+                pressed = true,
+                pushToTalkEnabled = true,
+                inVoiceCall = true,
+                localRole = voip.localRole,
+                currentMuted = voip.localMicMuted,
+            ),
+        )
     }
 
     fun toggleLocalCamera() {

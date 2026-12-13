@@ -212,7 +212,7 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDat
         self.engineFactory = engineFactory
     }
 
-    func joinVoiceCall() {
+    func joinVoiceCall(startMuted: Bool? = nil) {
         lock.lock()
         if localRole == .mapCam {
             inVoiceCall = false
@@ -221,6 +221,9 @@ final class VoipMeshCoordinator: ObservableObject, VoipSignalingListener, MapDat
             return
         }
         inVoiceCall = true
+        if let startMuted {
+            localMicMuted = startMuted
+        }
         let toNegotiate = reconcileSessionsLocked()
         let shouldPublish = currentRoom != nil
         let micMuted = localMicMuted

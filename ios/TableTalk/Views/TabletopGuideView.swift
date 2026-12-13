@@ -51,6 +51,7 @@ struct TabletopGuideView: View {
                     icon: "keyboard",
                     points: [
                         "Cmd + Shift + M — Mute / Unmute Mic (or Toggle Listening)",
+                        "V (Hold in Call) — Push-to-Talk (when PTT mode is enabled)",
                         "Cmd + Shift + F — Toggle Floating Quick-Reference Mini-Sheet",
                         "Space (Hold on Map) — Temporary Laser Pointer (click to ping)",
                         "Cmd + 1..4 — Switch Workspaces (Audio, Call & Map, Sheets, Setup)"

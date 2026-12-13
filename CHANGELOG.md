@@ -2,6 +2,18 @@
 
 Version numbers are tracked here with `gradle.properties` (`tabletalkVersion` / `tabletalkBuildNumber`) as the single source of truth across all 5 OS targets and `server/signaling`.
 
+## v1.3.7 (Build 21)
+- **1-Step Room + Voice Call Entry & Persistent Launch Workspace**:
+  - Updated fresh-install launch workspace to `Call & Map` (`TableWorkspace.DEFAULT_LAUNCH`) and persisted `lastWorkspace` across Windows, Linux, Android, macOS, and iOS ([DesktopPreferences.kt](desktop/src/main/kotlin/com/tabletalk/desktop/data/DesktopPreferences.kt), [TableTonePreferences.kt](app/src/main/java/com/tabletalk/app/data/TableTonePreferences.kt), [TableTalkViewModel.swift](ios/TableTalk/ViewModels/TableTalkViewModel.swift)).
+  - `Create Room` / `Join Room` now automatically enters the WebRTC Opus voice call (`Create Room & Join Call` / `Join Room & Call`), with a `"Join voice call muted"` pre-entry switch.
+  - Defaulted `voipLocalMonitorEnabled` to `false` during remote voice calls (matching C++, Kotlin, and Swift), with a 1-tap **"Hear Room Mic (Local Monitor)"** toggle in `Call Settings` for hybrid in-person + remote tables.
+- **Push-to-Talk, Quick Mic/Output Switcher, Live Meters & Session Banners**:
+  - Added opt-in **Push-to-Talk (PTT)** mode (tactile **Hold to Talk** button on all OSes + `Hold V` hotkey on Windows/Linux/macOS, 1-tap `Open Mic` / `Push-to-Talk` chips, and `Call Settings` toggle) backed by [PushToTalkEngine](shared/src/main/kotlin/com/tabletalk/app/model/WorkspaceNavigation.kt).
+  - Added live 5-bar mic input meters (`MiniMicLevelBars`) beside Mute/Hold-to-Talk and a compact **Input Mic & Output Device switcher** inside `Call & Map` for desktop OSes (`DesktopCallAudioSwitcher` on Windows/Linux and native CoreAudio pickers on macOS, isolated per `AGENTS.md` Rule 4).
+  - Added subtle auto-dismissing room event pill banners ([SessionEventDiffer](shared/src/main/kotlin/com/tabletalk/app/model/SessionBannerModels.kt)) when players join/leave, Map Cam starts/changes, or GM drawing permissions change.
+- **Progressive Disclosure in `Audio` & Cleaner `Setup`**:
+  - Tucked `Spike Compressor`, `5-Band WDRC`, `ANC Fine-Tuning`, `Ear Balance`, capture source/fidelity, hardware buffers, `Karaoke`, and `Latency Lab` into an expandable **Advanced DSP & Tuning** section across [AmplifierSection.kt](shared-ui/src/main/kotlin/com/tabletalk/app/ui/screens/AmplifierSection.kt) and [AmplifierView.swift](ios/TableTalk/Views/AmplifierView.swift), and removed the duplicate shortcuts strip from [DesktopHardwareCard.kt](desktop/src/main/kotlin/com/tabletalk/desktop/ui/DesktopHardwareCard.kt).
+
 ## v1.3.6 (Build 20)
 - **Shared Room Map Cam Across All Call Participants**:
   - Tracked `room.mapCamPeerId` for any room participant actively streaming `mapCamSharing` (`GM`, `Player`, or `Dedicated Map Cam`) in [roomManager.ts](server/signaling/src/roomManager.ts), [SharedTableClient.kt](shared/src/main/kotlin/com/tabletalk/app/network/SharedTableClient.kt), [VoipMeshCoordinator.kt](shared/src/main/kotlin/com/tabletalk/app/network/VoipMeshCoordinator.kt), and Apple Swift mirrors ([SharedTableClient.swift](ios/TableTalk/Network/SharedTableClient.swift), [VoipMeshCoordinator.swift](ios/TableTalk/Network/VoipMeshCoordinator.swift)), automatically stopping displaced local map streams when another participant shares.

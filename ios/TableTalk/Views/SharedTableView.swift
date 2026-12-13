@@ -7,6 +7,14 @@ struct RoomSetupCardView: View {
 
     private var ui: SharedTableUiState { viewModel.sharedTableClient.uiState }
 
+    private var pttHoldIdleLabel: String {
+        #if os(macOS)
+        return "Hold to Talk (V)"
+        #else
+        return "Hold to Talk"
+        #endif
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             if let room = ui.room {
@@ -65,10 +73,16 @@ struct RoomSetupCardView: View {
             }
             .pickerStyle(.segmented)
 
+            Toggle("Join voice call muted", isOn: Binding(
+                get: { viewModel.settings.joinMutedByDefault },
+                set: { muted in viewModel.updateSettings { $0.joinMutedByDefault = muted } }
+            ))
+            .font(.caption.weight(.medium))
+
             Button {
                 viewModel.hostSharedTable()
             } label: {
-                Label("Create Room", systemImage: "antenna.radiowaves.left.and.right")
+                Label("Create Room & Join Call", systemImage: "antenna.radiowaves.left.and.right")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
             }
@@ -82,8 +96,7 @@ struct RoomSetupCardView: View {
                     .textFieldStyle(.roundedBorder)
                     .ttRoomCodeInputStyle()
 
-                Button("Join Room") {
-                    viewModel.updateSettings { $0.captureSource = .remoteTable }
+                Button("Join Room & Call") {
                     viewModel.joinSharedTable()
                 }
                 .buttonStyle(.bordered)
@@ -198,6 +211,14 @@ struct CallAndMapWorkspaceView: View {
     @State private var cameraPickerExpanded: Bool = false
 
     private var ui: SharedTableUiState { viewModel.sharedTableClient.uiState }
+
+    private var pttHoldIdleLabel: String {
+        #if os(macOS)
+        return "Hold to Talk (V)"
+        #else
+        return "Hold to Talk"
+        #endif
+    }
 
     var body: some View {
         if isWide {
@@ -372,15 +393,20 @@ struct CallAndMapWorkspaceView: View {
                             .ttRoomCodeInputStyle()
                     }
 
+                    Toggle("Join voice call muted", isOn: Binding(
+                        get: { viewModel.settings.joinMutedByDefault },
+                        set: { muted in viewModel.updateSettings { $0.joinMutedByDefault = muted } }
+                    ))
+                    .font(.caption.weight(.medium))
+
                     Button {
                         if roomModeTab == 0 {
                             viewModel.hostSharedTable()
                         } else {
-                            viewModel.updateSettings { $0.captureSource = .remoteTable }
                             viewModel.joinSharedTable()
                         }
                     } label: {
-                        Label(roomModeTab == 0 ? "Create Room" : "Join Room",
+                        Label(roomModeTab == 0 ? "Create Room & Join Call" : "Join Room & Call",
                               systemImage: roomModeTab == 0 ? "antenna.radiowaves.left.and.right" : "headphones")
                             .frame(maxWidth: .infinity)
                     }
@@ -728,13 +754,53 @@ struct CallAndMapWorkspaceView: View {
                 .disabled(voip.localRole == .mapCam)
 
                 if voip.inVoiceCall && voip.localRole != .mapCam {
-                    Button {
-                        viewModel.toggleLocalMicMute()
-                    } label: {
-                        Label(voip.localMicMuted ? "Unmute" : "Mute",
-                              systemImage: voip.localMicMuted ? "mic.slash.fill" : "mic.fill")
+                    if viewModel.settings.pushToTalkEnabled {
+                        HStack(spacing: 6) {
+                            Image(systemName: viewModel.pushToTalkPressed ? "mic.fill" : "mic.slash.fill")
+                                .foregroundStyle(viewModel.pushToTalkPressed ? Color.green : Color.secondary)
+                            Text(viewModel.pushToTalkPressed ? "Talking…" : pttHoldIdleLabel)
+                                .font(.caption.weight(.semibold))
+                            MiniMicLevelBarsView(
+                                inputDb: tel.inputDb,
+                                isMuted: voip.localMicMuted,
+                                isActive: tel.isRunning
+                            )
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(viewModel.pushToTalkPressed ? Color.green.opacity(0.18) : Color.secondary.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(viewModel.pushToTalkPressed ? Color.green : Color.secondary.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    if !viewModel.pushToTalkPressed {
+                                        viewModel.setPushToTalkPressed(true)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    viewModel.setPushToTalkPressed(false)
+                                }
+                        )
+                    } else {
+                        Button {
+                            viewModel.toggleLocalMicMute()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Label(voip.localMicMuted ? "Unmute" : "Mute",
+                                      systemImage: voip.localMicMuted ? "mic.slash.fill" : "mic.fill")
+                                MiniMicLevelBarsView(
+                                    inputDb: tel.inputDb,
+                                    isMuted: voip.localMicMuted,
+                                    isActive: tel.isRunning
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
 
                     Button {
                         viewModel.toggleLocalCamera()
@@ -746,8 +812,78 @@ struct CallAndMapWorkspaceView: View {
                 }
             }
 
+            if voip.inVoiceCall && voip.localRole != .mapCam {
+                HStack(spacing: 8) {
+                    Button("Open Mic") {
+                        viewModel.setPushToTalkEnabled(false)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(!viewModel.settings.pushToTalkEnabled ? .teal : .secondary)
+
+                    Button("Push-to-Talk") {
+                        viewModel.setPushToTalkEnabled(true)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(viewModel.settings.pushToTalkEnabled ? .teal : .secondary)
+                }
+            }
+
+            #if os(macOS)
+            HStack(spacing: 6) {
+                Menu {
+                    Button("Default Mic") { viewModel.selectedMacInputId = 0 }
+                    ForEach(viewModel.macInputDevices, id: \.deviceId) { d in
+                        Button(d.name) { viewModel.selectedMacInputId = d.deviceId }
+                    }
+                } label: {
+                    let inLabel = viewModel.macInputDevices.first(where: { $0.deviceId == viewModel.selectedMacInputId })?.name ?? "Default Mic"
+                    Label(inLabel, systemImage: "mic.fill")
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+
+                Menu {
+                    Button("Default Output") { viewModel.selectedMacOutputId = 0 }
+                    ForEach(viewModel.macOutputDevices, id: \.deviceId) { d in
+                        Button(d.name) { viewModel.selectedMacOutputId = d.deviceId }
+                    }
+                } label: {
+                    let outLabel = viewModel.macOutputDevices.first(where: { $0.deviceId == viewModel.selectedMacOutputId })?.name ?? "Default Output"
+                    Label(outLabel, systemImage: "headphones")
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    viewModel.refreshMacDevices()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption2)
+                }
+                .buttonStyle(.bordered)
+            }
+            #endif
+
             DisclosureGroup("Call Settings", isExpanded: $callSettingsExpanded) {
                 VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Push-to-Talk Mode", isOn: Binding(
+                        get: { viewModel.settings.pushToTalkEnabled },
+                        set: { enabled in viewModel.setPushToTalkEnabled(enabled) }
+                    ))
+                    .font(.caption)
+
+                    Toggle("Hear Room Mic (Local Monitor)", isOn: Binding(
+                        get: { viewModel.settings.voipLocalMonitorEnabled },
+                        set: { enabled in viewModel.updateSettings { $0.voipLocalMonitorEnabled = enabled } }
+                    ))
+                    .font(.caption)
+
                     Picker("Echo Cancellation", selection: Binding(
                         get: { viewModel.settings.voipAecMode },
                         set: { mode in viewModel.updateSettings { $0.voipAecMode = mode } }
@@ -787,5 +923,33 @@ struct SharedTableView: View {
 
     var body: some View {
         CallAndMapWorkspaceView(viewModel: viewModel, isWide: false)
+    }
+}
+
+private struct MiniMicLevelBarsView: View {
+    let inputDb: Float
+    let isMuted: Bool
+    let isActive: Bool
+
+    private var normalized: Float {
+        guard isActive, !isMuted else { return 0 }
+        return max(0, min(1, (inputDb + 60.0) / 48.0))
+    }
+
+    var body: some View {
+        let thresholds: [Float] = [0.12, 0.30, 0.50, 0.72, 0.90]
+        let heights: [CGFloat] = [5, 8, 11, 14, 16]
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<thresholds.count, id: \.self) { idx in
+                let lit = normalized >= thresholds[idx]
+                let barColor: Color = lit
+                    ? (normalized > 0.85 ? .red : .green)
+                    : Color.secondary.opacity(0.3)
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(barColor)
+                    .frame(width: 2.5, height: heights[idx])
+            }
+        }
+        .frame(height: 16, alignment: .bottom)
     }
 }

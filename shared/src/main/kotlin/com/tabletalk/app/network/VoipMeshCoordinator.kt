@@ -173,7 +173,7 @@ class VoipMeshCoordinator(
         return sentCount
     }
 
-    fun joinVoiceCall() {
+    fun joinVoiceCall(startMuted: Boolean? = null) {
         val (shouldPublish, toNegotiate) = synchronized(lock) {
             if (localRole == PeerRole.MAP_CAM) {
                 inVoiceCall = false
@@ -181,6 +181,9 @@ class VoipMeshCoordinator(
                 return@synchronized Pair(false, emptyList<String>())
             }
             inVoiceCall = true
+            if (startMuted != null) {
+                localMicMuted = startMuted
+            }
             val list = reconcileSessionsLocked()
             emitStateLocked()
             Pair(currentRoom != null, list)

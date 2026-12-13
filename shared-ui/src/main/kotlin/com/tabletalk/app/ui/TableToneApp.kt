@@ -1,7 +1,11 @@
 package com.tabletalk.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,15 +25,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,6 +87,8 @@ import com.tabletalk.app.model.NavigationChromeStyle
 import com.tabletalk.app.model.NotesWorkspaceState
 import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.SavedZoomCrop
+import com.tabletalk.app.model.SessionBannerEvent
+import com.tabletalk.app.model.SessionBannerKind
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.SheetCanvasToolbarState
 import com.tabletalk.app.model.SheetInkPage
@@ -107,6 +116,13 @@ import com.tabletalk.app.ui.screens.TabletopGuideSection
 import com.tabletalk.app.ui.theme.LocalTableTonePalette
 import com.tabletalk.app.vision.CameraDeviceOption
 import com.tabletalk.app.vision.MapCamCalibrationConfig
+
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+)
 
 private fun TableWorkspace.icon(): ImageVector = when (this) {
     TableWorkspace.AUDIO -> Icons.Rounded.Hearing
@@ -210,8 +226,8 @@ fun TableToneApp(
     restoredZoomCrop: SavedZoomCrop? = null,
     restoredZoomCropSeq: Int = 0,
     platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
-    appVersionName: String = "1.3.6",
-    appVersionCode: Int = 20,
+    appVersionName: String = "1.3.7",
+    appVersionCode: Int = 21,
     audioInspectorTitle: String = platformCapabilities.audioInspectorTitle,
     audioInspectorSubtitle: String = platformCapabilities.audioInspectorSubtitle,
     onShareInvite: ((String, String) -> Unit)? = null,
@@ -223,10 +239,16 @@ fun TableToneApp(
     onToggleFloatingMiniSheet: (() -> Unit)? = null,
     spaceHoldToPoint: Boolean = false,
     showDesktopShortcuts: Boolean = false,
+    pushToTalkPressed: Boolean = false,
+    onSetPushToTalkEnabled: (Boolean) -> Unit = {},
+    onSetPushToTalkPressed: (Boolean) -> Unit = {},
+    sessionBanner: SessionBannerEvent? = null,
+    onDismissSessionBanner: () -> Unit = {},
+    callQuickAudioSwitcher: (@Composable () -> Unit)? = null,
     onBoundsReport: ((regionKey: String, left: Float, top: Float, right: Float, bottom: Float) -> Unit)? = null,
 ) {
     val palette = LocalTableTonePalette.current
-    var internalWorkspace by rememberSaveable { mutableStateOf(TableWorkspace.AUDIO) }
+    var internalWorkspace by rememberSaveable { mutableStateOf(TableWorkspace.DEFAULT_LAUNCH) }
     var audioSubPane by rememberSaveable { mutableStateOf(AudioSubPane.AMPLIFIER) }
 
     val activeWorkspace = selectedWorkspace ?: internalWorkspace
@@ -691,6 +713,12 @@ fun TableToneApp(
                                             onOpenQuickMap = { onSetShowQuickMapSetup(true) },
                                             onLaunchMapCamera = onToggleMapCamSharing,
                                             frameToImageBitmap = frameToImageBitmap,
+                                            inputDb = telemetry.inputDb,
+                                            isAudioRunning = telemetry.isRunning,
+                                            pushToTalkPressed = pushToTalkPressed,
+                                            onSetPushToTalkEnabled = onSetPushToTalkEnabled,
+                                            onSetPushToTalkPressed = onSetPushToTalkPressed,
+                                            callQuickAudioSwitcher = callQuickAudioSwitcher,
                                         )
                                     }
                                     Column(
@@ -767,6 +795,12 @@ fun TableToneApp(
                                         onOpenQuickMap = { onSetShowQuickMapSetup(true) },
                                         onLaunchMapCamera = onToggleMapCamSharing,
                                         frameToImageBitmap = frameToImageBitmap,
+                                        inputDb = telemetry.inputDb,
+                                        isAudioRunning = telemetry.isRunning,
+                                        pushToTalkPressed = pushToTalkPressed,
+                                        onSetPushToTalkEnabled = onSetPushToTalkEnabled,
+                                        onSetPushToTalkPressed = onSetPushToTalkPressed,
+                                        callQuickAudioSwitcher = callQuickAudioSwitcher,
                                     )
                                     BattlemapWorkspacePane(
                                         sharedTable = sharedTable,
@@ -955,6 +989,67 @@ fun TableToneApp(
                         ),
                         modifier = Modifier.reportBounds("mini_sheet", onBoundsReport),
                     )
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = sessionBanner != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+                            .reportBounds("session_banner", onBoundsReport),
+                    ) {
+                        sessionBanner?.let { banner ->
+                            val (bg, border, fg, icon) = when (banner.kind) {
+                                SessionBannerKind.SUCCESS -> Quadruple(
+                                    palette.emeraldBg,
+                                    palette.emeraldText.copy(alpha = 0.45f),
+                                    palette.emeraldText,
+                                    Icons.Rounded.CheckCircle,
+                                )
+                                SessionBannerKind.WARNING -> Quadruple(
+                                    palette.amberBg,
+                                    palette.amberBorder,
+                                    palette.amberText,
+                                    Icons.Rounded.WarningAmber,
+                                )
+                                SessionBannerKind.INFO -> Quadruple(
+                                    palette.accentBlueTint,
+                                    palette.accentBlue.copy(alpha = 0.4f),
+                                    palette.accentBlue,
+                                    Icons.Rounded.Info,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = bg,
+                                border = BorderStroke(1.dp, border),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.clickable(onClick = onDismissSessionBanner),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = fg,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = banner.message,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

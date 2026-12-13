@@ -16,6 +16,47 @@ enum class TableWorkspace(
     CALL_AND_MAP("Call & Map", "Call & Map", "Room · Voice Call · Shared Map"),
     SHEET_AND_NOTES("Sheet & Notes", "Sheets", "Character Sheets · Notes"),
     SETUP("Setup", "Setup", "Audio Hardware · Server · Guide"),
+    ;
+
+    companion object {
+        val DEFAULT_LAUNCH: TableWorkspace = CALL_AND_MAP
+
+        fun fromName(raw: String?): TableWorkspace =
+            entries.firstOrNull { it.name == raw } ?: DEFAULT_LAUNCH
+    }
+}
+
+/**
+ * Pure Push-to-Talk mute transition helpers shared across Android, Desktop, and tests.
+ */
+object PushToTalkEngine {
+    fun resolveInitialCallMute(
+        joinMutedByDefault: Boolean,
+        pushToTalkEnabled: Boolean,
+        localRole: PeerRole,
+    ): Boolean = localRole == PeerRole.MAP_CAM || joinMutedByDefault || pushToTalkEnabled
+
+    fun resolveMuteForPttToggle(
+        enablePtt: Boolean,
+        currentlyMuted: Boolean,
+        localRole: PeerRole,
+    ): Boolean = when {
+        localRole == PeerRole.MAP_CAM -> true
+        enablePtt -> true
+        else -> false
+    }
+
+    fun resolveMuteForPttHold(
+        pressed: Boolean,
+        pushToTalkEnabled: Boolean,
+        inVoiceCall: Boolean,
+        localRole: PeerRole,
+        currentMuted: Boolean,
+    ): Boolean = when {
+        localRole == PeerRole.MAP_CAM -> true
+        !inVoiceCall || !pushToTalkEnabled -> currentMuted
+        else -> !pressed
+    }
 }
 
 enum class AudioSubPane(val label: String) {

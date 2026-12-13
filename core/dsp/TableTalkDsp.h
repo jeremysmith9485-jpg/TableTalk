@@ -50,7 +50,7 @@ struct DspParams {
     bool voipActive = false;         // Full-duplex VoIP call active (captures clean near-end TX + mixes far-end RX)
     bool speakerphoneAecEnabled = false; // Route-aware C++17 AEC active on speakerphone (bypassed on headphones)
     float voipMixGainDb = 0.0f;      // Far-end VoIP playback trim (-12..+12 dB)
-    bool voipLocalMonitorEnabled = true; // Mix denoised local voice monitor when wearing headphones during VoIP
+    bool voipLocalMonitorEnabled = false; // Mix denoised local voice monitor when wearing headphones during VoIP
     int32_t bufferProfile = 0;       // 0=ULTRA_1X, 1=FAST_2X, 2=STABLE_4X
     int32_t manualBufferFrames = 0;  // 0=Auto (scale from hardware burst)
     bool lockMinimumBuffer = false;  // Force minimum endpoint render & ring cushion

@@ -8,7 +8,7 @@ struct ContentView: View {
     @State private var audioSubPane: AudioSubPane = .amplifier
 
     private var versionLabel: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.6"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.7"
         return "v\(ver)"
     }
 
@@ -35,6 +35,7 @@ struct ContentView: View {
                         ZStack {
                             wideWorkspaceContent
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            sessionBannerOverlay
                             FloatingSheetOverlay(
                                 viewModel: viewModel,
                                 onExpandFullScreen: { viewModel.activeWorkspace = .sheetAndNotes }
@@ -74,6 +75,8 @@ struct ContentView: View {
                             viewModel: viewModel,
                             onExpandFullScreen: { viewModel.activeWorkspace = .sheetAndNotes }
                         )
+
+                        sessionBannerOverlay
                     }
                 }
             }
@@ -90,9 +93,50 @@ struct ContentView: View {
         .onChange(of: viewModel.calibratingMapCam) { cal in
             if cal { viewModel.spaceHoldToPoint = false }
         }
+        .onChange(of: viewModel.voipState.inVoiceCall) { inCall in
+            if !inCall { viewModel.setPushToTalkPressed(false) }
+        }
+        .onChange(of: viewModel.settings.pushToTalkEnabled) { pttOn in
+            if !pttOn { viewModel.setPushToTalkPressed(false) }
+        }
         #if os(macOS)
         .modifier(MacSpaceHoldMonitorModifier(viewModel: viewModel))
         #endif
+    }
+
+    @ViewBuilder
+    private var sessionBannerOverlay: some View {
+        if let banner = viewModel.sessionBanner {
+            VStack {
+                Button {
+                    viewModel.dismissSessionBanner()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: banner.kind == .warning ? "exclamationmark.triangle.fill" : (banner.kind == .success ? "checkmark.circle.fill" : "info.circle.fill"))
+                            .font(.caption.weight(.semibold))
+                        Text(banner.message)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .foregroundStyle(.white)
+                    .background(
+                        Capsule().fill(
+                            banner.kind == .warning ? Color.orange.opacity(0.92)
+                                : (banner.kind == .success ? Color.teal.opacity(0.92) : Color.accentColor.opacity(0.92))
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.18), radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 10)
+                .padding(.horizontal, 16)
+                Spacer()
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .animation(.easeOut(duration: 0.2), value: banner.id)
+        }
     }
 
     private var leftWorkspaceRail: some View {
@@ -288,8 +332,30 @@ private struct MacSpaceHoldMonitorModifier: ViewModifier {
             .onAppear {
                 guard monitor == nil else { return }
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
-                    guard event.keyCode == 49 else { return event }
                     let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                    if event.keyCode == 9 {
+                        if event.type == .keyUp && viewModel.pushToTalkPressed {
+                            viewModel.setPushToTalkPressed(false)
+                            return nil
+                        }
+                        guard mods.isEmpty else { return event }
+                        if NSApp.keyWindow?.firstResponder is NSText {
+                            return event
+                        }
+                        if viewModel.settings.pushToTalkEnabled &&
+                            viewModel.voipState.inVoiceCall &&
+                            viewModel.voipState.localRole != .mapCam {
+                            if event.type == .keyDown {
+                                viewModel.setPushToTalkPressed(true)
+                                return nil
+                            } else if event.type == .keyUp {
+                                viewModel.setPushToTalkPressed(false)
+                                return nil
+                            }
+                        }
+                        return event
+                    }
+                    guard event.keyCode == 49 else { return event }
                     guard mods.isEmpty else { return event }
                     if NSApp.keyWindow?.firstResponder is NSText {
                         return event

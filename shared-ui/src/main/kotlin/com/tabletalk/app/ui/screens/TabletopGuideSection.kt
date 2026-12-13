@@ -59,8 +59,8 @@ fun TabletopGuideSection(
     onUpdateSettings: (DspSettings) -> Unit,
     onSetMediaVolumePercent: (Int) -> Unit,
     onRaiseMediaVolumeTo65: () -> Unit,
-    appVersionName: String = "1.3.6",
-    appVersionCode: Int = 20,
+    appVersionName: String = "1.3.7",
+    appVersionCode: Int = 21,
     platformCapabilities: PlatformCapabilities = PlatformCapabilities.ANDROID,
     audioInspectorTitle: String = platformCapabilities.audioInspectorTitle,
     audioInspectorSubtitle: String = platformCapabilities.audioInspectorSubtitle,
@@ -117,6 +117,7 @@ fun TabletopGuideSection(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         RouteInfoLine("$modKey + Shift + M", "Mute Mic / Toggle Audio")
+                        RouteInfoLine("V (Hold in Call)", "Push-to-Talk (when PTT is enabled)")
                         RouteInfoLine("$modKey + Shift + F", "Toggle Floating Mini-Sheet")
                         RouteInfoLine("Space (Hold on Map)", "Laser Pointer (Click = Ping)")
                         RouteInfoLine("$modKey + 1..4", "Switch 4 Workspaces")

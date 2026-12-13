@@ -99,6 +99,7 @@ fun AmplifierSection(
 ) {
     val palette = LocalTableTonePalette.current
     var labExpanded by rememberSaveable { mutableStateOf(false) }
+    var advancedDspExpanded by rememberSaveable { mutableStateOf(false) }
     val isKaraoke = settings.processingMode == ProcessingMode.KARAOKE
 
     TableToneCard(modifier = modifier) {
@@ -301,40 +302,6 @@ fun AmplifierSection(
             }
         }
 
-        // Audio Capture Source
-        if (isRemoteListener) {
-            Surface(
-                color = palette.accentBlueTint,
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = "Source locked to Shared Table audio stream while connected as a listener.",
-                    fontSize = 12.sp,
-                    color = palette.accentBlue,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Audio Capture Source",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                )
-                SegmentedSelector(
-                    options = listOf(CaptureSource.PHONE_MIC, CaptureSource.TEST_ROOM_SIM),
-                    selected = if (settings.captureSource == CaptureSource.TEST_ROOM_SIM) {
-                        CaptureSource.TEST_ROOM_SIM
-                    } else {
-                        CaptureSource.PHONE_MIC
-                    },
-                    labelProvider = { platformCapabilities.captureSourceLabel(it) },
-                    onSelect = { onUpdateSettings(settings.copy(captureSource = it)) },
-                )
-            }
-        }
-
         // Processing Mode
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -407,39 +374,6 @@ fun AmplifierSection(
             }
         }
 
-        // Bandwidth & Fidelity
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Bandwidth & Fidelity",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                )
-                Text(
-                    text = platformCapabilities.fidelityModeBadge(settings.fidelityMode),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = palette.textSecondary,
-                )
-            }
-            SegmentedSelector(
-                options = AudioFidelityMode.entries,
-                selected = settings.fidelityMode,
-                labelProvider = { it.label },
-                onSelect = { onUpdateSettings(settings.copy(fidelityMode = it)) },
-            )
-            Text(
-                text = platformCapabilities.fidelityModeDescription(settings.fidelityMode),
-                fontSize = 12.sp,
-                color = palette.textSecondary,
-            )
-        }
-
         HorizontalDivider(color = palette.cardBorder)
 
         // Input Gain / Mic Preamp (-12 to +18 dB, step 0.5)
@@ -505,67 +439,6 @@ fun AmplifierSection(
                 palette.accentBlue
             },
         )
-
-        // Spike Compressor (0 to 100%, step 5%) + Optional 5-Band WDRC Soft Speech Lift
-        val compEnabled = settings.processingMode != ProcessingMode.UNPROCESSED
-        val grSuffix = if (compEnabled && settings.compressorPercent > 0 && telemetry.compGainReductionDb >= 0.5f) {
-            " (-${"%.1f".format(telemetry.compGainReductionDb)} dB)"
-        } else {
-            ""
-        }
-        AcousticSliderRow(
-            title = "Spike Compressor",
-            subtitle = "0.05 ms 5-band zero-ducking peak tamer · clamps clanks without dipping speech",
-            readout = when {
-                !compEnabled -> "Bypassed"
-                settings.compressorPercent == 0 -> "Off"
-                else -> "${settings.compressorPercent}%$grSuffix"
-            },
-            value = settings.compressorPercent.toFloat(),
-            valueRange = 0f..100f,
-            enabled = compEnabled,
-            onValueChange = { raw ->
-                val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
-                onUpdateSettings(settings.copy(compressorPercent = snapped))
-            },
-            leftCaption = "0% (Off)",
-            midCaption = "40% (Table Guard)",
-            rightCaption = "100% (Max Shield)",
-            readoutColor = if (compEnabled && telemetry.compGainReductionDb >= 3.0f) {
-                palette.amberText
-            } else {
-                palette.accentBlue
-            },
-        )
-
-        val wdrcAllowed = settings.processingMode != ProcessingMode.UNPROCESSED &&
-            settings.processingMode != ProcessingMode.KARAOKE
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = "Soft Speech Lift (5-Band WDRC)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (wdrcAllowed) palette.textPrimary else palette.textSecondary,
-                )
-                Text(
-                    text = "0.0 ms multiband lift on quiet consonants (-54 to -22 dBFS) without raising rumble",
-                    fontSize = 11.sp,
-                    color = palette.textSecondary,
-                )
-            }
-            Switch(
-                checked = settings.wdrcEnabled && wdrcAllowed,
-                enabled = wdrcAllowed,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings(settings.copy(wdrcEnabled = enabled))
-                },
-            )
-        }
 
         // Background Noise Reduction (0 to 100%, step 5%)
         val nrEnabled = settings.processingMode != ProcessingMode.UNPROCESSED &&
@@ -651,242 +524,16 @@ fun AmplifierSection(
                     )
                 }
 
-                AnimatedVisibility(visible = settings.ancEnabled) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                if (settings.ancEnabled) {
+                    TextButton(
+                        onClick = { advancedDspExpanded = true },
+                        modifier = Modifier.align(Alignment.End),
                     ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            OptionChip(
-                                label = "Subtle Hum (180 Hz)",
-                                selected = settings.ancMode == AncMode.PREDICTIVE &&
-                                    settings.ancCutoffHz <= 190f &&
-                                    !settings.ancMuteVoice,
-                                onClick = {
-                                    onUpdateSettings(
-                                        settings.copy(
-                                            ancMode = AncMode.PREDICTIVE,
-                                            ancStrengthPercent = 50,
-                                            ancCutoffHz = 180f,
-                                            ancMuteVoice = false,
-                                        ),
-                                    )
-                                },
-                            )
-                            OptionChip(
-                                label = "Cabin / Fan (260 Hz)",
-                                selected = settings.ancMode == AncMode.PREDICTIVE &&
-                                    settings.ancCutoffHz in 240f..280f &&
-                                    !settings.ancMuteVoice,
-                                onClick = {
-                                    onUpdateSettings(
-                                        settings.copy(
-                                            ancMode = AncMode.PREDICTIVE,
-                                            ancStrengthPercent = 65,
-                                            ancCutoffHz = 260f,
-                                            ancMuteVoice = false,
-                                        ),
-                                    )
-                                },
-                            )
-                            OptionChip(
-                                label = "Deep Hybrid (400 Hz)",
-                                selected = settings.ancMode == AncMode.HYBRID &&
-                                    settings.ancCutoffHz >= 380f &&
-                                    !settings.ancMuteVoice,
-                                onClick = {
-                                    onUpdateSettings(
-                                        settings.copy(
-                                            ancMode = AncMode.HYBRID,
-                                            ancStrengthPercent = 75,
-                                            ancCutoffHz = 400f,
-                                            ancMuteVoice = false,
-                                        ),
-                                    )
-                                },
-                            )
-                            OptionChip(
-                                label = "Pure Quiet (Mute Voice)",
-                                selected = settings.ancMuteVoice,
-                                onClick = {
-                                    onUpdateSettings(settings.copy(ancMuteVoice = !settings.ancMuteVoice))
-                                },
-                            )
-                        }
-
-                        SegmentedSelector(
-                            options = AncMode.entries,
-                            selected = settings.ancMode,
-                            labelProvider = { it.label },
-                            onSelect = { mode -> onUpdateSettings(settings.copy(ancMode = mode)) },
-                        )
-                        Text(
-                            text = settings.ancMode.description,
-                            fontSize = 11.sp,
-                            color = palette.textSecondary,
-                        )
-
-                        AcousticSliderRow(
-                            title = "Anti-Noise Strength",
-                            readout = "${settings.ancStrengthPercent} %",
-                            value = settings.ancStrengthPercent.toFloat(),
-                            valueRange = 0f..100f,
-                            onValueChange = { raw ->
-                                val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
-                                onUpdateSettings(settings.copy(ancStrengthPercent = snapped))
-                            },
-                            leftCaption = "0% (Off)",
-                            midCaption = "50% (1× Match)",
-                            rightCaption = "100% (3× Deep)",
-                        )
-
-                        val hwSyncCandidate = (
-                            telemetry.lastLoopbackResult?.measuredMs
-                                ?: telemetry.measuredHwLatencyMs
-                                ?: telemetry.totalLatencyMs
-                            ).coerceIn(0f, 25f)
-                        val snappedHwSync = ((hwSyncCandidate * 2f).roundToInt() / 2f).coerceIn(0f, 25f)
-                        AcousticSliderRow(
-                            title = "Latency Match",
-                            subtitle = "Lookahead (Predictive) or delay (Direct) to align anti-noise at ear",
-                            readout = "${"%.1f".format(settings.ancDelayMs)} ms",
-                            value = settings.ancDelayMs,
-                            valueRange = 0f..25f,
-                            onValueChange = { raw ->
-                                val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(0f, 25f)
-                                onUpdateSettings(settings.copy(ancDelayMs = snapped))
-                            },
-                            leftCaption = "0.0 ms",
-                            midCaption = "12.5 ms",
-                            rightCaption = "25.0 ms",
-                            trailingAction = {
-                                TextButton(
-                                    onClick = { onUpdateSettings(settings.copy(ancDelayMs = snappedHwSync)) },
-                                ) {
-                                    Text("Sync HW", fontSize = 11.sp)
-                                }
-                            },
-                        )
-
-                        val phaseSign = if (settings.ancPhaseDeg > 0f) "+" else ""
-                        AcousticSliderRow(
-                            title = "Phase Trim",
-                            readout = "$phaseSign${settings.ancPhaseDeg.roundToInt()}°",
-                            value = settings.ancPhaseDeg,
-                            valueRange = -180f..180f,
-                            onValueChange = { raw ->
-                                val snapped = ((raw / 5f).roundToInt() * 5f).coerceIn(-180f, 180f)
-                                onUpdateSettings(settings.copy(ancPhaseDeg = snapped))
-                            },
-                            leftCaption = "-180°",
-                            midCaption = "0° (180° Invert)",
-                            rightCaption = "+180°",
-                            trailingAction = if (settings.ancPhaseDeg != 0f) {
-                                {
-                                    TextButton(
-                                        onClick = { onUpdateSettings(settings.copy(ancPhaseDeg = 0f)) },
-                                    ) {
-                                        Text("0°", fontSize = 11.sp)
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                        )
-
-                        AcousticSliderRow(
-                            title = "ANC Bandwidth Cutoff",
-                            readout = "${settings.ancCutoffHz.roundToInt()} Hz",
-                            value = settings.ancCutoffHz,
-                            valueRange = 80f..600f,
-                            onValueChange = { raw ->
-                                val snapped = ((raw / 20f).roundToInt() * 20f).coerceIn(80f, 600f)
-                                onUpdateSettings(settings.copy(ancCutoffHz = snapped))
-                            },
-                            leftCaption = "80 Hz (Sub-Hum)",
-                            midCaption = "260 Hz (HVAC / Fan)",
-                            rightCaption = "600 Hz (Low-Mid)",
-                        )
-
-                        if (onCalibrateAnc != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedButton(
-                                    onClick = onCalibrateAnc,
-                                    enabled = !telemetry.ancCalibrationRunning && !telemetry.loopbackRunning,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 40.dp),
-                                ) {
-                                    Text(
-                                        text = when {
-                                            telemetry.ancCalibrationRunning -> "Sweeping 45–450 Hz (3s)…"
-                                            settings.ancCalibrated -> "Re-Calibrate Headphones (3s Sweep)"
-                                            else -> "Calibrate Headphones (3s Sweep)"
-                                        },
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                                if (settings.ancCalibrated) {
-                                    TextButton(
-                                        onClick = {
-                                            onUpdateSettings(
-                                                settings.copy(
-                                                    ancCalibrated = false,
-                                                    ancSecondaryIr = listOf(1.0f) + List(31) { 0.0f },
-                                                ),
-                                            )
-                                        },
-                                    ) {
-                                        Text("Reset", fontSize = 11.sp)
-                                    }
-                                }
-                            }
-                        }
+                        Text("Fine-tune ANC in Advanced DSP →", fontSize = 11.sp)
                     }
                 }
             }
         }
-
-        // Ear Balance (-100% to +100%, step 5%)
-        val balText = when {
-            settings.stereoBalancePercent == 0 -> "Center"
-            settings.stereoBalancePercent < 0 -> "${-settings.stereoBalancePercent}% Left"
-            else -> "${settings.stereoBalancePercent}% Right"
-        }
-        AcousticSliderRow(
-            title = "Ear Balance (L / R)",
-            subtitle = "0.0 ms stereo trim · active in all modes",
-            readout = balText,
-            value = settings.stereoBalancePercent.toFloat(),
-            valueRange = -100f..100f,
-            onValueChange = { raw ->
-                val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(-100, 100)
-                onUpdateSettings(settings.copy(stereoBalancePercent = snapped))
-            },
-            leftCaption = "100% Left",
-            midCaption = "Center (L=R)",
-            rightCaption = "100% Right",
-            trailingAction = if (settings.stereoBalancePercent != 0) {
-                {
-                    TextButton(
-                        onClick = { onUpdateSettings(settings.copy(stereoBalancePercent = 0)) },
-                    ) {
-                        Text("Center", fontSize = 11.sp)
-                    }
-                }
-            } else {
-                null
-            },
-        )
 
         HorizontalDivider(color = palette.cardBorder)
 
@@ -932,9 +579,70 @@ fun AmplifierSection(
             }
         }
 
-        HorizontalDivider(color = palette.cardBorder)
+        // Progressive disclosure: Advanced DSP & Tuning
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.surfaceMuted,
+            border = BorderStroke(1.dp, palette.cardBorder),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { advancedDspExpanded = !advancedDspExpanded }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Advanced DSP & Tuning",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Spike Compressor, WDRC, ANC Fine-Tune, Balance, Source & Latency Lab",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (advancedDspExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (advancedDspExpanded) "Collapse Advanced DSP" else "Expand Advanced DSP",
+                        tint = palette.textSecondary,
+                    )
+                }
 
-        if (platformCapabilities.supportsBluetoothRouteSelection) {
+                AnimatedVisibility(visible = advancedDspExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HorizontalDivider(color = palette.cardBorder)
+                        AdvancedCaptureAndFidelityBlock(
+                            settings = settings,
+                            isRemoteListener = isRemoteListener,
+                            platformCapabilities = platformCapabilities,
+                            onUpdateSettings = onUpdateSettings,
+                        )
+                        AdvancedDynamicsBlock(
+                            settings = settings,
+                            telemetry = telemetry,
+                            onUpdateSettings = onUpdateSettings,
+                        )
+                        if (settings.ancEnabled) {
+                            AdvancedAncFineTuningBlock(
+                                settings = settings,
+                                telemetry = telemetry,
+                                onUpdateSettings = onUpdateSettings,
+                                onCalibrateAnc = onCalibrateAnc,
+                            )
+                        }
+
+                        if (platformCapabilities.supportsBluetoothRouteSelection) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Bluetooth Route Profile",
@@ -1302,6 +1010,401 @@ fun AmplifierSection(
                                 onCheckedChange = { onUpdateSettings(settings.copy(bypassSpatializer = it)) },
                             )
                         }
+                    }
+                }
+            }
+        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdvancedCaptureAndFidelityBlock(
+    settings: DspSettings,
+    isRemoteListener: Boolean,
+    platformCapabilities: PlatformCapabilities,
+    onUpdateSettings: (DspSettings) -> Unit,
+) {
+    val palette = LocalTableTonePalette.current
+    if (isRemoteListener) {
+        Surface(
+            color = palette.accentBlueTint,
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text(
+                text = "Source locked to Shared Table audio stream while connected as a listener.",
+                fontSize = 12.sp,
+                color = palette.accentBlue,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Audio Capture Source",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            SegmentedSelector(
+                options = listOf(CaptureSource.PHONE_MIC, CaptureSource.TEST_ROOM_SIM),
+                selected = if (settings.captureSource == CaptureSource.TEST_ROOM_SIM) {
+                    CaptureSource.TEST_ROOM_SIM
+                } else {
+                    CaptureSource.PHONE_MIC
+                },
+                labelProvider = { platformCapabilities.captureSourceLabel(it) },
+                onSelect = { onUpdateSettings(settings.copy(captureSource = it)) },
+            )
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Bandwidth & Fidelity",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = platformCapabilities.fidelityModeBadge(settings.fidelityMode),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = palette.textSecondary,
+            )
+        }
+        SegmentedSelector(
+            options = AudioFidelityMode.entries,
+            selected = settings.fidelityMode,
+            labelProvider = { it.label },
+            onSelect = { onUpdateSettings(settings.copy(fidelityMode = it)) },
+        )
+        Text(
+            text = platformCapabilities.fidelityModeDescription(settings.fidelityMode),
+            fontSize = 12.sp,
+            color = palette.textSecondary,
+        )
+    }
+}
+
+@Composable
+private fun AdvancedDynamicsBlock(
+    settings: DspSettings,
+    telemetry: AudioTelemetry,
+    onUpdateSettings: (DspSettings) -> Unit,
+) {
+    val palette = LocalTableTonePalette.current
+    val compEnabled = settings.processingMode != ProcessingMode.UNPROCESSED
+    val grSuffix = if (compEnabled && settings.compressorPercent > 0 && telemetry.compGainReductionDb >= 0.5f) {
+        " (-${"%.1f".format(telemetry.compGainReductionDb)} dB)"
+    } else {
+        ""
+    }
+    AcousticSliderRow(
+        title = "Spike Compressor",
+        subtitle = "0.05 ms 5-band zero-ducking peak tamer · clamps clanks without dipping speech",
+        readout = when {
+            !compEnabled -> "Bypassed"
+            settings.compressorPercent == 0 -> "Off"
+            else -> "${settings.compressorPercent}%$grSuffix"
+        },
+        value = settings.compressorPercent.toFloat(),
+        valueRange = 0f..100f,
+        enabled = compEnabled,
+        onValueChange = { raw ->
+            val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+            onUpdateSettings(settings.copy(compressorPercent = snapped))
+        },
+        leftCaption = "0% (Off)",
+        midCaption = "40% (Table Guard)",
+        rightCaption = "100% (Max Shield)",
+        readoutColor = if (compEnabled && telemetry.compGainReductionDb >= 3.0f) {
+            palette.amberText
+        } else {
+            palette.accentBlue
+        },
+    )
+
+    val wdrcAllowed = settings.processingMode != ProcessingMode.UNPROCESSED &&
+        settings.processingMode != ProcessingMode.KARAOKE
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = "Soft Speech Lift (5-Band WDRC)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (wdrcAllowed) palette.textPrimary else palette.textSecondary,
+            )
+            Text(
+                text = "0.0 ms multiband lift on quiet consonants (-54 to -22 dBFS) without raising rumble",
+                fontSize = 11.sp,
+                color = palette.textSecondary,
+            )
+        }
+        Switch(
+            checked = settings.wdrcEnabled && wdrcAllowed,
+            enabled = wdrcAllowed,
+            onCheckedChange = { enabled ->
+                onUpdateSettings(settings.copy(wdrcEnabled = enabled))
+            },
+        )
+    }
+
+    val balText = when {
+        settings.stereoBalancePercent == 0 -> "Center"
+        settings.stereoBalancePercent < 0 -> "${-settings.stereoBalancePercent}% Left"
+        else -> "${settings.stereoBalancePercent}% Right"
+    }
+    AcousticSliderRow(
+        title = "Ear Balance (L / R)",
+        subtitle = "0.0 ms stereo trim · active in all modes",
+        readout = balText,
+        value = settings.stereoBalancePercent.toFloat(),
+        valueRange = -100f..100f,
+        onValueChange = { raw ->
+            val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(-100, 100)
+            onUpdateSettings(settings.copy(stereoBalancePercent = snapped))
+        },
+        leftCaption = "100% Left",
+        midCaption = "Center (L=R)",
+        rightCaption = "100% Right",
+        trailingAction = if (settings.stereoBalancePercent != 0) {
+            {
+                TextButton(
+                    onClick = { onUpdateSettings(settings.copy(stereoBalancePercent = 0)) },
+                ) {
+                    Text("Center", fontSize = 11.sp)
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdvancedAncFineTuningBlock(
+    settings: DspSettings,
+    telemetry: AudioTelemetry,
+    onUpdateSettings: (DspSettings) -> Unit,
+    onCalibrateAnc: (() -> Unit)?,
+) {
+    val palette = LocalTableTonePalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "ANC Fine-Tuning",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textPrimary,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OptionChip(
+                label = "Subtle Hum (180 Hz)",
+                selected = settings.ancMode == AncMode.PREDICTIVE &&
+                    settings.ancCutoffHz <= 190f &&
+                    !settings.ancMuteVoice,
+                onClick = {
+                    onUpdateSettings(
+                        settings.copy(
+                            ancMode = AncMode.PREDICTIVE,
+                            ancStrengthPercent = 50,
+                            ancCutoffHz = 180f,
+                            ancMuteVoice = false,
+                        ),
+                    )
+                },
+            )
+            OptionChip(
+                label = "Cabin / Fan (260 Hz)",
+                selected = settings.ancMode == AncMode.PREDICTIVE &&
+                    settings.ancCutoffHz in 240f..280f &&
+                    !settings.ancMuteVoice,
+                onClick = {
+                    onUpdateSettings(
+                        settings.copy(
+                            ancMode = AncMode.PREDICTIVE,
+                            ancStrengthPercent = 65,
+                            ancCutoffHz = 260f,
+                            ancMuteVoice = false,
+                        ),
+                    )
+                },
+            )
+            OptionChip(
+                label = "Deep Hybrid (400 Hz)",
+                selected = settings.ancMode == AncMode.HYBRID &&
+                    settings.ancCutoffHz >= 380f &&
+                    !settings.ancMuteVoice,
+                onClick = {
+                    onUpdateSettings(
+                        settings.copy(
+                            ancMode = AncMode.HYBRID,
+                            ancStrengthPercent = 75,
+                            ancCutoffHz = 400f,
+                            ancMuteVoice = false,
+                        ),
+                    )
+                },
+            )
+            OptionChip(
+                label = "Pure Quiet (Mute Voice)",
+                selected = settings.ancMuteVoice,
+                onClick = {
+                    onUpdateSettings(settings.copy(ancMuteVoice = !settings.ancMuteVoice))
+                },
+            )
+        }
+
+        SegmentedSelector(
+            options = AncMode.entries,
+            selected = settings.ancMode,
+            labelProvider = { it.label },
+            onSelect = { mode -> onUpdateSettings(settings.copy(ancMode = mode)) },
+        )
+        Text(
+            text = settings.ancMode.description,
+            fontSize = 11.sp,
+            color = palette.textSecondary,
+        )
+
+        AcousticSliderRow(
+            title = "Anti-Noise Strength",
+            readout = "${settings.ancStrengthPercent} %",
+            value = settings.ancStrengthPercent.toFloat(),
+            valueRange = 0f..100f,
+            onValueChange = { raw ->
+                val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                onUpdateSettings(settings.copy(ancStrengthPercent = snapped))
+            },
+            leftCaption = "0% (Off)",
+            midCaption = "50% (1× Match)",
+            rightCaption = "100% (3× Deep)",
+        )
+
+        val hwSyncCandidate = (
+            telemetry.lastLoopbackResult?.measuredMs
+                ?: telemetry.measuredHwLatencyMs
+                ?: telemetry.totalLatencyMs
+            ).coerceIn(0f, 25f)
+        val snappedHwSync = ((hwSyncCandidate * 2f).roundToInt() / 2f).coerceIn(0f, 25f)
+        AcousticSliderRow(
+            title = "Latency Match",
+            subtitle = "Lookahead (Predictive) or delay (Direct) to align anti-noise at ear",
+            readout = "${"%.1f".format(settings.ancDelayMs)} ms",
+            value = settings.ancDelayMs,
+            valueRange = 0f..25f,
+            onValueChange = { raw ->
+                val snapped = ((raw * 2f).roundToInt() / 2f).coerceIn(0f, 25f)
+                onUpdateSettings(settings.copy(ancDelayMs = snapped))
+            },
+            leftCaption = "0.0 ms",
+            midCaption = "12.5 ms",
+            rightCaption = "25.0 ms",
+            trailingAction = {
+                TextButton(
+                    onClick = { onUpdateSettings(settings.copy(ancDelayMs = snappedHwSync)) },
+                ) {
+                    Text("Sync HW", fontSize = 11.sp)
+                }
+            },
+        )
+
+        val phaseSign = if (settings.ancPhaseDeg > 0f) "+" else ""
+        AcousticSliderRow(
+            title = "Phase Trim",
+            readout = "$phaseSign${settings.ancPhaseDeg.roundToInt()}°",
+            value = settings.ancPhaseDeg,
+            valueRange = -180f..180f,
+            onValueChange = { raw ->
+                val snapped = ((raw / 5f).roundToInt() * 5f).coerceIn(-180f, 180f)
+                onUpdateSettings(settings.copy(ancPhaseDeg = snapped))
+            },
+            leftCaption = "-180°",
+            midCaption = "0° (180° Invert)",
+            rightCaption = "+180°",
+            trailingAction = if (settings.ancPhaseDeg != 0f) {
+                {
+                    TextButton(
+                        onClick = { onUpdateSettings(settings.copy(ancPhaseDeg = 0f)) },
+                    ) {
+                        Text("0°", fontSize = 11.sp)
+                    }
+                }
+            } else {
+                null
+            },
+        )
+
+        AcousticSliderRow(
+            title = "ANC Bandwidth Cutoff",
+            readout = "${settings.ancCutoffHz.roundToInt()} Hz",
+            value = settings.ancCutoffHz,
+            valueRange = 80f..600f,
+            onValueChange = { raw ->
+                val snapped = ((raw / 20f).roundToInt() * 20f).coerceIn(80f, 600f)
+                onUpdateSettings(settings.copy(ancCutoffHz = snapped))
+            },
+            leftCaption = "80 Hz (Sub-Hum)",
+            midCaption = "260 Hz (HVAC / Fan)",
+            rightCaption = "600 Hz (Low-Mid)",
+        )
+
+        if (onCalibrateAnc != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onCalibrateAnc,
+                    enabled = !telemetry.ancCalibrationRunning && !telemetry.loopbackRunning,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                ) {
+                    Text(
+                        text = when {
+                            telemetry.ancCalibrationRunning -> "Sweeping 45–450 Hz (3s)…"
+                            settings.ancCalibrated -> "Re-Calibrate Headphones (3s Sweep)"
+                            else -> "Calibrate Headphones (3s Sweep)"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (settings.ancCalibrated) {
+                    TextButton(
+                        onClick = {
+                            onUpdateSettings(
+                                settings.copy(
+                                    ancCalibrated = false,
+                                    ancSecondaryIr = listOf(1.0f) + List(31) { 0.0f },
+                                ),
+                            )
+                        },
+                    ) {
+                        Text("Reset", fontSize = 11.sp)
                     }
                 }
             }

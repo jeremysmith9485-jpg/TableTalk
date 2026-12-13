@@ -387,7 +387,9 @@ struct DspSettings: Codable, Equatable {
     var voipActive: Bool = false
     var voipAecMode: VoipAecMode = .autoByRoute
     var voipMixGainDb: Float = 0.0
-    var voipLocalMonitorEnabled: Bool = true
+    var voipLocalMonitorEnabled: Bool = false
+    var joinMutedByDefault: Bool = false
+    var pushToTalkEnabled: Bool = false
     var zeroBacklogDrain: Bool = true
     var btKeepAwakeCarrier: Bool = false
     var darkThemeMode: Bool = false
@@ -439,6 +441,8 @@ struct DspSettings: Codable, Equatable {
         voipAecMode = try c.decodeIfPresent(VoipAecMode.self, forKey: .voipAecMode) ?? d.voipAecMode
         voipMixGainDb = try c.decodeIfPresent(Float.self, forKey: .voipMixGainDb) ?? d.voipMixGainDb
         voipLocalMonitorEnabled = try c.decodeIfPresent(Bool.self, forKey: .voipLocalMonitorEnabled) ?? d.voipLocalMonitorEnabled
+        joinMutedByDefault = try c.decodeIfPresent(Bool.self, forKey: .joinMutedByDefault) ?? d.joinMutedByDefault
+        pushToTalkEnabled = try c.decodeIfPresent(Bool.self, forKey: .pushToTalkEnabled) ?? d.pushToTalkEnabled
         zeroBacklogDrain = try c.decodeIfPresent(Bool.self, forKey: .zeroBacklogDrain) ?? d.zeroBacklogDrain
         btKeepAwakeCarrier = try c.decodeIfPresent(Bool.self, forKey: .btKeepAwakeCarrier) ?? d.btKeepAwakeCarrier
         darkThemeMode = try c.decodeIfPresent(Bool.self, forKey: .darkThemeMode) ?? d.darkThemeMode
@@ -682,4 +686,126 @@ struct SharedTableUiState {
     var rttMs: Int? = nil
     var statusError: String? = nil
     var iceServers: [IceServerSpec] = []
+}
+
+enum SessionBannerKind: Equatable {
+    case info
+    case success
+    case warning
+}
+
+struct SessionBannerEvent: Equatable, Identifiable {
+    let id: Int64
+    let message: String
+    let kind: SessionBannerKind
+}
+
+enum PushToTalkEngine {
+    static func resolveInitialCallMute(
+        joinMutedByDefault: Bool,
+        pushToTalkEnabled: Bool,
+        localRole: PeerRole
+    ) -> Bool {
+        localRole == .mapCam || joinMutedByDefault || pushToTalkEnabled
+    }
+
+    static func resolveMuteForPttToggle(
+        enablePtt: Bool,
+        currentlyMuted: Bool,
+        localRole: PeerRole
+    ) -> Bool {
+        if localRole == .mapCam { return true }
+        return enablePtt ? true : false
+    }
+
+    static func resolveMuteForPttHold(
+        pressed: Bool,
+        pushToTalkEnabled: Bool,
+        inVoiceCall: Bool,
+        localRole: PeerRole,
+        currentMuted: Bool
+    ) -> Bool {
+        if localRole == .mapCam { return true }
+        if !inVoiceCall || !pushToTalkEnabled { return currentMuted }
+        return !pressed
+    }
+}
+
+final class SessionEventDiffer {
+    private var lastRoomCode: String?
+    private var lastParticipantNames: [String: String] = [:]
+    private var lastMapCamPeerId: String?
+    private var lastAllowPlayersToDraw: Bool?
+    private var nextId: Int64 = 1
+
+    func diff(room: SharedTableRoomState?, myClientId: String?) -> [SessionBannerEvent] {
+        guard let room else {
+            reset()
+            return []
+        }
+
+        var currentNames: [String: String] = [:]
+        for p in room.participants {
+            currentNames[p.id] = p.name
+        }
+
+        if lastRoomCode != room.roomCode {
+            lastRoomCode = room.roomCode
+            lastParticipantNames = currentNames
+            lastMapCamPeerId = room.mapCamPeerId
+            lastAllowPlayersToDraw = room.permissions.allowPlayersToDraw
+            return []
+        }
+
+        var events: [SessionBannerEvent] = []
+
+        for p in room.participants {
+            if p.id != myClientId && lastParticipantNames[p.id] == nil {
+                events.append(SessionBannerEvent(id: nextId, message: "\(p.name) joined the room", kind: .info))
+                nextId += 1
+            }
+        }
+
+        for (prevId, prevName) in lastParticipantNames {
+            if prevId != myClientId && currentNames[prevId] == nil {
+                events.append(SessionBannerEvent(id: nextId, message: "\(prevName) left the room", kind: .info))
+                nextId += 1
+            }
+        }
+
+        if room.mapCamPeerId != lastMapCamPeerId {
+            if let newCamId = room.mapCamPeerId {
+                if newCamId == myClientId {
+                    events.append(SessionBannerEvent(id: nextId, message: "You are now sharing Map Cam", kind: .success))
+                } else {
+                    let name = currentNames[newCamId] ?? lastParticipantNames[newCamId] ?? "Table Map Cam"
+                    events.append(SessionBannerEvent(id: nextId, message: "\(name) started sharing Map Cam", kind: .success))
+                }
+            } else {
+                events.append(SessionBannerEvent(id: nextId, message: "Map Cam sharing stopped", kind: .info))
+            }
+            nextId += 1
+        }
+
+        if let prevDraw = lastAllowPlayersToDraw, room.permissions.allowPlayersToDraw != prevDraw {
+            if room.permissions.allowPlayersToDraw {
+                events.append(SessionBannerEvent(id: nextId, message: "GM unlocked battlemap drawing for players", kind: .success))
+            } else {
+                events.append(SessionBannerEvent(id: nextId, message: "GM locked battlemap drawing to host only", kind: .warning))
+            }
+            nextId += 1
+        }
+
+        lastParticipantNames = currentNames
+        lastMapCamPeerId = room.mapCamPeerId
+        lastAllowPlayersToDraw = room.permissions.allowPlayersToDraw
+        return events
+    }
+
+    func reset() {
+        lastRoomCode = nil
+        lastParticipantNames = [:]
+        lastMapCamPeerId = nil
+        lastAllowPlayersToDraw = nil
+    }
 }

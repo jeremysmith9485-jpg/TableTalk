@@ -12,6 +12,7 @@ import com.tabletalk.app.model.LoopbackResult
 import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipAecMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
@@ -91,7 +92,9 @@ class TableTonePreferences(context: Context) {
                 beamformingEnabled = json.optBoolean("beamformingEnabled", true),
                 voipAecMode = parseEnum(json.optString("voipAecMode"), VoipAecMode.AUTO_BY_ROUTE),
                 voipMixGainDb = json.optDouble("voipMixGainDb", 0.0).toFloat().coerceIn(-12f, 12f),
-                voipLocalMonitorEnabled = json.optBoolean("voipLocalMonitorEnabled", true),
+                voipLocalMonitorEnabled = json.optBoolean("voipLocalMonitorEnabled", false),
+                joinMutedByDefault = json.optBoolean("joinMutedByDefault", false),
+                pushToTalkEnabled = json.optBoolean("pushToTalkEnabled", false),
                 darkThemeMode = json.optBoolean("darkThemeMode", false),
                 keepScreenOn = json.optBoolean("keepScreenOn", true),
                 serverOrigin = json.optString("serverOrigin", "https://tabletone.ai.studio")
@@ -152,6 +155,8 @@ class TableTonePreferences(context: Context) {
             put("voipAecMode", settings.voipAecMode.name)
             put("voipMixGainDb", settings.voipMixGainDb.toDouble())
             put("voipLocalMonitorEnabled", settings.voipLocalMonitorEnabled)
+            put("joinMutedByDefault", settings.joinMutedByDefault)
+            put("pushToTalkEnabled", settings.pushToTalkEnabled)
             put("darkThemeMode", settings.darkThemeMode)
             put("keepScreenOn", settings.keepScreenOn)
             put("serverOrigin", settings.serverOrigin)
@@ -211,6 +216,13 @@ class TableTonePreferences(context: Context) {
         prefs.edit().putString(KEY_MAP_CAM_PRESETS, MapCamPresetCodec.encodePresets(presets)).apply()
     }
 
+    fun loadLastWorkspace(): TableWorkspace =
+        TableWorkspace.fromName(prefs.getString(KEY_LAST_WORKSPACE, null))
+
+    fun saveLastWorkspace(workspace: TableWorkspace) {
+        prefs.edit().putString(KEY_LAST_WORKSPACE, workspace.name).apply()
+    }
+
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
         if (raw.isNullOrBlank()) return fallback
         return enumValues<T>().firstOrNull { it.name == raw } ?: fallback
@@ -221,6 +233,7 @@ class TableTonePreferences(context: Context) {
         private const val KEY_DSP_SETTINGS = "tabletone_dsp_settings_v1"
         private const val KEY_LOOPBACK_HISTORY = "tabletone_loopback_history_v1"
         private const val KEY_MAP_CAM_PRESETS = "tabletone_map_cam_presets_v1"
+        private const val KEY_LAST_WORKSPACE = "tabletone_last_workspace_v1"
         private const val MAX_LOOPBACK_HISTORY = 5
     }
 }

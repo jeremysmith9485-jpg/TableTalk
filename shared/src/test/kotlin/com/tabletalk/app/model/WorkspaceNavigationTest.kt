@@ -9,6 +9,16 @@ import org.junit.Test
 class WorkspaceNavigationTest {
 
     @Test
+    fun tableWorkspace_defaultLaunchIsCallAndMapAndFromNameRoundTrips() {
+        assertEquals(TableWorkspace.CALL_AND_MAP, TableWorkspace.DEFAULT_LAUNCH)
+        assertEquals(TableWorkspace.DEFAULT_LAUNCH, TableWorkspace.fromName(null))
+        assertEquals(TableWorkspace.DEFAULT_LAUNCH, TableWorkspace.fromName("UNKNOWN"))
+        for (ws in TableWorkspace.entries) {
+            assertEquals(ws, TableWorkspace.fromName(ws.name))
+        }
+    }
+
+    @Test
     fun workspaceLayoutEngine_mapsPhoneAlexaTab8AndDesktopCorrectly() {
         // Phone 390x844 -> bottom bar + single-pane + switcher
         val phone = WorkspaceLayoutEngine.computeSpec(widthDp = 390f, heightDp = 844f)

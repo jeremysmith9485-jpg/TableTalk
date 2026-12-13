@@ -1,6 +1,6 @@
 # TableTalk (Cross-Platform Native Audio & Tabletop Companion)
 
-**Current Version:** `1.3.6` (Build `20` — unified across Android, Windows, Linux, macOS, iOS, and Signaling Server; single source of truth in [gradle.properties](gradle.properties))
+**Current Version:** `1.3.7` (Build `21` — unified across Android, Windows, Linux, macOS, iOS, and Signaling Server; single source of truth in [gradle.properties](gradle.properties))
 
 100% native real-time tabletop voice isolation, tunable non-ANC headphone cancellation, Karaoke vocal monitoring, audio-first `2–6` player WebRTC VoIP, live keystoned overhead Map Cam, unified Square/Hex whiteboard battlemap with live pointers/pings, scanned multi-page character sheets with non-destructive vector ink, tabbed Notes, and Floating Quick-Reference Mini-Sheet (`com.tabletalk.app`) across **Android** (tuned for **Amazon Alexa Tablet 8** & **Google Pixel 8a**), **Windows** (`WASAPI`/`ASIO` + Compose Desktop), **Linux** (`PipeWire RT`/`ALSA mmap` + Virtual Mic), **iPhone / iOS 16+**, and **macOS 13+ Universal2** (`AUHAL` + `MenuBarExtra`).
 
@@ -10,6 +10,7 @@
 - **Sheet & Notes**: Multi-page camera/gallery/PDF Character Sheet scanner with keystone & paper cleanup, non-destructive vector ink markup, tabbed Notes with Sketch Mode, 1-tap switcher on phones, automatic Split View on tablets/desktop, and root-mounted **Floating Mini-Sheet** with Saved Zoom Crop.
 - **Setup**: Shared Table host/join (`4-char` room codes + QR invites), Dedicated Map-Cam tripod mode, hardware audio inspector, and Desktop shortcuts:
   - `Ctrl/Cmd + Shift + M`: Mute / Unmute Mic (or Toggle Amplifier/Listener)
+  - `V` (hold in Voice Call): Push-to-Talk (when PTT mode is enabled)
   - `Ctrl/Cmd + Shift + F`: Toggle Floating Quick-Reference Mini-Sheet
   - `Space` (hold on Battlemap): Temporary Laser Pointer (click to ping)
   - `Ctrl/Cmd + 1..4`: Switch workspaces

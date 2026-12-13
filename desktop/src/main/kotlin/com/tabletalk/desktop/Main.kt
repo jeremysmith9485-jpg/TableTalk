@@ -37,6 +37,7 @@ import com.tabletalk.app.ui.components.SheetCanvasActions
 import com.tabletalk.app.ui.screens.SheetScannerActions
 import com.tabletalk.app.ui.theme.TableTalkTheme
 import com.tabletalk.desktop.audio.DesktopNativeBridge
+import com.tabletalk.desktop.ui.DesktopCallAudioSwitcher
 import com.tabletalk.desktop.ui.DesktopHardwareCard
 import com.tabletalk.desktop.ui.DesktopViewModel
 import java.awt.FileDialog
@@ -139,11 +140,19 @@ fun main() {
             val loopbackHistory by vm.loopbackHistory.collectAsState()
             val desktopConfig by vm.desktopConfig.collectAsState()
             val endpoints by vm.endpoints.collectAsState()
+            val activeWorkspace by vm.activeWorkspace.collectAsState()
+            val pushToTalkPressed by vm.pushToTalkPressed.collectAsState()
+            val sessionBanner by vm.sessionBanner.collectAsState()
 
             var windowVisible by remember { mutableStateOf(true) }
-            var activeWorkspace by remember { mutableStateOf(TableWorkspace.AUDIO) }
             var spaceHoldToPoint by remember { mutableStateOf(false) }
             val traySupported = remember { runCatching { SystemTray.isSupported() }.getOrDefault(false) }
+
+            LaunchedEffect(settings.pushToTalkEnabled, voipState.inVoiceCall) {
+                if (!settings.pushToTalkEnabled || !voipState.inVoiceCall) {
+                    vm.setPushToTalkPressed(false)
+                }
+            }
 
             LaunchedEffect(activeWorkspace, showQuickMapSetup, calibratingMapCam, floatingMiniSheet.quickEditInk) {
                 if (!WorkspaceShortcutEngine.shouldActivateSpaceHoldToPoint(
@@ -170,7 +179,7 @@ fun main() {
                         Item("Toggle Floating Mini-Sheet") {
                             windowVisible = true
                             if (vm.toggleFloatingMiniSheetShortcut()) {
-                                activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                vm.selectWorkspace(TableWorkspace.SHEET_AND_NOTES)
                             }
                         }
                         Item(if (settings.ancEnabled) "Disable Headphone ANC" else "Enable Headphone ANC") {
@@ -205,7 +214,7 @@ fun main() {
                         }
                     },
                     state = windowState,
-                    title = "TableTalk v1.3.6 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
+                    title = "TableTalk v1.3.7 — Audio-First VoIP, Battlemap & Tabletop Voice Console",
                     icon = TableTalkTrayIcon,
                     onPreviewKeyEvent = { event ->
                         val primaryMod = event.isCtrlPressed || event.isMetaPressed
@@ -217,7 +226,7 @@ fun main() {
                                 }
                                 Key.F -> {
                                     if (vm.toggleFloatingMiniSheetShortcut()) {
-                                        activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                        vm.selectWorkspace(TableWorkspace.SHEET_AND_NOTES)
                                     }
                                     true
                                 }
@@ -234,19 +243,19 @@ fun main() {
                         } else if (event.type == KeyEventType.KeyDown && primaryMod && !event.isShiftPressed) {
                             when (event.key) {
                                 Key.One -> {
-                                    activeWorkspace = TableWorkspace.AUDIO
+                                    vm.selectWorkspace(TableWorkspace.AUDIO)
                                     true
                                 }
                                 Key.Two -> {
-                                    activeWorkspace = TableWorkspace.CALL_AND_MAP
+                                    vm.selectWorkspace(TableWorkspace.CALL_AND_MAP)
                                     true
                                 }
                                 Key.Three -> {
-                                    activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                    vm.selectWorkspace(TableWorkspace.SHEET_AND_NOTES)
                                     true
                                 }
                                 Key.Four -> {
-                                    activeWorkspace = TableWorkspace.SETUP
+                                    vm.selectWorkspace(TableWorkspace.SETUP)
                                     true
                                 }
                                 else -> false
@@ -271,6 +280,34 @@ fun main() {
                                 true
                             } else {
                                 false
+                            }
+                        } else if (event.key == Key.V && event.type == KeyEventType.KeyUp && pushToTalkPressed) {
+                            vm.setPushToTalkPressed(false)
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    onKeyEvent = { event ->
+                        val primaryMod = event.isCtrlPressed || event.isMetaPressed
+                        if (event.key == Key.V &&
+                            !primaryMod &&
+                            !event.isAltPressed &&
+                            !event.isShiftPressed &&
+                            settings.pushToTalkEnabled &&
+                            voipState.inVoiceCall &&
+                            voipState.localRole != com.tabletalk.app.model.PeerRole.MAP_CAM
+                        ) {
+                            when (event.type) {
+                                KeyEventType.KeyDown -> {
+                                    vm.setPushToTalkPressed(true)
+                                    true
+                                }
+                                KeyEventType.KeyUp -> {
+                                    vm.setPushToTalkPressed(false)
+                                    true
+                                }
+                                else -> false
                             }
                         } else {
                             false
@@ -316,6 +353,11 @@ fun main() {
                             onJoinVoiceCall = vm::joinVoiceCall,
                             onLeaveVoiceCall = vm::leaveVoiceCall,
                             onToggleLocalMicMute = vm::toggleLocalMicMute,
+                            pushToTalkPressed = pushToTalkPressed,
+                            onSetPushToTalkEnabled = vm::setPushToTalkEnabled,
+                            onSetPushToTalkPressed = vm::setPushToTalkPressed,
+                            sessionBanner = sessionBanner,
+                            onDismissSessionBanner = vm::dismissSessionBanner,
                             onToggleAudioOnlySaver = vm::setAudioOnlySaver,
                             onSetPeerVolume = vm::setPeerVolume,
                             onTogglePeerLocalMute = vm::togglePeerLocalMute,
@@ -472,8 +514,8 @@ fun main() {
                             restoredZoomCrop = restoredZoomCrop,
                             restoredZoomCropSeq = restoredZoomCropSeq,
                             platformCapabilities = platformCaps,
-                            appVersionName = "1.3.6",
-                            appVersionCode = 19,
+                            appVersionName = "1.3.7",
+                            appVersionCode = 21,
                             audioInspectorTitle = platformCaps.audioInspectorTitle,
                             audioInspectorSubtitle = platformCaps.audioInspectorSubtitle,
                             platformHardwareCard = {
@@ -485,11 +527,19 @@ fun main() {
                                     platformTarget = platformCaps.target,
                                 )
                             },
+                            callQuickAudioSwitcher = {
+                                DesktopCallAudioSwitcher(
+                                    config = desktopConfig,
+                                    endpoints = endpoints,
+                                    onUpdateConfig = vm::updateDesktopConfig,
+                                    onRefreshEndpoints = vm::refreshEndpoints,
+                                )
+                            },
                             selectedWorkspace = activeWorkspace,
-                            onSelectWorkspace = { activeWorkspace = it },
+                            onSelectWorkspace = vm::selectWorkspace,
                             onToggleFloatingMiniSheet = {
                                 if (vm.toggleFloatingMiniSheetShortcut()) {
-                                    activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                                    vm.selectWorkspace(TableWorkspace.SHEET_AND_NOTES)
                                 }
                             },
                             spaceHoldToPoint = spaceHoldToPoint,

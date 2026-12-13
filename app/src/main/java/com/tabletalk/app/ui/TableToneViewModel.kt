@@ -38,9 +38,12 @@ import com.tabletalk.app.model.NormalizedPoint
 import com.tabletalk.app.model.NotesWorkspaceState
 import com.tabletalk.app.model.PeerRole
 import com.tabletalk.app.model.ProcessingMode
+import com.tabletalk.app.model.PushToTalkEngine
 import com.tabletalk.app.model.RoomPermissions
 import com.tabletalk.app.model.SavedZoomCrop
 import com.tabletalk.app.model.ScannerQueueItem
+import com.tabletalk.app.model.SessionBannerEvent
+import com.tabletalk.app.model.SessionEventDiffer
 import com.tabletalk.app.model.SharedTableUiState
 import com.tabletalk.app.model.SheetCanvasToolbarState
 import com.tabletalk.app.model.SheetInkEngine
@@ -52,6 +55,7 @@ import com.tabletalk.app.model.SheetQuadDefaults
 import com.tabletalk.app.model.SheetScannerDraft
 import com.tabletalk.app.model.SheetTextStamp
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VectorStroke
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipMeshUiState
@@ -67,6 +71,7 @@ import com.tabletalk.app.vision.MapCamCalibrationConfig
 import com.tabletalk.app.vision.MapCamFrameResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -119,6 +124,19 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _calibratingMapCam = MutableStateFlow(false)
     val calibratingMapCam: StateFlow<Boolean> = _calibratingMapCam.asStateFlow()
+
+    private val _activeWorkspace = MutableStateFlow(prefs.loadLastWorkspace())
+    val activeWorkspace: StateFlow<TableWorkspace> = _activeWorkspace.asStateFlow()
+
+    private val _pushToTalkPressed = MutableStateFlow(false)
+    val pushToTalkPressed: StateFlow<Boolean> = _pushToTalkPressed.asStateFlow()
+
+    private val sessionEventDiffer = SessionEventDiffer()
+    private val _sessionBanner = MutableStateFlow<SessionBannerEvent?>(null)
+    val sessionBanner: StateFlow<SessionBannerEvent?> = _sessionBanner.asStateFlow()
+    private var bannerDismissJob: Job? = null
+    private var pendingAutoJoinVoice: Boolean = false
+    private var pendingStartMutedAfterBind: Boolean? = null
 
     val mapSyncChannel = MapSyncChannel()
     val mapCanvasState: StateFlow<MapCanvasState> = mapSyncChannel.state
@@ -252,9 +270,22 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
                         allowPlayersToDraw = _voipState.value.permissions.allowPlayersToDraw,
                     )
                     svc.voipCoordinator.setMapSyncActive(tableState.room != null)
-                    val voipOn = _settings.value.voipActive || _voipState.value.inVoiceCall
                     val isMapCam = _voipState.value.localRole == PeerRole.MAP_CAM
                     syncSharedMapCamState(svc, tableState, _voipState.value)
+                    val events = sessionEventDiffer.diff(tableState.room, tableState.myClientId)
+                    events.lastOrNull()?.let(::showSessionBanner)
+                    if (pendingAutoJoinVoice && tableState.room != null) {
+                        pendingAutoJoinVoice = false
+                        if (!isMapCam) {
+                            val initialMuted = PushToTalkEngine.resolveInitialCallMute(
+                                joinMutedByDefault = _settings.value.joinMutedByDefault,
+                                pushToTalkEnabled = _settings.value.pushToTalkEnabled,
+                                localRole = _voipState.value.localRole,
+                            )
+                            joinVoiceCall(startMuted = initialMuted)
+                        }
+                    }
+                    val voipOn = _settings.value.voipActive || _voipState.value.inVoiceCall || pendingAutoJoinVoice
                     if (tableState.room != null && !tableState.isHost && !voipOn && !isMapCam) {
                         if (_settings.value.captureSource != CaptureSource.REMOTE_TABLE) {
                             updateSettings(_settings.value.copy(captureSource = CaptureSource.REMOTE_TABLE))
@@ -306,7 +337,9 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
             }
             if (pendingJoinVoipAfterBind) {
                 pendingJoinVoipAfterBind = false
-                svc.voipCoordinator.joinVoiceCall()
+                val startMuted = pendingStartMutedAfterBind
+                pendingStartMutedAfterBind = null
+                svc.voipCoordinator.joinVoiceCall(startMuted = startMuted)
             }
             if (_sheetScannerCameraOpen.value) {
                 svc.webRtcEngine.setMapCameraRunning(true)
@@ -580,8 +613,33 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         boundService?.audioEngine?.setMediaVolumePercent(percent)
     }
 
+    fun selectWorkspace(workspace: TableWorkspace) {
+        if (_activeWorkspace.value != workspace) {
+            _activeWorkspace.value = workspace
+            prefs.saveLastWorkspace(workspace)
+        }
+    }
+
+    fun dismissSessionBanner() {
+        bannerDismissJob?.cancel()
+        bannerDismissJob = null
+        _sessionBanner.value = null
+    }
+
+    private fun showSessionBanner(event: SessionBannerEvent) {
+        _sessionBanner.value = event
+        bannerDismissJob?.cancel()
+        bannerDismissJob = viewModelScope.launch {
+            delay(3200L)
+            if (_sessionBanner.value?.id == event.id) {
+                _sessionBanner.value = null
+            }
+        }
+    }
+
     fun hostSharedTable() {
         val current = _settings.value
+        pendingAutoJoinVoice = true
         val activeCapture = if (current.captureSource == CaptureSource.REMOTE_TABLE) {
             current.copy(captureSource = CaptureSource.PHONE_MIC)
         } else {
@@ -598,6 +656,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun joinSharedTable(roomCode: String) {
         val current = _settings.value
+        pendingAutoJoinVoice = true
         boundService?.sharedTableClient?.joinTable(
             serverOrigin = current.serverOrigin,
             roomCode = roomCode,
@@ -607,6 +666,10 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun leaveSharedTable() {
+        pendingAutoJoinVoice = false
+        _pushToTalkPressed.value = false
+        sessionEventDiffer.reset()
+        dismissSessionBanner()
         _calibratingMapCam.value = false
         boundService?.webRtcEngine?.setMapCameraRunning(false)
         boundService?.voipCoordinator?.setMapCamSharing(false)
@@ -620,6 +683,8 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun joinAsDedicatedMapCam(roomCode: String) {
+        pendingAutoJoinVoice = false
+        _pushToTalkPressed.value = false
         val svc = boundService ?: return
         syncCameraListAndPreset(svc)
         leaveVoiceCall()
@@ -807,7 +872,7 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         boundService?.sharedTableClient?.setListenerMuted(!muted)
     }
 
-    fun joinVoiceCall() {
+    fun joinVoiceCall(startMuted: Boolean? = null) {
         val next = _settings.value.copy(
             captureSource = CaptureSource.PHONE_MIC,
             voipActive = true,
@@ -816,16 +881,25 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
         if (!_telemetry.value.isRunning) {
             startAmplifier()
         }
+        val effectiveMuted = startMuted ?: PushToTalkEngine.resolveInitialCallMute(
+            joinMutedByDefault = next.joinMutedByDefault,
+            pushToTalkEnabled = next.pushToTalkEnabled,
+            localRole = _voipState.value.localRole,
+        )
+        _pushToTalkPressed.value = false
         val svc = boundService
         if (svc != null) {
-            svc.voipCoordinator.joinVoiceCall()
+            svc.voipCoordinator.joinVoiceCall(startMuted = effectiveMuted)
         } else {
+            pendingStartMutedAfterBind = effectiveMuted
             pendingJoinVoipAfterBind = true
         }
     }
 
     fun leaveVoiceCall() {
         pendingJoinVoipAfterBind = false
+        pendingStartMutedAfterBind = null
+        _pushToTalkPressed.value = false
         boundService?.webRtcEngine?.setLocalCameraRunning(false)
         boundService?.voipCoordinator?.setLocalCameraEnabled(false)
         boundService?.voipCoordinator?.leaveVoiceCall()
@@ -836,6 +910,55 @@ class TableToneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleLocalMicMute() {
         boundService?.voipCoordinator?.setLocalMicMuted(!_voipState.value.localMicMuted)
+    }
+
+    fun setPushToTalkEnabled(enabled: Boolean) {
+        updateSettings(_settings.value.copy(pushToTalkEnabled = enabled))
+        _pushToTalkPressed.value = false
+        val voip = _voipState.value
+        if (voip.inVoiceCall) {
+            boundService?.voipCoordinator?.setLocalMicMuted(
+                PushToTalkEngine.resolveMuteForPttToggle(
+                    enablePtt = enabled,
+                    currentlyMuted = voip.localMicMuted,
+                    localRole = voip.localRole,
+                ),
+            )
+        }
+    }
+
+    fun setPushToTalkPressed(pressed: Boolean) {
+        val voip = _voipState.value
+        if (!pressed) {
+            if (_pushToTalkPressed.value) {
+                _pushToTalkPressed.value = false
+                if (voip.inVoiceCall && _settings.value.pushToTalkEnabled) {
+                    boundService?.voipCoordinator?.setLocalMicMuted(
+                        PushToTalkEngine.resolveMuteForPttHold(
+                            pressed = false,
+                            pushToTalkEnabled = true,
+                            inVoiceCall = true,
+                            localRole = voip.localRole,
+                            currentMuted = voip.localMicMuted,
+                        ),
+                    )
+                }
+            }
+            return
+        }
+        if (!voip.inVoiceCall || !_settings.value.pushToTalkEnabled || voip.localRole == PeerRole.MAP_CAM) {
+            return
+        }
+        _pushToTalkPressed.value = true
+        boundService?.voipCoordinator?.setLocalMicMuted(
+            PushToTalkEngine.resolveMuteForPttHold(
+                pressed = true,
+                pushToTalkEnabled = true,
+                inVoiceCall = true,
+                localRole = voip.localRole,
+                currentMuted = voip.localMicMuted,
+            ),
+        )
     }
 
     fun toggleLocalCamera() {

@@ -9,6 +9,7 @@ import com.tabletalk.app.model.MicCaptureProfile
 import com.tabletalk.app.model.PlatformCapabilities
 import com.tabletalk.app.model.ProcessingMode
 import com.tabletalk.app.model.StreamCodec
+import com.tabletalk.app.model.TableWorkspace
 import com.tabletalk.app.model.VocalProfile
 import com.tabletalk.app.model.VoipAecMode
 import com.tabletalk.app.vision.MapCamCalibrationConfig
@@ -82,6 +83,8 @@ class DesktopPreferences(
                 ?: defaults.voipAecMode,
             voipMixGainDb = prefs.getFloat("voipMixGainDb", defaults.voipMixGainDb).coerceIn(-12f, 12f),
             voipLocalMonitorEnabled = prefs.getBoolean("voipLocalMonitorEnabled", defaults.voipLocalMonitorEnabled),
+            joinMutedByDefault = prefs.getBoolean("joinMutedByDefault", defaults.joinMutedByDefault),
+            pushToTalkEnabled = prefs.getBoolean("pushToTalkEnabled", defaults.pushToTalkEnabled),
             darkThemeMode = prefs.getBoolean("darkThemeMode", defaults.darkThemeMode),
             keepScreenOn = prefs.getBoolean("keepScreenOn", defaults.keepScreenOn),
             serverOrigin = prefs.get("serverOrigin", defaults.serverOrigin),
@@ -125,6 +128,8 @@ class DesktopPreferences(
         prefs.put("voipAecMode", s.voipAecMode.name)
         prefs.putFloat("voipMixGainDb", s.voipMixGainDb)
         prefs.putBoolean("voipLocalMonitorEnabled", s.voipLocalMonitorEnabled)
+        prefs.putBoolean("joinMutedByDefault", s.joinMutedByDefault)
+        prefs.putBoolean("pushToTalkEnabled", s.pushToTalkEnabled)
         prefs.putBoolean("darkThemeMode", s.darkThemeMode)
         prefs.putBoolean("keepScreenOn", s.keepScreenOn)
         prefs.put("serverOrigin", s.serverOrigin)
@@ -155,5 +160,12 @@ class DesktopPreferences(
 
     fun saveMapCamPresets(presets: Map<String, MapCamCalibrationConfig>) {
         prefs.put("mapCamPresetsJson", MapCamPresetCodec.encodePresets(presets))
+    }
+
+    fun loadLastWorkspace(): TableWorkspace =
+        TableWorkspace.fromName(prefs.get("lastWorkspace", null))
+
+    fun saveLastWorkspace(workspace: TableWorkspace) {
+        prefs.put("lastWorkspace", workspace.name)
     }
 }

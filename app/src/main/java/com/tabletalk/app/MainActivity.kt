@@ -72,7 +72,9 @@ class MainActivity : ComponentActivity() {
             val pinnedSheetInkPage by vm.pinnedSheetInkPage.collectAsState()
             val restoredZoomCrop by vm.restoredZoomCrop.collectAsState()
             val restoredZoomCropSeq by vm.restoredZoomCropSeq.collectAsState()
-            var activeWorkspace by remember { mutableStateOf(TableWorkspace.AUDIO) }
+            val activeWorkspace by vm.activeWorkspace.collectAsState()
+            val pushToTalkPressed by vm.pushToTalkPressed.collectAsState()
+            val sessionBanner by vm.sessionBanner.collectAsState()
             val loopbackHistory by vm.loopbackHistory.collectAsState()
 
             val sheetDocumentLauncher = rememberLauncherForActivityResult(
@@ -230,7 +232,9 @@ class MainActivity : ComponentActivity() {
                     onHostTable = {
                         runWithPermissions(needsMic = true) { vm.hostSharedTable() }
                     },
-                    onJoinTable = vm::joinSharedTable,
+                    onJoinTable = { code ->
+                        runWithPermissions(needsMic = true) { vm.joinSharedTable(code) }
+                    },
                     onLeaveTable = vm::leaveSharedTable,
                     onToggleListenerMute = vm::toggleListenerMute,
                     voipState = voipState,
@@ -239,6 +243,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onLeaveVoiceCall = vm::leaveVoiceCall,
                     onToggleLocalMicMute = vm::toggleLocalMicMute,
+                    pushToTalkPressed = pushToTalkPressed,
+                    onSetPushToTalkEnabled = vm::setPushToTalkEnabled,
+                    onSetPushToTalkPressed = vm::setPushToTalkPressed,
+                    sessionBanner = sessionBanner,
+                    onDismissSessionBanner = vm::dismissSessionBanner,
                     onToggleAudioOnlySaver = vm::setAudioOnlySaver,
                     onSetPeerVolume = vm::setPeerVolume,
                     onTogglePeerLocalMute = vm::togglePeerLocalMute,
@@ -422,10 +431,10 @@ class MainActivity : ComponentActivity() {
                     restoredZoomCrop = restoredZoomCrop,
                     restoredZoomCropSeq = restoredZoomCropSeq,
                     selectedWorkspace = activeWorkspace,
-                    onSelectWorkspace = { activeWorkspace = it },
+                    onSelectWorkspace = vm::selectWorkspace,
                     onToggleFloatingMiniSheet = {
                         if (vm.toggleFloatingMiniSheetShortcut()) {
-                            activeWorkspace = TableWorkspace.SHEET_AND_NOTES
+                            vm.selectWorkspace(TableWorkspace.SHEET_AND_NOTES)
                         }
                     },
                     appVersionName = BuildConfig.VERSION_NAME,

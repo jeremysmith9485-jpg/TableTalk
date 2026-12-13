@@ -42,7 +42,7 @@
         _voipActive = NO;
         _speakerphoneAecEnabled = NO;
         _voipMixGainDb = 0.0f;
-        _voipLocalMonitorEnabled = YES;
+        _voipLocalMonitorEnabled = NO;
     }
     return self;
 }

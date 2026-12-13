@@ -21,9 +21,27 @@ final class TableTalkViewModel: ObservableObject {
     #if os(macOS)
     @Published var macInputDevices: [TableTalkMacDeviceObjC] = []
     @Published var macOutputDevices: [TableTalkMacDeviceObjC] = []
-    @Published var selectedMacInputId: UInt32 = 0
-    @Published var selectedMacOutputId: UInt32 = 0
-    @Published var macHogMode: Bool = false
+    @Published var selectedMacInputId: UInt32 = 0 {
+        didSet {
+            if oldValue != selectedMacInputId && telemetry.isRunning {
+                restartEngineIfRunning()
+            }
+        }
+    }
+    @Published var selectedMacOutputId: UInt32 = 0 {
+        didSet {
+            if oldValue != selectedMacOutputId && telemetry.isRunning {
+                restartEngineIfRunning()
+            }
+        }
+    }
+    @Published var macHogMode: Bool = false {
+        didSet {
+            if oldValue != macHogMode && telemetry.isRunning {
+                restartEngineIfRunning()
+            }
+        }
+    }
     let bridge = TableTalkMacBridge()
     #else
     let bridge = TableTalkEngineBridge()
@@ -75,8 +93,16 @@ final class TableTalkViewModel: ObservableObject {
     @Published private(set) var pinnedSheetInkPage = SheetInkPage(pageId: "")
     @Published private(set) var restoredZoomCrop: SavedZoomCrop? = nil
     @Published private(set) var restoredZoomCropSeq: Int = 0
-    @Published var activeWorkspace: TableWorkspace = .audio
+    @Published var activeWorkspace: TableWorkspace = .callAndMap {
+        didSet {
+            if oldValue != activeWorkspace {
+                UserDefaults.standard.set(activeWorkspace.rawValue, forKey: lastWorkspaceKey)
+            }
+        }
+    }
     @Published var spaceHoldToPoint: Bool = false
+    @Published private(set) var pushToTalkPressed: Bool = false
+    @Published private(set) var sessionBanner: SessionBannerEvent? = nil
     private var pinnedEraseSnapshot: SheetInkPage? = nil
     private var pinnedEraseMutated: Bool = false
 
@@ -85,6 +111,10 @@ final class TableTalkViewModel: ObservableObject {
     #endif
 
     private let settingsKey = "tabletalk_ios_dsp_settings_v1"
+    private let lastWorkspaceKey = "tabletalk_ios_last_workspace_v1"
+    private let sessionEventDiffer = SessionEventDiffer()
+    private var bannerDismissTask: Task<Void, Never>? = nil
+    private var pendingAutoJoinVoice: Bool = false
     private var telemetryTimer: Timer?
     private var meterScratch = [Float](repeating: 0, count: 4096)
     private var jitterScratch = [Float](repeating: 0, count: 4096)
@@ -98,6 +128,12 @@ final class TableTalkViewModel: ObservableObject {
             self.settings = decoded
         } else {
             self.settings = DspSettings()
+        }
+        if let savedWs = UserDefaults.standard.string(forKey: lastWorkspaceKey),
+           let parsedWs = TableWorkspace(rawValue: savedWs) {
+            self.activeWorkspace = parsedWs
+        } else {
+            self.activeWorkspace = .callAndMap
         }
         let initialLib = characterSheetStore.loadLibrary()
         self.sheetLibrary = initialLib
@@ -185,6 +221,21 @@ final class TableTalkViewModel: ObservableObject {
                 self.voipCoordinator.setMapSyncActive(tableState.room != nil)
                 self.syncMapRoomContext()
                 self.syncSharedMapCamState(tableState: tableState, voip: self.voipState)
+                let events = self.sessionEventDiffer.diff(room: tableState.room, myClientId: tableState.myClientId)
+                if let latest = events.last {
+                    self.showSessionBanner(latest)
+                }
+                if self.pendingAutoJoinVoice && tableState.room != nil {
+                    self.pendingAutoJoinVoice = false
+                    if self.voipState.localRole != .mapCam {
+                        let initialMuted = PushToTalkEngine.resolveInitialCallMute(
+                            joinMutedByDefault: self.settings.joinMutedByDefault,
+                            pushToTalkEnabled: self.settings.pushToTalkEnabled,
+                            localRole: self.voipState.localRole
+                        )
+                        self.joinVoiceCall(startMuted: initialMuted)
+                    }
+                }
                 self.objectWillChange.send()
             }
             .store(in: &cancellables)
@@ -427,7 +478,26 @@ final class TableTalkViewModel: ObservableObject {
         }
     }
 
+    func dismissSessionBanner() {
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
+        sessionBanner = nil
+    }
+
+    private func showSessionBanner(_ event: SessionBannerEvent) {
+        sessionBanner = event
+        bannerDismissTask?.cancel()
+        bannerDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard !Task.isCancelled else { return }
+            if self?.sessionBanner?.id == event.id {
+                self?.sessionBanner = nil
+            }
+        }
+    }
+
     func hostSharedTable() {
+        pendingAutoJoinVoice = true
         sharedTableClient.hostTable(
             serverOrigin: settings.serverOrigin,
             hostName: settings.userName,
@@ -437,6 +507,7 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func joinSharedTable() {
+        pendingAutoJoinVoice = true
         sharedTableClient.joinTable(
             serverOrigin: settings.serverOrigin,
             roomCode: joinRoomCode,
@@ -446,6 +517,10 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func leaveSharedTable() {
+        pendingAutoJoinVoice = false
+        pushToTalkPressed = false
+        sessionEventDiffer.reset()
+        dismissSessionBanner()
         calibratingMapCam = false
         appleWebRtcEngine.setMapCameraRunning(false)
         voipCoordinator.setMapCamSharing(false)
@@ -460,6 +535,8 @@ final class TableTalkViewModel: ObservableObject {
     }
 
     func joinAsDedicatedMapCam() {
+        pendingAutoJoinVoice = false
+        pushToTalkPressed = false
         let code = joinRoomCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard code.count == 4 else {
             errorBanner = "Enter a 4-character table room code."
@@ -908,7 +985,7 @@ final class TableTalkViewModel: ObservableObject {
         #endif
     }
 
-    func joinVoiceCall() {
+    func joinVoiceCall(startMuted: Bool? = nil) {
         updateSettings { s in
             s.captureSource = .phoneMic
             s.voipActive = true
@@ -916,10 +993,17 @@ final class TableTalkViewModel: ObservableObject {
         if !telemetry.isRunning {
             startListening()
         }
-        voipCoordinator.joinVoiceCall()
+        let effectiveMuted = startMuted ?? PushToTalkEngine.resolveInitialCallMute(
+            joinMutedByDefault: settings.joinMutedByDefault,
+            pushToTalkEnabled: settings.pushToTalkEnabled,
+            localRole: voipState.localRole
+        )
+        pushToTalkPressed = false
+        voipCoordinator.joinVoiceCall(startMuted: effectiveMuted)
     }
 
     func leaveVoiceCall() {
+        pushToTalkPressed = false
         appleWebRtcEngine.setLocalCameraRunning(false)
         voipCoordinator.setLocalCameraEnabled(false)
         voipCoordinator.leaveVoiceCall()
@@ -931,6 +1015,51 @@ final class TableTalkViewModel: ObservableObject {
 
     func toggleLocalMicMute() {
         voipCoordinator.setLocalMicMuted(!voipState.localMicMuted)
+    }
+
+    func setPushToTalkEnabled(_ enabled: Bool) {
+        updateSettings { $0.pushToTalkEnabled = enabled }
+        pushToTalkPressed = false
+        if voipState.inVoiceCall {
+            voipCoordinator.setLocalMicMuted(
+                PushToTalkEngine.resolveMuteForPttToggle(
+                    enablePtt: enabled,
+                    currentlyMuted: voipState.localMicMuted,
+                    localRole: voipState.localRole
+                )
+            )
+        }
+    }
+
+    func setPushToTalkPressed(_ pressed: Bool) {
+        if !pressed {
+            if pushToTalkPressed {
+                pushToTalkPressed = false
+                if voipState.inVoiceCall && settings.pushToTalkEnabled {
+                    voipCoordinator.setLocalMicMuted(
+                        PushToTalkEngine.resolveMuteForPttHold(
+                            pressed: false,
+                            pushToTalkEnabled: true,
+                            inVoiceCall: true,
+                            localRole: voipState.localRole,
+                            currentMuted: voipState.localMicMuted
+                        )
+                    )
+                }
+            }
+            return
+        }
+        guard voipState.inVoiceCall, settings.pushToTalkEnabled, voipState.localRole != .mapCam else { return }
+        pushToTalkPressed = true
+        voipCoordinator.setLocalMicMuted(
+            PushToTalkEngine.resolveMuteForPttHold(
+                pressed: true,
+                pushToTalkEnabled: true,
+                inVoiceCall: true,
+                localRole: voipState.localRole,
+                currentMuted: voipState.localMicMuted
+            )
+        )
     }
 
     func toggleLocalCamera() {
